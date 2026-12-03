@@ -2,11 +2,6 @@
 
 -- sorted by struct name asc 
 
----@class YX_EggRarityStruct
----@field Rarity FString
----@field BaseIncubateTime float
----@field PetSizeCoef float
-
 ---@class YX_EggStruct
 ---@field ID int32
 ---@field Rarity FString
@@ -17,6 +12,11 @@
 ---@field IncomePerSecond float
 ---@field DropWeight int32
 
+---@class YX_EggRarityStruct
+---@field Rarity FString
+---@field BaseIncubateTime float
+---@field PetSizeCoef float
+
 ---@class YX_RunningMachineStruct
 ---@field ID int32
 ---@field Name FString
@@ -24,4 +24,10 @@
 ---@field AddSpeedScale float
 ---@field AddInterval float
 ---@field AddSpeed int32
+
+---@class YX_ResourceRow
+---@field Key FString
+---@field SoftClass FString
+---@field SoftObject FString
+---@field  FString
 
