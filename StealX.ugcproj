@@ -9,7 +9,7 @@ ProjectShortPath=/StealX/
 StartMapName=/StealX/UGCmap
 MapMode=0
 bIsBigWorld=0
-Version=1.39.13.16222
+Version=1.39.13.16229
 UpdateVersion=10
 GameModePath=/StealX/Asset/Blueprint/UGCGameMode.UGCGameMode_C
 
