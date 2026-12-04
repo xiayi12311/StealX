@@ -11,6 +11,13 @@ local function NetLog(Msg)
     end
 end
 
+-- 可变参数打包 / 解包：... 只能整体放在参数列表末尾，要在末尾追加 Key 就必须先打包
+local TableUnpack = table.unpack or unpack
+
+local function PackArgs(...)
+    return { n = select("#", ...), ... }
+end
+
 function YX_RPCComponent:ReceiveBeginPlay()
     YX_RPCComponent.SuperClass.ReceiveBeginPlay(self)
     NetLog("ReceiveBeginPlay IsServer=" .. tostring(UGCGameSystem.IsServer()))
@@ -47,6 +54,27 @@ function YX_RPCComponent:SendToServerUnreliable(FuncName, ...)
         return
     end
     UnrealNetwork.CallUnrealRPC_Unreliable(PC, self, FuncName, ...)
+end
+
+-- C2S 带发送者 Key：客户端发包时把本机 PlayerKey 追加到参数末尾
+-- 组件挂在 GameState 上，服务端无法从 self 推断发送者，业务 C2S 一律走这里
+-- 主机（Listen Server）既是服务端又是客户端：直接执行本地处理函数，保持迁移前 HasAuthority 分支的行为
+function YX_RPCComponent:SendToServerWithKey(FuncName, ...)
+    local Args = PackArgs(...)
+    Args[Args.n + 1] = UGCGameSystem.GetLocalPlayerKey()
+    Args.n = Args.n + 1
+
+    if UGCGameSystem.IsServer() then
+        local Handler = self[FuncName]
+        if Handler == nil then
+            NetLog("SendToServerWithKey 找不到本地处理函数: " .. tostring(FuncName))
+            return
+        end
+        Handler(self, TableUnpack(Args, 1, Args.n))
+        return
+    end
+
+    self:SendToServer(FuncName, TableUnpack(Args, 1, Args.n))
 end
 
 -- S2C 可靠单播：TargetPC 为接收方 PC
@@ -100,17 +128,85 @@ function YX_RPCComponent:S2C_ShowTipsUI(InString)
     PC.YXWidgetMangerComponent:ShowTipsUI(InString)
 end
 
+-- 取 C2S 发送者 PC：PlayerKey 无效时打日志并返回 nil
+function YX_RPCComponent:GetSenderPC(InSenderKey)
+    local PC = UGCGameSystem.GetPlayerControllerByPlayerKey(InSenderKey)
+    if PC == nil or not UGCObjectUtility.IsObjectValid(PC) then
+        NetLog("GetSenderPC 无效 PlayerKey=" .. tostring(InSenderKey))
+        return nil
+    end
+    return PC
+end
+
 -- 示例：演示 C2S 显式传 PlayerKey（服务端靠它找回发送者 PC），无业务调用点，可删
--- 客户端调用：Net:SendToServer("C2S_Example", "hello", UGCGameSystem.GetLocalPlayerKey())
+-- 客户端调用：Net:SendToServerWithKey("C2S_Example", "hello")  -- Key 由封装自动补
 function YX_RPCComponent:C2S_Example(InString, InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local SenderPC = UGCGameSystem.GetPlayerControllerByPlayerKey(InSenderKey)
     NetLog("C2S_Example 收到: " .. tostring(InString) .. " 发送者Key=" .. tostring(InSenderKey) .. " PC有效=" .. tostring(UGCObjectUtility.IsObjectValid(SenderPC)))
 end
 
+-- C2S：请求拾取最近的蛋（服务端执行）
+function YX_RPCComponent:C2S_PickEgg(InSenderKey)
+    if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
+    local PC = self:GetSenderPC(InSenderKey)
+    if PC == nil then return end
+    if PC.YXEggComponent == nil then
+        NetLog("C2S_PickEgg 发送者 PC 上没有 YXEggComponent")
+        return
+    end
+    PC.YXEggComponent:TryPickEgg()
+end
+
+-- C2S：请求放下持有的蛋（服务端执行）
+function YX_RPCComponent:C2S_DropEgg(InSenderKey)
+    if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
+    local PC = self:GetSenderPC(InSenderKey)
+    if PC == nil then return end
+    if PC.YXEggComponent == nil then
+        NetLog("C2S_DropEgg 发送者 PC 上没有 YXEggComponent")
+        return
+    end
+    PC.YXEggComponent:TryDropEgg()
+end
+
+-- C2S：请求在自家领地内孵化（服务端执行）
+function YX_RPCComponent:C2S_IncubateEgg(InSenderKey)
+    if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
+    local PC = self:GetSenderPC(InSenderKey)
+    if PC == nil then return end
+    if PC.YXEggComponent == nil then
+        NetLog("C2S_IncubateEgg 发送者 PC 上没有 YXEggComponent")
+        return
+    end
+    PC.YXEggComponent:TryIncubateEggInTerritory()
+end
+
+-- C2S：请求切换第一/第三人称视角（服务端执行）
+function YX_RPCComponent:C2S_SetViewMode(IsFPP, InSenderKey)
+    if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
+    local PC = self:GetSenderPC(InSenderKey)
+    if PC == nil then return end
+    local PlayerPawn = UGCGameSystem.GetPlayerPawnByPlayerController(PC)
+    if PlayerPawn == nil then
+        NetLog("C2S_SetViewMode 取不到发送者的 Pawn")
+        return
+    end
+    if IsFPP then
+        UGCPlayerPawnSystem.SetIsFPP(PlayerPawn, true, true)
+    else
+        UGCPlayerPawnSystem.SetIsTPP(PlayerPawn, true, true)
+    end
+end
+
 -- C2S 白名单：示例 C2S_Example；迁移的 C2S 在此登记
 function YX_RPCComponent:GetAvailableServerRPCs()
-    return "C2S_Example"
+    return
+    "C2S_Example",
+    "C2S_PickEgg",
+    "C2S_DropEgg",
+    "C2S_IncubateEgg",
+    "C2S_SetViewMode"
 end
 
 return YX_RPCComponent

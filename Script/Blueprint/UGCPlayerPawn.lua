@@ -8,7 +8,7 @@ function UGCPlayerPawn:ReceiveBeginPlay()
     if UGCGameSystem.IsServer() then
         self:InitInServer()
     else
-        self:OnRep_CoverAllAvatarMeshInfo()
+        -- self:OnRep_CoverAllAvatarMeshInfo()
     end
 
     UGCAttributeSystem.AddGameAttributeChangedDelegate(self, "UGCGeneralMoveSpeedScale", function()
@@ -43,9 +43,12 @@ function UGCPlayerPawn:GetReplicatedProperties()
 end
 
 function UGCPlayerPawn:InitInServer()
-    -- 玩家死亡不生成死亡盒子
-    UGCPlayerPawnSystem.SkipSpawnDeadTombBox(self, true)
     self.DynamicStateEnterHandle:Add(self.ChangeState, self)
+end
+
+-- 死亡不生成死亡盒子：引擎生成前会回调本函数（ASTExtraBaseCharacter:IsSkipSpawnDeadTombBox）
+function UGCPlayerPawn:IsSkipSpawnDeadTombBox(EventInstigater)
+    return true
 end
 
 function UGCPlayerPawn:ChangeState(CurState)
@@ -67,6 +70,10 @@ function UGCPlayerPawn:ChangeState(CurState)
             local PlayerController = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
             if PlayerController ~= nil and PlayerController.YXEggComponent ~= nil then
                 PlayerController.YXEggComponent:DropEggOnDeath(self)
+            end
+            -- 死亡时若正在跑步机上累计：停止累计并结算（加不上的部分待补发），复活后补回永久速度
+            if PlayerController ~= nil and PlayerController.YXRunningMachineComponent ~= nil then
+                PlayerController.YXRunningMachineComponent:OnOwnerPawnDead(self)
             end
 
             local RespawnDelayTime = 1        -- 复活延时（秒），可按需调整
