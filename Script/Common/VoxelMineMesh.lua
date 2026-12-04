@@ -86,7 +86,9 @@ end
 
 function Mesh.Submit(state, geometry, section)
     section = section or 0
-    local component = assert(state.component, "ProceduralMeshComponent is required")
+    local component = state.component
+    assert(component, "ProceduralMeshComponent is required")
+
     if #geometry.indices == 0 then
         component:ClearMeshSection(section)
         return { quads = 0, triangles = 0, vertices = 0 }
