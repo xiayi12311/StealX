@@ -4,17 +4,17 @@
 -- 行字段 Resource：TMap<资源Key, YX_ResourceRow>
 -- YX_ResourceRow：SoftClass = TMap<类路径, 软类>，SoftObject = TMap<对象路径, 软对象>，Remark
 -- 路径存放在内层 Map 的 Key 上（值可能是未加载的 nil，Key 始终可读）。
--- 用法：YX_Res.Get(Key) / YX_Res.GetAsync(Key, Callback, CallbackSelf)
+-- 用法：YX_Res.Get(RowKey, Key) / YX_Res.GetAsync(RowKey, Key, Callback, CallbackSelf)
 YX_Res = {}
 
 -- 调试打印开关
 YX_Res.bDebug = false
 
--- Key -> { Path = string, IsClass = boolean, Row = string }
+-- RowKey（资源类型行名，如 UI/Effect） -> Key -> { Path = string, IsClass = boolean, Row = string }
 YX_Res.KeyInfoMap = nil
--- Key -> 已加载的类 / 对象
+-- RowKey -> Key -> 已加载的类 / 对象
 YX_Res.ObjectCache = {}
--- Key -> 等待加载完成的回调列表
+-- RowKey -> Key -> 等待加载完成的回调列表
 YX_Res.LoadingCallbacks = {}
 
 ---@param InString string
@@ -134,7 +134,7 @@ local function GetKeyInfoFromRowValue(InRowValue)
     return nil, false, "SoftClass 与 SoftObject 都为空"
 end
 
--- 建立 Key -> 资源信息缓存，并做一次配置自检
+-- 建立 RowKey -> Key -> 资源信息缓存，并做一次配置自检
 -- bForce = true 时丢弃旧结果重新扫表
 ---@param bForce boolean
 local function BuildKeyInfoMap(bForce)
@@ -151,6 +151,12 @@ local function BuildKeyInfoMap(bForce)
     end
 
     for RowName, RowData in pairs(TableData) do
+        local RowStr = tostring(RowName)
+        local RowInfoMap = YX_Res.KeyInfoMap[RowStr]
+        if RowInfoMap == nil then
+            RowInfoMap = {}
+            YX_Res.KeyInfoMap[RowStr] = RowInfoMap
+        end
         ForEachMapEntry(RowData.Resource, function(Key, RowValue)
             if Key == nil then
                 return
@@ -158,43 +164,46 @@ local function BuildKeyInfoMap(bForce)
             local KeyStr = tostring(Key)
             if KeyStr == "" then
                 -- 资源 Key 未填：跳过
-                ugcprint("[Res] 行 " .. tostring(RowName) .. " 有资源未填 Key，已忽略")
+                ugcprint("[Res] 行 " .. RowStr .. " 有资源未填 Key，已忽略")
                 return
             end
             local Path, IsClass, IllegalReason = GetKeyInfoFromRowValue(RowValue)
             if IllegalReason ~= nil then
-                ugcprint("[Res] 行配置非法: " .. KeyStr .. "（" .. IllegalReason .. "，行 " .. tostring(RowName) .. "）")
+                ugcprint("[Res] 行配置非法: " .. KeyStr .. "（" .. IllegalReason .. "，行 " .. RowStr .. "）")
             end
             if Path == nil then
                 if IllegalReason == nil then
-                    ugcprint("[Res] 行 " .. tostring(RowName) .. " 的资源 " .. KeyStr .. " 没有配置路径")
+                    ugcprint("[Res] 行 " .. RowStr .. " 的资源 " .. KeyStr .. " 没有配置路径")
                 end
                 return
             end
-            if YX_Res.KeyInfoMap[KeyStr] ~= nil then
-                ugcprint("[Res] Key 重复: " .. KeyStr)
+            if RowInfoMap[KeyStr] ~= nil then
+                ugcprint("[Res] 行 " .. RowStr .. " 的 Key 重复: " .. KeyStr)
             else
-                YX_Res.KeyInfoMap[KeyStr] = { Path = Path, IsClass = IsClass, Row = tostring(RowName) }
-                DebugPrint("资源: " .. KeyStr .. " -> " .. Path .. " IsClass=" .. tostring(IsClass) .. " Row=" .. tostring(RowName))
+                RowInfoMap[KeyStr] = { Path = Path, IsClass = IsClass, Row = RowStr }
+                DebugPrint("资源: " .. RowStr .. "/" .. KeyStr .. " -> " .. Path .. " IsClass=" .. tostring(IsClass))
             end
         end)
     end
     return YX_Res.KeyInfoMap
 end
 
--- 取 Key 对应的资源信息（不加载）：{ Path, IsClass, Row }
+-- 取指定行、指定 Key 对应的资源信息（不加载）：{ Path, IsClass, Row }
+---@param RowKey string
 ---@param Key string
-function YX_Res.GetInfo(Key)
-    if type(Key) ~= "string" or Key == "" then
+function YX_Res.GetInfo(RowKey, Key)
+    if type(RowKey) ~= "string" or RowKey == "" or type(Key) ~= "string" or Key == "" then
         return nil
     end
-    local Cached = YX_Res.KeyInfoMap and YX_Res.KeyInfoMap[Key]
+    local RowInfoMap = YX_Res.KeyInfoMap and YX_Res.KeyInfoMap[RowKey]
+    local Cached = RowInfoMap and RowInfoMap[Key]
     if Cached ~= nil then
         return Cached
     end
-    local Info = BuildKeyInfoMap(true)[Key]
+    local RefreshedRowMap = BuildKeyInfoMap(true)[RowKey]
+    local Info = RefreshedRowMap and RefreshedRowMap[Key]
     if Info == nil then
-        ugcprint("[Res] 找不到配置: " .. tostring(Key))
+        ugcprint("[Res] 找不到配置: " .. RowKey .. "/" .. tostring(Key))
     end
     return Info
 end
@@ -214,13 +223,20 @@ local function CallCallback(Callback, CallbackSelf, Asset)
 end
 
 -- 同步取资源：命中缓存直接返回；否则同步加载并缓存
+---@param RowKey string
 ---@param Key string
-function YX_Res.Get(Key)
-    local Info = YX_Res.GetInfo(Key)
+---@return UObject/UClass nil
+function YX_Res.Get(RowKey, Key)
+    local Info = YX_Res.GetInfo(RowKey, Key)
     if Info == nil then
         return nil
     end
-    local Cached = YX_Res.ObjectCache[Key]
+    local RowCache = YX_Res.ObjectCache[RowKey]
+    if RowCache == nil then
+        RowCache = {}
+        YX_Res.ObjectCache[RowKey] = RowCache
+    end
+    local Cached = RowCache[Key]
     if Cached ~= nil and UGCObjectUtility.IsObjectValid(Cached) then
         return Cached
     end
@@ -231,47 +247,59 @@ function YX_Res.Get(Key)
         Asset = UGCObjectUtility.LoadObject(Info.Path)
     end
     if Asset == nil or not UGCObjectUtility.IsObjectValid(Asset) then
-        ugcprint("[Res] 加载失败: " .. tostring(Key) .. " Path: " .. tostring(Info.Path))
+        ugcprint("[Res] 加载失败: " .. RowKey .. "/" .. tostring(Key) .. " Path: " .. tostring(Info.Path))
         return nil
     end
-    YX_Res.ObjectCache[Key] = Asset
-    DebugPrint("加载完成: " .. tostring(Key))
+    RowCache[Key] = Asset
+    DebugPrint("加载完成: " .. RowKey .. "/" .. tostring(Key))
     return Asset
 end
 
--- 异步取资源：加载完成后通过回调返回；同一 Key 的并发请求合并
+-- 异步取资源：加载完成后通过回调返回；同一 行+Key 的并发请求合并
+---@param RowKey string
 ---@param Key string
 ---@param Callback fun(Asset: UObject/UClass)
 ---@param CallbackSelf any
-function YX_Res.GetAsync(Key, Callback, CallbackSelf)
-    local Info = YX_Res.GetInfo(Key)
+function YX_Res.GetAsync(RowKey, Key, Callback, CallbackSelf)
+    local Info = YX_Res.GetInfo(RowKey, Key)
     if Info == nil then
         CallCallback(Callback, CallbackSelf, nil)
         return
     end
-    local Cached = YX_Res.ObjectCache[Key]
+    local RowCache = YX_Res.ObjectCache[RowKey]
+    local Cached = RowCache and RowCache[Key]
     if Cached ~= nil and UGCObjectUtility.IsObjectValid(Cached) then
         CallCallback(Callback, CallbackSelf, Cached)
         return
     end
 
-    local WaitingList = YX_Res.LoadingCallbacks[Key]
+    local RowWaiting = YX_Res.LoadingCallbacks[RowKey]
+    if RowWaiting == nil then
+        RowWaiting = {}
+        YX_Res.LoadingCallbacks[RowKey] = RowWaiting
+    end
+    local WaitingList = RowWaiting[Key]
     if WaitingList ~= nil then
         table.insert(WaitingList, { Callback = Callback, CallbackSelf = CallbackSelf })
         return
     end
     WaitingList = { { Callback = Callback, CallbackSelf = CallbackSelf } }
-    YX_Res.LoadingCallbacks[Key] = WaitingList
+    RowWaiting[Key] = WaitingList
 
     ---@param Asset UObject/UClass
     local function OnLoaded(Asset)
-        local CallbackList = YX_Res.LoadingCallbacks[Key]
-        YX_Res.LoadingCallbacks[Key] = nil
+        local CallbackList = RowWaiting[Key]
+        RowWaiting[Key] = nil
         if Asset ~= nil and UGCObjectUtility.IsObjectValid(Asset) then
-            YX_Res.ObjectCache[Key] = Asset
-            DebugPrint("异步加载完成: " .. tostring(Key))
+            local CacheRow = YX_Res.ObjectCache[RowKey]
+            if CacheRow == nil then
+                CacheRow = {}
+                YX_Res.ObjectCache[RowKey] = CacheRow
+            end
+            CacheRow[Key] = Asset
+            DebugPrint("异步加载完成: " .. RowKey .. "/" .. tostring(Key))
         else
-            ugcprint("[Res] 异步加载失败: " .. tostring(Key) .. " Path: " .. tostring(Info.Path))
+            ugcprint("[Res] 异步加载失败: " .. RowKey .. "/" .. tostring(Key) .. " Path: " .. tostring(Info.Path))
             Asset = nil
         end
         if CallbackList ~= nil then
@@ -288,8 +316,8 @@ function YX_Res.GetAsync(Key, Callback, CallbackSelf)
         bAccepted = UGCObjectUtility.AsyncLoadObject(Info.Path, OnLoaded)
     end
     if not bAccepted then
-        YX_Res.LoadingCallbacks[Key] = nil
-        ugcprint("[Res] 异步加载请求失败: " .. tostring(Key) .. " Path: " .. tostring(Info.Path))
+        RowWaiting[Key] = nil
+        ugcprint("[Res] 异步加载请求失败: " .. RowKey .. "/" .. tostring(Key) .. " Path: " .. tostring(Info.Path))
         for _, Item in ipairs(WaitingList) do
             CallCallback(Item.Callback, Item.CallbackSelf, nil)
         end
@@ -300,8 +328,10 @@ end
 function YX_Res.SelfCheck()
     BuildKeyInfoMap(true)
     local Count = 0
-    for _ in pairs(YX_Res.KeyInfoMap) do
-        Count = Count + 1
+    for _, RowInfoMap in pairs(YX_Res.KeyInfoMap) do
+        for _ in pairs(RowInfoMap) do
+            Count = Count + 1
+        end
     end
     ugcprint("[Res] 自检完成，可用资源 Key 数量: " .. Count)
 end

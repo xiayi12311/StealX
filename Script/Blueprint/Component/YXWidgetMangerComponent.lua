@@ -51,7 +51,7 @@ function YXWidgetMangerComponent:CreateWidgetAsync(UIName)
         return
     end
     Data.bLoading = true
-    YX_Res.GetAsync(Data.Res, function(UIClass)
+    YX_Res.GetAsync("UI", Data.Res, function(UIClass)
         self:OnWidgetClassLoaded(UIName, UIClass)
     end)
 end

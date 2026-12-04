@@ -39,7 +39,7 @@ end
 --]]
 
 function UGCPlayerPawn:GetReplicatedProperties()
-    return {"__SubObjectRepList", "Lazy"}
+    return
 end
 
 function UGCPlayerPawn:InitInServer()
