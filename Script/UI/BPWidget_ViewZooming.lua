@@ -49,16 +49,10 @@ function BPWidget_ViewZooming:UpdateViewMode(Value)
 		return
 	end
 
-	local PlayerController = UGCGameSystem.GetLocalPlayerController()
-	if PlayerController == nil then
-		ugcprint("[BPWidget_ViewZooming:UpdateViewMode] PlayerController 为空，跳过")
-
-		return
-	end
-
 	self.bViewModeFPP = bWantFPP
 	ugcprint(string.format("[BPWidget_ViewZooming:UpdateViewMode] Value=%.3f → %s",	Value, bWantFPP and "第一人称(FPP)" or "第三人称(TPP)"))
-	PlayerController:RPC_Server_SetViewMode(bWantFPP)
+	local GameState = UGCGameSystem.GetGameState()
+	GameState.YX_RPCComponent:SendToServerWithKey("C2S_SetViewMode", bWantFPP)
 end
 
 -- 应用缩放：把滑条归一化值映射为SpringArm增量并下发相机任务

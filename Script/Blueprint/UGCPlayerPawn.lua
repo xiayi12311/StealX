@@ -8,7 +8,7 @@ function UGCPlayerPawn:ReceiveBeginPlay()
     if UGCGameSystem.IsServer() then
         self:InitInServer()
     else
-        self:OnRep_CoverAllAvatarMeshInfo()
+        -- self:OnRep_CoverAllAvatarMeshInfo()
     end
 
     UGCAttributeSystem.AddGameAttributeChangedDelegate(self, "UGCGeneralMoveSpeedScale", function()
@@ -43,9 +43,12 @@ function UGCPlayerPawn:GetReplicatedProperties()
 end
 
 function UGCPlayerPawn:InitInServer()
-    -- 玩家死亡不生成死亡盒子
-    UGCPlayerPawnSystem.SkipSpawnDeadTombBox(self, true)
     self.DynamicStateEnterHandle:Add(self.ChangeState, self)
+end
+
+-- 死亡不生成死亡盒子：引擎生成前会回调本函数（ASTExtraBaseCharacter:IsSkipSpawnDeadTombBox）
+function UGCPlayerPawn:IsSkipSpawnDeadTombBox(EventInstigater)
+    return true
 end
 
 function UGCPlayerPawn:ChangeState(CurState)

@@ -70,13 +70,13 @@ function BPWidget_IteractionButtons:Button_Steal_OnReleased()
 end
 
 function BPWidget_IteractionButtons:Button_Drop_OnClicked()
-	local PlayerController = UGCGameSystem.GetLocalPlayerController()
-	PlayerController:RPC_Server_DropEgg()
+	local GameState = UGCGameSystem.GetGameState()
+	GameState.YX_RPCComponent:SendToServerWithKey("C2S_DropEgg")
 end
 
 function BPWidget_IteractionButtons:Button_Incubate_OnClicked()
-	local PlayerController = UGCGameSystem.GetLocalPlayerController()
-	PlayerController:RPC_Server_IncubateEgg()
+	local GameState = UGCGameSystem.GetGameState()
+	GameState.YX_RPCComponent:SendToServerWithKey("C2S_IncubateEgg")
 end
 
 -- [Editor Generated Lua] function define End;
@@ -94,9 +94,9 @@ function BPWidget_IteractionButtons:OnPickHoldProgress()
 
 	self.ProgressBar_Pick:SetPercent(Percent)
 	if self.HoldElapsed >= self.HoldDuration then
-		local PlayerController = UGCGameSystem.GetLocalPlayerController()
 		self:CancelPickHold()
-		PlayerController:RPC_Server_PickEgg()
+		local GameState = UGCGameSystem.GetGameState()
+		GameState.YX_RPCComponent:SendToServerWithKey("C2S_PickEgg")
 	end
 end
 
