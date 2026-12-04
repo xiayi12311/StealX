@@ -149,9 +149,15 @@ function YXWidgetMangerComponent:IsInViewportByName(UIName)
     return Vis ~= ESlateVisibility.Collapsed and Vis ~= ESlateVisibility.Hidden
 end
 
--- 弹出Tips服务器端
+-- 弹出Tips服务器端（发给本组件所属玩家的 PC）
 function YXWidgetMangerComponent:ShowTipsUI_Server(InString)
-    self:GetOwner():RPC_Client_ShowTipsUI(InString)
+    local PC = self:GetOwner()
+    local GS = UGCGameSystem.GetGameState()
+    if PC == nil or GS == nil or GS.YX_RPCComponent == nil then
+        ugcprint("[YXWidgetMangerComponent:ShowTipsUI_Server] 取不到 PC 或 GameState 上的 YX_RPCComponent")
+        return
+    end
+    GS.YX_RPCComponent:SendToClientUnreliable(PC, "S2C_ShowTipsUI", InString)
 end
 
 -- 弹出Tips

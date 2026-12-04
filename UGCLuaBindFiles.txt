@@ -1,6 +1,7 @@
 [LuaFiles]
 Script/Blueprint/Attributes/UGCGlobalDamageCalculation.lua
 Script/Blueprint/BehaviourTree/BTTask_Patrol.lua
+Script/Blueprint/Component/YX_RPCComponent.lua
 Script/Blueprint/Component/YXEggComponent.lua
 Script/Blueprint/Component/YXFloatTextComponent.lua
 Script/Blueprint/Component/YXRunningMachineComponent.lua

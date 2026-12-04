@@ -36,7 +36,7 @@ function YX_GMUI:Construct()
         ItemID = tonumber(ItemID)
         local Num = NumStr == "" and 1 or tonumber(NumStr)
         if ItemID and Num and Num > 0 and math.floor(Num) == Num then
-            PlayerController:RPC_Server_GMGiveItem(ItemID, Num)
+            -- PlayerController:RPC_Server_GMGiveItem(ItemID, Num)
         end
     end, self);
     

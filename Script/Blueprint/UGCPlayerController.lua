@@ -94,21 +94,6 @@ function UGCPlayerController:RPC_Server_SetViewMode(IsFPP)
     end
 end
 
--- S2C：显示 Tips（客户端执行）
-function UGCPlayerController:RPC_Client_ShowTipsUI(InString)
-    if self:HasAuthority() then
-        UnrealNetwork.CallUnrealRPC_Unreliable(self, self, "RPC_Client_ShowTipsUI", InString)
-    else
-        if self.YXWidgetMangerComponent ~= nil then
-            self.YXWidgetMangerComponent:ShowTipsUI(InString)
-        end
-    end
-end
-
-function UGCPlayerController:StartBT()
-    
-end
-
 function UGCPlayerController:OnLeaveRunningMachine()
     self.LeaveRunningMachineDelegate:Broadcast()
 end
