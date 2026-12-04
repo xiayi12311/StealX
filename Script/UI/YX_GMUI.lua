@@ -36,7 +36,7 @@ function YX_GMUI:Construct()
         ItemID = tonumber(ItemID)
         local Num = NumStr == "" and 1 or tonumber(NumStr)
         if ItemID and Num and Num > 0 and math.floor(Num) == Num then
-            PlayerController:RPC_Server_GMGiveItem(ItemID, Num)
+            -- PlayerController:RPC_Server_GMGiveItem(ItemID, Num)
         end
     end, self);
     
@@ -58,10 +58,19 @@ function YX_GMUI:Construct()
                 end  
                 self.EditableTextBox_Function:SetText("")              
             else
-                self.EditableTextBox_Function:SetText(self.TextBlock_Linked:GetText())
+                -- 确认提示：先清提示再填入输入框，避免下次回车仍停在确认分支
+                local HintText = self.TextBlock_Linked:GetText()
+                self.TextBlock_Linked:SetText("")
+                self.EditableTextBox_Function:SetText(HintText)
             end
         end        
     end, self);
+
+    -- 注册到 PlayerController，接收已注册的 GM 命令名用于输入提示
+    local PlayerController = UGCGameSystem.GetLocalPlayerController()
+    if PlayerController ~= nil and PlayerController.RegisterGMUI ~= nil then
+        PlayerController:RegisterGMUI(self)
+    end
 end
 
 function YX_GMUI:Tick(MyGeometry, InDeltaTime)
@@ -88,13 +97,14 @@ end
 function YX_GMUI:OnGMFunctionTextChanged(InText)
     -- 如果输入为空，清除提示文本
     if InText == "" then
-        self.EditableTextBox_Function:SetHintText("")
+        self.TextBlock_Linked:SetText("")
         return
     end
     
     -- 将输入转换为小写进行匹配
     local lowerInput = string.lower(InText)
     local matchedCommands = {}
+    local bExactMatch = false
     
     -- 在GMFunctionName数组中查找匹配的命令
     for _, funcName in ipairs(self.GMFunctionName) do
@@ -103,22 +113,21 @@ function YX_GMUI:OnGMFunctionTextChanged(InText)
         -- 使用字符串查找进行匹配
         if string.find(lowerFuncName, lowerInput, 1, true) then
             table.insert(matchedCommands, funcName)
+            -- 输入已是完整命令名：无需提示，回车直接执行
+            if lowerFuncName == lowerInput then
+                bExactMatch = true
+            end
         end
     end
     
-    -- 根据匹配结果设置提示文本
-    if #matchedCommands > 0 then
-        -- 如果有多个匹配项，显示所有匹配的命令
-        local hintText = "匹配命令: "
-        hintText = matchedCommands[1]
-        if self.bHint then
-            self.TextBlock_Linked:SetText(hintText)
-        end
-        -- 
-        
-    else
-        -- 如果没有匹配项，显示默认提示
+    -- 无匹配或已是完整命令名：清除提示
+    if bExactMatch or #matchedCommands == 0 then
         self.TextBlock_Linked:SetText("")
+        return
+    end
+    
+    if self.bHint then
+        self.TextBlock_Linked:SetText(matchedCommands[1])
     end
 end
 

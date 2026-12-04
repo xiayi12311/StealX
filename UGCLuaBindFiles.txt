@@ -1,6 +1,7 @@
 [LuaFiles]
 Script/Blueprint/Attributes/UGCGlobalDamageCalculation.lua
 Script/Blueprint/BehaviourTree/BTTask_Patrol.lua
+Script/Blueprint/Component/YX_RPCComponent.lua
 Script/Blueprint/Component/YXEggComponent.lua
 Script/Blueprint/Component/YXFloatTextComponent.lua
 Script/Blueprint/Component/YXRunningMachineComponent.lua
@@ -19,9 +20,9 @@ Script/Blueprint/YXBlueprint/Egg/BP_Egg_Base.lua
 Script/Blueprint/YXBlueprint/Pet/BP_Pet_Base.lua
 Script/Blueprint/YXBlueprint/RunningMachine/BP_RunningMachine_Base.lua
 Script/Blueprint/YXBlueprint/Territory/BP_Territory_Base.lua
-Script/Common/Res.lua
 Script/Common/ue_enum_custom.lua
 Script/Common/ue_struct_custom.lua
+Script/Common/YX_Res.lua
 Script/GameAttribute/game_attribute_type.lua
 Script/gamemode/Action_PlayerLeave.lua
 Script/gamemode/Action_SendEvent.lua

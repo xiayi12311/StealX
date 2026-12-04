@@ -94,26 +94,13 @@ function UGCPlayerController:RPC_Server_SetViewMode(IsFPP)
     end
 end
 
--- S2C：显示 Tips（客户端执行）
-function UGCPlayerController:RPC_Client_ShowTipsUI(InString)
-    if self:HasAuthority() then
-        UnrealNetwork.CallUnrealRPC_Unreliable(self, self, "RPC_Client_ShowTipsUI", InString)
-    else
-        if self.YXWidgetMangerComponent ~= nil then
-            self.YXWidgetMangerComponent:ShowTipsUI(InString)
-        end
-    end
-end
-
-function UGCPlayerController:StartBT()
-    
-end
-
 function UGCPlayerController:OnLeaveRunningMachine()
     self.LeaveRunningMachineDelegate:Broadcast()
 end
 
 local GMCommandTable = {}
+-- 已注册 GM 命令的原始名称（用于 GM 面板注册时补发提示）
+local GMCommandNameList = {}
 function UGCPlayerController:GM_Function(InFunctionName,InData)
     ugcprint("UGCPlayerController:GM_Function " .. InFunctionName .. " " ..tostring(InData))
     -- 将命令名转换为小写
@@ -131,9 +118,9 @@ function UGCPlayerController:GM_Function(InFunctionName,InData)
 end
 
 --解释器
-function UGCPlayerController:ParseCommand(Instring)
+function UGCPlayerController:ParseCommand(InString)
     local parts = {}
-    for part in string.gmatch(Instring, "%S+") do
+    for part in string.gmatch(InString, "%S+") do
         table.insert(parts, part)
     end
     
@@ -177,6 +164,16 @@ function UGCPlayerController:ParseCommand(Instring)
     self:GM_Function(command,param)
 end
 
+-- 客户端注册 GM 面板：补发已注册的命令名，供输入提示
+function UGCPlayerController:RegisterGMUI(GMUI)
+    if UGCGameSystem.IsServer() then return end -- 仅客户端
+    if GMUI == nil then return end
+    self.GMUI = GMUI
+    for _, CommandName in ipairs(GMCommandNameList) do
+        GMUI:AddGMFunctionName(CommandName)
+    end
+end
+
 -- 增强版注册函数：支持自定义命令名
 function UGCPlayerController:RegisterGMCommandEx(CommandName, Function)
     if type(CommandName) == "function" then
@@ -205,13 +202,11 @@ function UGCPlayerController:RegisterGMCommandEx(CommandName, Function)
     
     -- 存储到GM命令表
     GMCommandTable[lowerCommandName] = Function
+    table.insert(GMCommandNameList, CommandName)
 
     if not self:HasAuthority() then
-        if self.YXWidgetMangerComponent then
-            local w = self.YXWidgetMangerComponent:GetWidgetWithName("GM_MainUI")
-            if w and w.AddGMFunctionName then
-                w:AddGMFunctionName(CommandName)
-            end
+        if self.GMUI ~= nil and self.GMUI.AddGMFunctionName ~= nil then
+            self.GMUI:AddGMFunctionName(CommandName)
         end
     end
     ugcprint("UGCPlayerController:RegisterGMCommandEx - 命令 "..CommandName.." 已注册为GM命令: "..lowerCommandName)
