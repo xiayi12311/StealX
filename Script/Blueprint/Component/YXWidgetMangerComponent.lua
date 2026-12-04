@@ -2,13 +2,9 @@
 --Edit Below--
 local YXWidgetMangerComponent = {}
 local Delegate = require("common.Delegate")
-local Res = UGCGameSystem.UGCRequire('Script.Common.Res')
 
 -- 界面初始化完成委托（参数：界面注册名）
 YXWidgetMangerComponent.YXWidgetInitCompletedDelegate = Delegate.New()
-
--- 提示界面的资源表 Key
-local TIPS_UI_KEY = "PopupTips"
 
 -- 界面注册表：Res = 资源表 Key（YX_ResourceTable 的 UI 行），ZOrder 按段位约定
 -- Tag = "bNotAutoCreate"：重界面不预创建，首次使用时再建
@@ -26,7 +22,7 @@ function YXWidgetMangerComponent:ReceiveBeginPlay()
             },
         }
         self.PendingShow = {}
-        Res.SelfCheck()
+        YX_Res.SelfCheck()
         self:PreloadWidgets()
     end
 end
@@ -55,7 +51,7 @@ function YXWidgetMangerComponent:CreateWidgetAsync(UIName)
         return
     end
     Data.bLoading = true
-    Res.GetAsync(Data.Res, function(UIClass)
+    YX_Res.GetAsync(Data.Res, function(UIClass)
         self:OnWidgetClassLoaded(UIName, UIClass)
     end)
 end
@@ -160,12 +156,12 @@ end
 
 -- 弹出Tips
 function YXWidgetMangerComponent:ShowTipsUI(InString)
-    local Widget = self:GetWidgetWithName(TIPS_UI_KEY)
+    local Widget = self:GetWidgetWithName("PopupTips")
     if Widget == nil then
         return
     end
     if Widget.ShowTipsUI == nil then
-        ugcprint("[YXWidgetMangerComponent:ShowTipsUI] " .. TIPS_UI_KEY .. " 未实现 ShowTipsUI")
+        ugcprint("[YXWidgetMangerComponent:ShowTipsUI] PopupTips 未实现 ShowTipsUI")
         return
     end
     Widget:ShowTipsUI(InString)

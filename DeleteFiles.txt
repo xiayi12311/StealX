@@ -1,0 +1,1 @@
+StealX/Script/Common/Res.lua
