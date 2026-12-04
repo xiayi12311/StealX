@@ -68,6 +68,10 @@ function UGCPlayerPawn:ChangeState(CurState)
             if PlayerController ~= nil and PlayerController.YXEggComponent ~= nil then
                 PlayerController.YXEggComponent:DropEggOnDeath(self)
             end
+            -- 死亡时若正在跑步机上累计：停止累计并结算（加不上的部分待补发），复活后补回永久速度
+            if PlayerController ~= nil and PlayerController.YXRunningMachineComponent ~= nil then
+                PlayerController.YXRunningMachineComponent:OnOwnerPawnDead(self)
+            end
 
             local RespawnDelayTime = 1        -- 复活延时（秒），可按需调整
             local IsDestoryAlivePawn = false  -- 角色已死亡，无需销毁存活角色

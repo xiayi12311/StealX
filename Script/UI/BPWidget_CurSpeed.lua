@@ -6,9 +6,14 @@
 local BPWidget_CurSpeed = { bInitDoOnce = false }
 function BPWidget_CurSpeed:Construct()
     local PlayerState = UGCGameSystem.GetLocalPlayerState()
+    if PlayerState == nil then
+        return
+    end
     self.BindRetryCount = 0
     self:BindSpeedDelegate()
     self:RefreshSpeed()
+    -- 这两个委托是类级的，生命周期比控件长：Destruct 时必须解绑，否则控件重建后会重复触发
+    self.BoundPlayerState = PlayerState
     PlayerState.EnterRunningMachineDelegate:Add(self.StartPlayFloatTextAndShakeAnimation, self)
     PlayerState.LeaveRunningMachineDelegate:Add(self.StopPlayFloatText, self)
 end
@@ -16,8 +21,14 @@ end
 -- function BPWidget_CurSpeed:Tick(MyGeometry, InDeltaTime)
 -- end
 
--- -- function BPWidget_CurSpeed:Destruct()
--- end
+function BPWidget_CurSpeed:Destruct()
+    if self.BoundPlayerState ~= nil and UGCObjectUtility.IsObjectValid(self.BoundPlayerState) then
+        self.BoundPlayerState.EnterRunningMachineDelegate:Remove(self.StartPlayFloatTextAndShakeAnimation, self)
+        self.BoundPlayerState.LeaveRunningMachineDelegate:Remove(self.StopPlayFloatText, self)
+    end
+    self.BoundPlayerState = nil
+    self:StopPlayFloatText()
+end
 
 function BPWidget_CurSpeed:GetDisplaySpeed()
     local PC = UGCGameSystem.GetLocalPlayerController()
@@ -65,6 +76,8 @@ function BPWidget_CurSpeed:RefreshSpeedOnRunningMachine()
 end
 
 function BPWidget_CurSpeed:StartPlayFloatTextAndShakeAnimation(AddInterval, AddSpeed)
+    -- 进入事件可能重复到达（同一 Pawn 的多个组件各触发一次 Overlap）：先停掉旧的，避免计时器叠加
+    self:StopPlayFloatText()
     local PlayerController = UGCGameSystem.GetLocalPlayerController()
     local PlayerState = UGCGameSystem.GetLocalPlayerState()
     self.FloatTextTimer = UGCTimerUtility.CreateLuaTimer(AddInterval, function()
