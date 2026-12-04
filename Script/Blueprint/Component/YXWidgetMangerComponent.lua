@@ -1,78 +1,156 @@
 ---@class YXWidgetMangerComponent_C:ActorComponent
 --Edit Below--
 local YXWidgetMangerComponent = {}
- 
+local Delegate = require("common.Delegate")
+local Res = UGCGameSystem.UGCRequire('Script.Common.Res')
 
+-- 界面初始化完成委托（参数：界面注册名）
+YXWidgetMangerComponent.YXWidgetInitCompletedDelegate = Delegate.New()
+
+-- 提示界面的资源表 Key
+local TIPS_UI_KEY = "PopupTips"
+
+-- 界面注册表：Res = 资源表 Key（YX_ResourceTable 的 UI 行），ZOrder 按段位约定
+-- Tag = "bNotAutoCreate"：重界面不预创建，首次使用时再建
 YXWidgetMangerComponent.WidgetTable = {}
+
 function YXWidgetMangerComponent:ReceiveBeginPlay()
     YXWidgetMangerComponent.SuperClass.ReceiveBeginPlay(self)
     if self:GetOwner():HasAuthority() == false then
-        self.WidgetTable = 
+        self.WidgetTable =
         {
-            
+            PopupTips = {
+                Res = "PopupTips",
+                ZOrder = 12000,
+                Widget = nil,
+            },
         }
-        
+        self.PendingShow = {}
+        Res.SelfCheck()
+        self:PreloadWidgets()
     end
 end
-
--- function YXWidgetMangerComponent:ReceiveTick(DeltaTime)
---     YXWidgetMangerComponent.SuperClass.ReceiveTick(self, DeltaTime)
--- end
 
 function YXWidgetMangerComponent:ReceiveEndPlay()
-    YXWidgetMangerComponent.SuperClass.ReceiveEndPlay(self) 
+    YXWidgetMangerComponent.SuperClass.ReceiveEndPlay(self)
 end
 
-function YXWidgetMangerComponent:GetWidgetWithName(UIName, bCreateWhenNotFound)
-    ugcprint("[YXWidgetMangerComponent:GetWidgetWithName] "..tostring(UIName).." "..tostring(bCreateWhenNotFound))
-    bCreateWhenNotFound = bCreateWhenNotFound == nil and true or bCreateWhenNotFound
-    if self.WidgetTable[UIName] == nil then
-        return
-    else
-        if self.WidgetTable[UIName].Widget == nil and bCreateWhenNotFound then
-            local UIClass = UE.LoadClass( self.WidgetTable[UIName].Path)
-            if UIClass then
-                local Widget = UserWidget.NewWidgetObjectBP(self:GetOwner(), UIClass)
-                if Widget ~= nil then
-                    Widget:AddToViewport(self.WidgetTable[UIName].ZOrder);
-                    Widget:SetVisibility(ESlateVisibility.Collapsed);
-                    self.WidgetTable[UIName].Widget = Widget;  
-
-                    local PlayerState = UGCGameSystem.GetLocalPlayerState()
-                    PlayerState.YXWidgetInitCompletedDelegate:Broadcast(UIName)
-                end
-            else
-                ugcprint("[YXWidgetMangerComponent:GetWidgetWithName] UIClass is nil. Path:"..tostring(self.WidgetTable[UIName].Path))
-            end
+-- 预创建：遍历非 bNotAutoCreate 的界面，异步加载类并创建到视口（初始 Collapsed）
+function YXWidgetMangerComponent:PreloadWidgets()
+    for UIName, Data in pairs(self.WidgetTable) do
+        if Data.Tag ~= "bNotAutoCreate" then
+            self:CreateWidgetAsync(UIName)
         end
     end
-    return self.WidgetTable[UIName].Widget;
+end
+
+-- 异步创建界面：类加载完成后创建、挂视口、Collapsed，并广播初始化完成
+function YXWidgetMangerComponent:CreateWidgetAsync(UIName)
+    local Data = self.WidgetTable and self.WidgetTable[UIName]
+    if Data == nil then
+        ugcprint("[YXWidgetMangerComponent:CreateWidgetAsync] 未注册的界面: " .. tostring(UIName))
+        return
+    end
+    if Data.Widget ~= nil or Data.bLoading then
+        return
+    end
+    Data.bLoading = true
+    Res.GetAsync(Data.Res, function(UIClass)
+        self:OnWidgetClassLoaded(UIName, UIClass)
+    end)
+end
+
+-- 界面类加载完成：创建实例并缓存
+function YXWidgetMangerComponent:OnWidgetClassLoaded(UIName, UIClass)
+    local Data = self.WidgetTable and self.WidgetTable[UIName]
+    if Data == nil then
+        return
+    end
+    Data.bLoading = false
+    if UIClass == nil or not UGCObjectUtility.IsObjectValid(UIClass) then
+        ugcprint("[YXWidgetMangerComponent:OnWidgetClassLoaded] 加载界面类失败: " .. tostring(UIName) .. " Res: " .. tostring(Data.Res))
+        return
+    end
+    if Data.Widget ~= nil then
+        return
+    end
+    local Widget = UserWidget.NewWidgetObjectBP(self:GetOwner(), UIClass)
+    if Widget == nil then
+        ugcprint("[YXWidgetMangerComponent:OnWidgetClassLoaded] 创建界面失败: " .. tostring(UIName))
+        return
+    end
+    Widget:AddToViewport(Data.ZOrder)
+    Widget:SetVisibility(ESlateVisibility.Collapsed)
+    Data.Widget = Widget
+    ugcprint("[YXWidgetMangerComponent] 界面创建完成: " .. tostring(UIName))
+
+    self.YXWidgetInitCompletedDelegate:Broadcast(UIName)
+
+    -- 异步创建期间请求过显示的界面，创建完成后补显示
+    if self.PendingShow ~= nil and self.PendingShow[UIName] then
+        self.PendingShow[UIName] = nil
+        self:ShowUIByName(UIName, false)
+    end
+end
+
+-- 取界面实例：有缓存直接返回；无缓存且 bCreateWhenNotFound 时发起异步创建，本次返回 nil
+function YXWidgetMangerComponent:GetWidgetWithName(UIName, bCreateWhenNotFound)
+    if bCreateWhenNotFound == nil then
+        bCreateWhenNotFound = true
+    end
+    local Data = self.WidgetTable and self.WidgetTable[UIName]
+    if Data == nil then
+        return nil
+    end
+    if Data.Widget == nil and bCreateWhenNotFound then
+        self:CreateWidgetAsync(UIName)
+    end
+    return Data.Widget
 end
 
 function YXWidgetMangerComponent:ShowUIByName(UIName, bCreateWhenNotFound)
     if self.WidgetTable == nil then return end
-    bCreateWhenNotFound = bCreateWhenNotFound == nil and true or bCreateWhenNotFound
+    if bCreateWhenNotFound == nil then
+        bCreateWhenNotFound = true
+    end
     local Widget = self:GetWidgetWithName(UIName, bCreateWhenNotFound)
-    if Widget ~= nil then
-        print("YXWidgetMangerComponent ShowUI ".. UIName)
-        Widget:SetVisibility(ESlateVisibility.SelfHitTestInvisible);
-        if Widget.OnOpen then
-            Widget:OnOpen()
+    if Widget == nil then
+        -- 异步创建中：加载完成后自动补显示
+        if bCreateWhenNotFound and self.WidgetTable[UIName] ~= nil then
+            self.PendingShow = self.PendingShow or {}
+            self.PendingShow[UIName] = true
         end
+        return
+    end
+    ugcprint("[YXWidgetMangerComponent:ShowUIByName] " .. tostring(UIName))
+    Widget:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
+    if Widget.OnOpen then
+        Widget:OnOpen()
     end
 end
 
-function YXWidgetMangerComponent:HiddenUIByName(UIName, bCreateWhenNotFound)
+-- 关闭界面：置 Collapsed 并回调 OnClose（不创建未创建的界面）
+function YXWidgetMangerComponent:CloseUIByName(UIName)
     if self.WidgetTable == nil then return end
-    bCreateWhenNotFound = bCreateWhenNotFound == nil and true or bCreateWhenNotFound
-    local Widget = self:GetWidgetWithName(UIName, bCreateWhenNotFound)
-    if Widget ~= nil then
-        print("YXWidgetMangerComponent HiddenUI ".. UIName)
-        Widget:SetVisibility(ESlateVisibility.Collapsed);
-        if Widget.OnClose then
-            Widget:OnClose()
-        end
+    local Data = self.WidgetTable[UIName]
+    if Data == nil or Data.Widget == nil then
+        return
     end
+    ugcprint("[YXWidgetMangerComponent:CloseUIByName] " .. tostring(UIName))
+    Data.Widget:SetVisibility(ESlateVisibility.Collapsed)
+    if Data.Widget.OnClose then
+        Data.Widget:OnClose()
+    end
+end
+
+-- 界面是否可视：只查 GetVisibility，Collapsed / Hidden 之外都算可视
+function YXWidgetMangerComponent:IsInViewportByName(UIName)
+    local Data = self.WidgetTable and self.WidgetTable[UIName]
+    if Data == nil or Data.Widget == nil then
+        return false
+    end
+    local Vis = Data.Widget:GetVisibility()
+    return Vis ~= ESlateVisibility.Collapsed and Vis ~= ESlateVisibility.Hidden
 end
 
 -- 弹出Tips服务器端
@@ -80,22 +158,17 @@ function YXWidgetMangerComponent:ShowTipsUI_Server(InString)
     self:GetOwner():RPC_Client_ShowTipsUI(InString)
 end
 
-function YXWidgetMangerComponent:CheerTipsUI_Server(InString)
-    self:GetOwner():RPC_Client_CheerTipsUI(InString)
-end
-
 -- 弹出Tips
 function YXWidgetMangerComponent:ShowTipsUI(InString)
-    self:GetWidgetWithName("PopupTips"):ShowTipsUI(InString)
+    local Widget = self:GetWidgetWithName(TIPS_UI_KEY)
+    if Widget == nil then
+        return
+    end
+    if Widget.ShowTipsUI == nil then
+        ugcprint("[YXWidgetMangerComponent:ShowTipsUI] " .. TIPS_UI_KEY .. " 未实现 ShowTipsUI")
+        return
+    end
+    Widget:ShowTipsUI(InString)
 end
-
-function YXWidgetMangerComponent:ShowTipsUI_Success(InString)
-    self:GetWidgetWithName("PopupTips"):ShowTipsUI_Success(InString)
-end
-
-function YXWidgetMangerComponent:CheerTipsUI(InString)
-    self:GetWidgetWithName("CheerTips"):ShowTipsUI(InString)
-end
-
 
 return YXWidgetMangerComponent

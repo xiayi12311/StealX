@@ -1,3 +1,6 @@
 # AI 代理规则与本地技能配置，不纳入版本管理
 AGENTS.md
 .agents/
+
+# 编辑器工作区文件（含本机 workspaceId），不纳入版本管理
+workspace.code-workspace

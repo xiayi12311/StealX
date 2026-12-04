@@ -7,5 +7,8 @@
 			"path": "..\\..\\Content\\LuaHelper"
 		}
 	],
-	"settings": ""
+	"settings": "",
+	"trae": {
+		"workspaceId": "03296450a32830f9457dccdc3be29ffe"
+	}
 }

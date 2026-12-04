@@ -1,4 +1,5 @@
 ---@class UGCPlayerController_C:BP_UGCPlayerController_C
+---@field YXWidgetMangerComponent YXWidgetMangerComponent_C
 ---@field YXTerritoryComponent YXTerritoryComponent_C
 ---@field YXEggComponent YXEggComponent_C
 ---@field YXFloatTextComponent YXFloatTextComponent_C
@@ -9,7 +10,7 @@ local Delegate = require("common.Delegate")
 
 -- 离开跑步机委托
 UGCPlayerController.LeaveRunningMachineDelegate = Delegate.New()
- 
+
 function UGCPlayerController:ReceiveBeginPlay()
     UGCPlayerController.SuperClass.ReceiveBeginPlay(self)
     UGCTimerUtility.CreateLuaTimer(3,
@@ -90,6 +91,17 @@ function UGCPlayerController:RPC_Server_SetViewMode(IsFPP)
         end
     else
         UnrealNetwork.CallUnrealRPC(self, self, "RPC_Server_SetViewMode", IsFPP)
+    end
+end
+
+-- S2C：显示 Tips（客户端执行）
+function UGCPlayerController:RPC_Client_ShowTipsUI(InString)
+    if self:HasAuthority() then
+        UnrealNetwork.CallUnrealRPC_Unreliable(self, self, "RPC_Client_ShowTipsUI", InString)
+    else
+        if self.YXWidgetMangerComponent ~= nil then
+            self.YXWidgetMangerComponent:ShowTipsUI(InString)
+        end
     end
 end
 
@@ -262,6 +274,25 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                 self.YXEggComponent:TryIncubateEgg()
             else
                 UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "IncubateEgg", InData)
+            end
+        end,
+        -- 纯客户端表现：服务端不处理
+        ["ShowTips"] = function(self, InData)
+            if self:HasAuthority() then
+                return
+            end
+            local Text = "GM Tips 测试"
+            if InData ~= nil and #InData > 0 then
+                local Parts = {}
+                for i = 1, #InData do
+                    Parts[i] = tostring(InData[i])
+                end
+                Text = table.concat(Parts, " ")
+            end
+            if self.YXWidgetMangerComponent ~= nil then
+                self.YXWidgetMangerComponent:ShowTipsUI(Text)
+            else
+                ugcprint("[UGCPlayerController:GM ShowTips] YXWidgetMangerComponent 不存在")
             end
         end,
     }
