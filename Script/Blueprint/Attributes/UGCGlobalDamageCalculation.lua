@@ -14,25 +14,8 @@ function UGCGlobalDamageCalculation:GetCalculationResult(Context, ExtraResult)
         return 0
     end
 
-     -- 传入的原始伤害数值
+    -- 传入的原始伤害数值
     local SkillAttack = UGCAttributeSystem.GetSourceMagnitudeFromContext(Context)
-    local CurrentSignalHP = UGCAttributeSystem.GetGameAttributeValue(VictimActor, "SignalHP")       --当前信号值
-    print("[UGCGlobalDamageCalculation] Context CurrentSignalHP --->"..tostring(CurrentSignalHP))
-    local MaxSignalHP = UGCAttributeSystem.GetGameAttributeValueMax(VictimActor, "SignalHP")       --Max信号值
-    print("[UGCGlobalDamageCalculation] Context MaxSignalHP --->"..tostring(MaxSignalHP))
-
-    local SignalHPPercent = (CurrentSignalHP / MaxSignalHP) * 100   --当前信号值百分比
-
-    --根据信号值百分比，调整伤害倍率
-    if SignalHPPercent > 0 and SignalHPPercent <= 25 then
-        SkillAttack = SkillAttack * 1.8
-    elseif SignalHPPercent > 25 and SignalHPPercent <= 50 then
-        SkillAttack = SkillAttack * 1.5
-    elseif SignalHPPercent > 50 and SignalHPPercent <= 75 then
-        SkillAttack = SkillAttack * 1.2
-    else
-        SkillAttack = SkillAttack * 1
-    end
     print("[UGCGlobalDamageCalculation] Context SkillAttack --->"..tostring(SkillAttack))
     
     return SkillAttack, ExtraResult

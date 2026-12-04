@@ -1,4 +1,6 @@
 [LuaFiles]
+Script/Blueprint/Attributes/UGCAttributeGroup_Base.lua
+Script/Blueprint/Attributes/UGCAttributeGroup_Character.lua
 Script/Blueprint/Attributes/UGCGlobalDamageCalculation.lua
 Script/Blueprint/BehaviourTree/BTTask_Patrol.lua
 Script/Blueprint/Component/YX_RPCComponent.lua
