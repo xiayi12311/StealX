@@ -72,6 +72,8 @@ function BP_Egg_Base:ReceiveTick(DeltaTime)
 end
 
 function BP_Egg_Base:ReceiveEndPlay()
+    -- 蛋在孵化途中被销毁时，必须把计时器一并清掉，否则到点会在失效对象上生成宠物
+    self:StopIncubateTimer()
     BP_Egg_Base.SuperClass.ReceiveEndPlay(self)
 end
 
@@ -239,7 +241,19 @@ function BP_Egg_Base:PickUpByPawn(Pawn)
         return false
     end
 
-    if Pawn == nil or not self:IsFree() or self:IsOccupied() then
+    if Pawn == nil or not UGCObjectUtility.IsObjectValid(Pawn) then
+        return false
+    end
+
+    if not self:IsFree() or self:IsOccupied() then
+        return false
+    end
+
+    -- 先解析持有者 Key：取不到就不进入 Held，
+    -- 否则会留下「状态是 Held、HolderKey 还是 0」的死蛋——谁都拾不起来
+    local HolderKey = tonumber(UGCGameSystem.GetPlayerKeyByPlayerPawn(Pawn)) or 0
+    if HolderKey == 0 then
+        ugcprint("[BP_Egg_Base] 拾取失败：取不到拾取者的 PlayerKey")
         return false
     end
 
@@ -250,7 +264,7 @@ function BP_Egg_Base:PickUpByPawn(Pawn)
         UGCActorComponentUtility.SetActorLocation(self, Vector.New(PawnLoc.X, PawnLoc.Y, PawnLoc.Z + (tonumber(self.CarryOffsetZ) or 100)))
     end
 
-    self.HolderKey = tonumber(UGCGameSystem.GetPlayerKeyByPlayerPawn(Pawn)) or 0
+    self.HolderKey = HolderKey
     self:SetState(self.STATE_HELD)
 
     return true
@@ -259,6 +273,13 @@ end
 -- 放下蛋：脱离携带并贴到角色脚下的地面，回到 Free 状态（当前没有绑定规则，任何位置都可放下）
 function BP_Egg_Base:DropByPawn(Pawn)
     if not UGCGameSystem.IsServer() then
+        return
+    end
+
+    -- 孵化中的蛋不能被放下逻辑打回 Free：否则会被别人拾走，而孵化计时器还在跑，
+    -- 到点照样生成宠物并把蛋销毁（玩家手里的蛋凭空消失）
+    if self:IsIncubating() then
+        ugcprint("[BP_Egg_Base] 孵化中的蛋不能放下")
         return
     end
 
@@ -318,9 +339,19 @@ function BP_Egg_Base:StartIncubate(OwnerKey)
     local IncubateTime = self:CalcIncubateTime()
     self.IncubateTime = IncubateTime   -- 同步给客户端做倒计时显示
     ugcprint("[BP_Egg_Base] 开始孵化，孵化时间=" .. tostring(IncubateTime) .. " 秒，OwnerKey=" .. tostring(self.IncubateOwnerKey))
-    UGCTimerUtility.CreateLuaTimer(IncubateTime, function()
+    self:StopIncubateTimer()
+    self.IncubateTimerHandle = UGCTimerUtility.CreateLuaTimer(IncubateTime, function()
+        self.IncubateTimerHandle = nil   -- 一次性定时器已执行完，句柄作废（回调里不再 Remove 自己）
         self:FinishIncubate()
     end, false)
+end
+
+-- 停止孵化计时器（蛋销毁、或重复开始孵化前调用）
+function BP_Egg_Base:StopIncubateTimer()
+    if self.IncubateTimerHandle ~= nil then
+        UGCTimerUtility.RemoveLuaTimer(self.IncubateTimerHandle)
+        self.IncubateTimerHandle = nil
+    end
 end
 
 -- 孵化时间 = 稀有度基础时间 × (随机体重 / 体重基准)
@@ -345,12 +376,26 @@ function BP_Egg_Base:FinishIncubate()
     if not UGCGameSystem.IsServer() then
         return
     end
+
+    -- 蛋可能在孵化期间已被销毁（清场 / 重开）：对象失效时不再生成宠物
+    if not UGCObjectUtility.IsObjectValid(self) then
+        self:StopIncubateTimer()
+        ugcprint("[BP_Egg_Base] 孵化结束时蛋已失效，跳过生成宠物")
+        return
+    end
+
+    self:StopIncubateTimer()
     self:SpawnPet()
     UGCActorComponentUtility.DestroyActor(self)
 end
 
 -- 生成宠物（占位BP，路径由蛋表PetClassPath指定，后补造型时改表即可）
 function BP_Egg_Base:SpawnPet()
+    if self.Config == nil then
+        ugcprint("[BP_Egg_Base] 没有蛋配置，无法生成宠物 EggTypeID=" .. tostring(self.EggTypeID))
+        return
+    end
+
     local PetClass = self.Config.PetClass
     if PetClass == nil then
         ugcprint("[BP_Egg_Base] 加载宠物类失败: " .. tostring(PetClass))
