@@ -1,7 +1,7 @@
 local Grid = {}
 
 Grid.ChunkSide = 8
-Grid.DefaultCellSizeCm = 25
+Grid.DefaultCellSizeCm = 50
 Grid.DefaultCellCount = 50
 Grid.DefaultFaces = 32 -- Top only.
 
@@ -68,6 +68,7 @@ function Grid.PageKey(field, x, y, z)
         (floor(y / side) + field.pageCounts[2] * floor(z / side))
 end
 
+-- 仅供本模块查找页内采样点使用。
 function Grid.PageOffset(x, y, z)
     local side = Grid.ChunkSide
     return 1 + x % side + side * (y % side + side * (z % side))
@@ -171,7 +172,18 @@ function Grid.GetBoxAxis(halfAxis)
     return {X=halfAxis.X / length, Y=halfAxis.Y / length, Z=halfAxis.Z / length, length=length}
 end
 
-function Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples)
+-- 仅供本模块使用，采样盒包含体素共用的格点。
+function Grid.IsProtected(boxes, x, y, z)
+    for _, box in ipairs(boxes) do
+        if x >= box[1] and x <= box[4] and y >= box[2] and y <= box[5] and z >= box[3] and z <= box[6] then
+            return true
+        end
+    end
+    return false
+end
+
+-- 按单个笔刷形状更新受影响且未受保护的采样点。
+function Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples, protection)
     local center, radius = shape.center, shape.radius
     if not Grid.IsFiniteVector(center) then return end
 
@@ -212,6 +224,16 @@ function Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples)
         upper[axis] = Grid.Clamp(math.floor(lattice + extent), -1, field.counts[axis])
     end
 
+    local boxes
+    for _, box in pairs(protection or {}) do
+        if box[1] <= upper[1] and box[4] >= lower[1] and box[2] <= upper[2] and box[5] >= lower[2]
+            and box[3] <= upper[3] and box[6] >= lower[3] then
+            boxes = boxes or {}
+            boxes[#boxes + 1] = box
+            edit.protected[box] = true
+        end
+    end
+
     local spanX, spanY = field.counts[1] + 1, field.counts[2] + 1
     for z = lower[3], upper[3] do
         local dz = origin[3] + z * spacing - center.Z
@@ -238,7 +260,10 @@ function Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples)
                     if distanceSquared < reachSquared then value = radius - math.sqrt(distanceSquared) end
                 end
                 if value then value = math.min(band, value) end
-                if value and value > -band and value > Grid.Sample(field, x, y, z) then
+                local bWouldChange = value and value > -band and value > Grid.Sample(field, x, y, z)
+                if bWouldChange and boxes and Grid.IsProtected(boxes, x, y, z) then
+                    edit.protectedWrites = edit.protectedWrites + 1
+                elseif bWouldChange then
                     Grid.WriteSample(field, x, y, z, value)
                     local sampleKey = seenSamples and x + spanX * (y + spanY * z)
                     if not sampleKey or not seenSamples[sampleKey] then
@@ -258,10 +283,12 @@ function Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples)
     end
 end
 
-function Grid.SubtractBrush(field, shapes)
-    local edit = {changedSamples = 0, chunks = {}, changedRows = {}}
+function Grid.SubtractBrush(field, shapes, protection)
+    local edit = {changedSamples = 0, protectedWrites = 0, chunks = {}, changedRows = {}, protected = {}}
     local seenChunks, seenSamples = {}, #shapes > 1 and {} or nil
-    for _, shape in ipairs(shapes) do Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples) end
+    for _, shape in ipairs(shapes) do
+        Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples, protection)
+    end
     return edit
 end
 

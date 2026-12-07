@@ -3,7 +3,7 @@ local Surface = UGCGameSystem.UGCRequire("Script.Common.SdfTerrainSurface")
 local Mesh = UGCGameSystem.UGCRequire("Script.Common.VoxelMineMesh")
 local Runtime = {}
 
-local chunkPath = "Asset/Blueprint/Ground/BP_VoxelChunk_Mesh.BP_VoxelChunk_Mesh_C"
+local chunkPath = "Asset/Blueprint/Voxel/BP_VoxelChunk_Mesh.BP_VoxelChunk_Mesh_C"
 local brushPath = "Asset/Blueprint/Voxel/BP_SdfBrush.BP_SdfBrush_C"
 local chunksPerTick = 12
 local defaultMaterialPath = "/Engine/EngineMaterials/WorldGridMaterial.WorldGridMaterial"
@@ -13,6 +13,10 @@ local faceTexture = {
     [0] = "InteriorTexture",
     "SurfaceMinXTexture", "SurfaceMaxXTexture", "SurfaceMinYTexture",
     "SurfaceMaxYTexture", "SurfaceBottomTexture", "SurfaceTopTexture",
+}
+
+local surfaceFields = {
+    "SurfaceMinX", "SurfaceMaxX", "SurfaceMinY", "SurfaceMaxY", "SurfaceBottom", "SurfaceTop",
 }
 
 local modeTime, modeFrames = 1, 2
@@ -35,9 +39,16 @@ function Runtime.CreateSchedule(actor)
 end
 
 function Runtime.GetSurfaceMask(actor)
-    return (actor.SurfaceMinX == true and 1 or 0) + (actor.SurfaceMaxX == true and 2 or 0)
-        + (actor.SurfaceMinY == true and 4 or 0) + (actor.SurfaceMaxY == true and 8 or 0)
-        + (actor.SurfaceBottom == true and 16 or 0) + (actor.SurfaceTop ~= false and 32 or 0)
+    local mask = 0
+    for index, field in ipairs(surfaceFields) do
+        -- Keep the old Blueprint values until the asset and its placed instances are migrated.
+        local bExposed = actor["b" .. field]
+        if bExposed == nil then bExposed = actor[field] end
+        if bExposed == true or (field == "SurfaceTop" and bExposed == nil) then
+            mask = mask + 2 ^ (index - 1)
+        end
+    end
+    return mask
 end
 
 function Runtime.Create(actor)
@@ -48,7 +59,8 @@ function Runtime.Create(actor)
     local componentClass = UGCObjectUtility.FindClass("ProceduralMeshComponent")
     assert(UE.IsValid(chunkClass) and UE.IsValid(componentClass), "SDF terrain mesh classes unavailable")
     local grid = Grid.Create(actor.CellsX, actor.CellsY, actor.CellsZ, actor.CellSizeCm, Runtime.GetSurfaceMask(actor))
-    local bRenderMeshes = not UGCGameSystem.IsServer()
+    local bIsServer = UGCGameSystem.IsServer()
+    local bRenderMeshes = not bIsServer
     local brushRadiusMultiplier = actor.BrushRadiusMultiplier
     if not Grid.IsFinite(brushRadiusMultiplier) or brushRadiusMultiplier < 1 then brushRadiusMultiplier = 1 end
     local textureTile
@@ -61,6 +73,7 @@ function Runtime.Create(actor)
     end
     return {actor=actor, grid=grid, chunkClass=chunkClass, componentClass=componentClass,
         targets={}, chunkActors={}, initial=Grid.InitialSurfaceChunks(grid), nextInitial=1,
+        bIsServer=bIsServer, ropeProtection={}, collisionDirty={},
         scale=scale.X, edits={}, applied=0, pendingGeometry={}, pendingChunks={}, surfaceCache={},
         materials={}, bRenderMeshes=bRenderMeshes, textureTile=textureTile, schedule=Runtime.CreateSchedule(actor),
         brushRadiusMultiplier=brushRadiusMultiplier}
@@ -194,7 +207,7 @@ end
 function Runtime.SubmitPendingChunk(state, chunk)
     local key = chunk.key
     Runtime.Submit(state, chunk, state.pendingGeometry[key])
-    state.pendingChunks[key], state.pendingGeometry[key] = nil, nil
+    state.pendingChunks[key], state.pendingGeometry[key], state.collisionDirty[key] = nil, nil, nil
 end
 
 function Runtime.FlushGeometry(state)
@@ -268,8 +281,29 @@ function Runtime.BuildPendingChunk(state, chunk, changedRows)
     return #geometry.indices / 3
 end
 
+-- Capture protection when the authority changes the SDF. Replay uses the captured boxes.
+function Runtime.ApplyGridEdit(state, operation)
+    local protection = operation.protection
+    if state.bIsServer then protection = state.ropeProtection end
+    local edit = Grid.SubtractBrush(state.grid, operation.shapes, protection)
+    if state.bIsServer then
+        operation.protection = {}
+        for box in pairs(edit.protected) do
+            operation.protection[#operation.protection + 1] = box
+        end
+        for _, chunk in ipairs(edit.chunks) do state.collisionDirty[chunk.key] = true end
+        if operation.swing then
+            local result = edit.changedSamples > 0 and "samples_changed"
+                or (edit.protectedWrites > 0 and "protected" or "no_sample_change")
+            print(string.format("[SdfMelee] swing=%s result=%s samples=%d protected_writes=%d",
+                operation.swing,result,edit.changedSamples,edit.protectedWrites))
+        end
+    end
+    return edit
+end
+
 function Runtime.Apply(state, operation)
-    local edit = Grid.SubtractBrush(state.grid, operation.shapes)
+    local edit = Runtime.ApplyGridEdit(state, operation)
     if operation.hitEffect and edit.changedSamples > 0 then state.actor:BroadcastSdfDigEffect(operation.hitEffect) end
     local triangleCount = 0
     for _, chunk in ipairs(edit.chunks) do
@@ -303,7 +337,12 @@ function Runtime.EncodeEdit(operation)
         end
         records[#records + 1] = record
     end
-    return table.concat(records, "/")
+    local boxes = {}
+    for _, box in ipairs(operation.protection or {}) do boxes[#boxes + 1] = table.concat(box, ",") end
+    table.sort(boxes)
+    local geometry = table.concat(records, "/")
+    if #boxes == 0 then return geometry end
+    return geometry .. "!" .. table.concat(boxes, "/")
 end
 
 -- 仅供本模块使用
@@ -432,7 +471,7 @@ function Runtime.AdvanceScheduledWork(state)
     while job.nextOperation <= #job.operations do
         if bWorked and (not deadline or Runtime.WorkClock(state) >= deadline) then return end
         local operation = job.operations[job.nextOperation]
-        local edit = Grid.SubtractBrush(state.grid, operation.shapes)
+        local edit = Runtime.ApplyGridEdit(state, operation)
         job.samples = job.samples + edit.changedSamples
         if not job.snapshotCount and edit.changedSamples > 0 then
             -- 命中已改变权威 SDF，客户端可以先重建，区块提交完成后再写入正式快照。
@@ -515,10 +554,11 @@ function Runtime.LocalizeShapes(state, worldShapes)
     return shapes, maximumExtent
 end
 
-function Runtime.Subtract(state, worldShapes, hitPoint, hitNormal)
+function Runtime.Subtract(state, worldShapes, hitPoint, hitNormal, swing)
+    if not UGCGameSystem.IsServer() then return false, "server_only" end
     local shapes, worldRadius = Runtime.LocalizeShapes(state, worldShapes)
-    if not shapes then return false end
-    local operation = {shapes=shapes}
+    if not shapes then return false,"invalid_brush_shapes" end
+    local operation = {shapes=shapes,swing=swing}
     if hitPoint and hitNormal then
         operation.hitEffect = {x=hitPoint.X, y=hitPoint.Y, z=hitPoint.Z, nx=hitNormal.X, ny=hitNormal.Y, nz=hitNormal.Z,
             bInterior=not Runtime.IsOuterSurfaceHit(state, hitPoint, hitNormal)}
@@ -537,8 +577,9 @@ end
 
 -- Shapes in the same record form one cut and share its sequence, even when they overlap.
 function Runtime.DecodeEdit(record)
+    local geometry, bounds = string.match(record, "^([^!]+)!(.+)$")
     local shapes = {}
-    for encoded in string.gmatch(record, "[^/]+") do
+    for encoded in string.gmatch(geometry or record, "[^/]+") do
         local values = {}
         for value in string.gmatch(encoded, "[^,]+") do
             local number = tonumber(value)
@@ -562,7 +603,24 @@ function Runtime.DecodeEdit(record)
         shapes[#shapes + 1] = shape
     end
     if #shapes == 0 then error("invalid SDF terrain edit") end
-    return {shapes=shapes}
+    local protection = {}
+    if bounds then
+        for encoded in string.gmatch(bounds, "[^/]+") do
+            local box = {}
+            for value in string.gmatch(encoded, "[^,]+") do
+                local coordinate = tonumber(value)
+                if not Grid.IsFinite(coordinate) or coordinate < 0 or coordinate % 1 ~= 0 then
+                    error("invalid SDF terrain protection box")
+                end
+                box[#box + 1] = coordinate
+            end
+            if #box ~= 6 or box[1] > box[4] or box[2] > box[5] or box[3] > box[6] then
+                error("invalid SDF terrain protection box")
+            end
+            protection[#protection + 1] = box
+        end
+    end
+    return {shapes=shapes, protection=protection}
 end
 
 -- 仅供本模块使用，已排队的预测也计入接收序号，避免正式快照重复排队。
@@ -583,7 +641,7 @@ function Runtime.ReplayEdits(state, edits, total)
     -- 一批重放只构建受影响区块的最终表面。
     local dirty, seen, changedRows = {}, {}, {}
     for _, operation in ipairs(edits) do
-        local edit = Grid.SubtractBrush(state.grid, operation.shapes)
+        local edit = Runtime.ApplyGridEdit(state, operation)
         Runtime.AppendDirty(edit, dirty, seen, changedRows)
     end
     for _, chunk in ipairs(dirty) do
@@ -642,34 +700,22 @@ function Runtime.GetBrush(state)
     return state.brush
 end
 
--- 仅供本模块使用
-function Runtime.ResolveHitObject(reference)
-    if not reference then return nil end
-    local bResolved, object = pcall(UGCObjectUtility.GetObjectFromWeakObjectPtr, reference)
-    if bResolved and object and UE.IsValid(object) then return object end
-end
-
-function Runtime.ResolveHitActor(hit)
-    if not hit then return nil end
-    local actor = Runtime.ResolveHitObject(hit.Actor)
-    if actor then return actor end
-    local component = Runtime.ResolveHitObject(hit.Component)
-    if not component then return nil end
-    local owner = UGCObjectUtility.GetObjectOuter(component)
-    if owner and UE.IsValid(owner) then return owner end
-end
-
 function Runtime.IsChunkActor(state, actor)
     return actor and UE.IsValid(actor) and state.chunkActors[UGCObjectUtility.GetObjectName(actor)] == true
 end
 
-function Runtime.TryBullet(hit)
-    if not hit or hit.bOutRange == true then return false end
-    local actor = Runtime.ResolveHitActor(hit)
-    if not actor then return false end
-    local terrain = UGCActorComponentUtility.GetOwner(actor)
-    if not terrain or not UE.IsValid(terrain) or not terrain.QueueSdfTerrainBullet then return false end
-    return terrain:QueueSdfTerrainBullet(actor, hit)
+function Runtime.IsValidShovelContact(point, normal)
+    return Grid.IsFiniteVector(point) and Grid.IsFiniteVector(normal)
+        and (normal.X ~= 0 or normal.Y ~= 0 or normal.Z ~= 0)
+end
+
+-- Called by a shovel skill after its server-side sweep reports a blocking hit.
+function Runtime.TryShovelDig(attacker, shovel, chunkActor, point, normal, swing)
+    if not UGCGameSystem.IsServer() then return false end
+    if not UE.IsValid(chunkActor) then return false,"invalid_hit_actor" end
+    local terrain = UGCActorComponentUtility.GetOwner(chunkActor)
+    if not UE.IsValid(terrain) or not terrain.QueueSdfShovelHit then return false,"hit_other_actor" end
+    return terrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, normal, swing)
 end
 
 function Runtime.Destroy(state)

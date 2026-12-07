@@ -116,6 +116,7 @@ function Surface.BuildInitialChunk(field, base, last)
     return geometry
 end
 
+-- 仅供本模块计算区块内的采样点索引。
 function Surface.NodeIndex(x, y, z)
     return 1 + x + nodeSide * (y + nodeSide * z)
 end

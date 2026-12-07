@@ -10,9 +10,11 @@ Script/Blueprint/Component/YXTerritoryComponent.lua
 Script/Blueprint/Component/YXWidgetMangerComponent.lua
 Script/Blueprint/MainWidget.lua
 Script/Blueprint/Prefabs/Items/aktest.lua
+Script/Blueprint/Prefabs/MeleeWeapons/SdfCrowbar.lua
 Script/Blueprint/Prefabs/Monsters/BP_GenericMonster_Base.lua
 Script/Blueprint/Prefabs/Monsters/BP_Guardian_Base.lua
 Script/Blueprint/Prefabs/Monsters/Guardian/Test_Guardian.lua
+Script/Blueprint/Prefabs/Skills/SdfShovelSwing.lua
 Script/Blueprint/Prefabs/Weapons/aktest.lua
 Script/Blueprint/UGCGameMode.lua
 Script/Blueprint/UGCGameState.lua
@@ -20,11 +22,13 @@ Script/Blueprint/UGCPlayerController.lua
 Script/Blueprint/UGCPlayerPawn.lua
 Script/Blueprint/UGCPlayerState.lua
 Script/Blueprint/Voxel/BP_SdfBrush.lua
+Script/Blueprint/Voxel/BP_SdfReturnRope.lua
 Script/Blueprint/Voxel/BP_SdfTerrain.lua
 Script/Blueprint/YXBlueprint/Area/BP_Area_Base.lua
 Script/Blueprint/YXBlueprint/Egg/BP_Egg_Base.lua
 Script/Blueprint/YXBlueprint/RunningMachine/BP_RunningMachine_Base.lua
 Script/Blueprint/YXBlueprint/Territory/BP_Territory_Base.lua
+Script/Common/SdfRope.lua
 Script/Common/SdfTerrainGrid.lua
 Script/Common/SdfTerrainRuntime.lua
 Script/Common/SdfTerrainSurface.lua

@@ -1,8 +1,64 @@
----@type BP_SdfTerrain_C
+---@class BP_SdfTerrain_C:AActor
+---@field RopeTriggerBox UBoxComponent
+---@field LandingSearchBox UBoxComponent
+---@field SdfFacePreviewTop UStaticMeshComponent
+---@field SdfFacePreviewBottom UStaticMeshComponent
+---@field SdfFacePreviewMaxY UStaticMeshComponent
+---@field SdfFacePreviewMinY UStaticMeshComponent
+---@field SdfFacePreviewMaxX UStaticMeshComponent
+---@field SdfFacePreviewMinX UStaticMeshComponent
+---@field EdgeZ4 UStaticMeshComponent
+---@field EdgeZ3 UStaticMeshComponent
+---@field EdgeZ2 UStaticMeshComponent
+---@field EdgeZ1 UStaticMeshComponent
+---@field EdgeY4 UStaticMeshComponent
+---@field EdgeY3 UStaticMeshComponent
+---@field EdgeY2 UStaticMeshComponent
+---@field EdgeY1 UStaticMeshComponent
+---@field EdgeX4 UStaticMeshComponent
+---@field EdgeX3 UStaticMeshComponent
+---@field EdgeX2 UStaticMeshComponent
+---@field EdgeX1 UStaticMeshComponent
+---@field DefaultSceneRoot USceneComponent
+---@field CellSizeCm float
+---@field CellsX int32
+---@field CellsY int32
+---@field CellsZ int32
+---@field EdgeColor FLinearColor
+---@field TextureTileCells int32
+---@field bDisableHitQueue bool
+---@field SdfOptimizationMode int32
+---@field SdfWorkBudgetMs float
+---@field SdfWorkFrameCount int32
+---@field bSurfaceMaxX bool
+---@field bSurfaceMinX bool
+---@field bSurfaceMinY bool
+---@field bSurfaceMaxY bool
+---@field bSurfaceTop bool
+---@field bSurfaceBottom bool
+---@field SurfaceMaxXTexture UTexture2D
+---@field SurfaceMinXTexture UTexture2D
+---@field SurfaceMinYTexture UTexture2D
+---@field SurfaceMaxYTexture UTexture2D
+---@field SurfaceTopTexture UTexture2D
+---@field SurfaceBottomTexture UTexture2D
+---@field InteriorTexture UTexture2D
+---@field BrushClass UClass
+---@field BrushRadiusMultiplier float
+---@field SurfaceDigEffects ULuaArrayHelper<UParticleSystem>
+---@field InteriorDigEffects ULuaArrayHelper<UParticleSystem>
+---@field bEnableClientPrediction bool
+---@field AllowedShovelClasses ULuaArrayHelper<UClass>
+---@field bEnableReturnRope bool
+---@field ProtectionCells int32
+---@field InteractionRadiusCm float
+---@field InteractionHeightCm float
+---@field ReturnRopeClass UClass
 --Edit Below--
 local BP_SdfTerrain = {}
 
 local Runtime = UGCGameSystem.UGCRequire("Script.Common.SdfTerrainRuntime")
+local Rope = UGCGameSystem.UGCRequire("Script.Common.SdfRope")
 local hitQueueInterval = 0.01
 local workFrameInterval = 0.001
 
@@ -18,7 +74,46 @@ function BP_SdfTerrain:ReceiveBeginPlay()
         end
     end
     self.SdfRuntime = Runtime.Create(self)
+    self:BindSdfRopeTrigger()
     self.SdfTimer, self.SdfTimerDelegate = UGCGameSystem.SetTimer(self, function() self:UpdateSdfTerrain() end, 0.05, true)
+end
+
+-- 服务端启用本实例的绳索触发盒。触发范围使用关卡里的组件设置。
+function BP_SdfTerrain:BindSdfRopeTrigger()
+    if not UGCGameSystem.IsServer() then return end
+    local box = self.RopeTriggerBox
+    if not self.bEnableReturnRope or not UE.IsValid(box) then return end
+    box.OnComponentBeginOverlap:Add(self.OnSdfPawnEntered,self)
+    -- ECollisionEnabled::QueryOnly
+    box:SetCollisionEnabled(1)
+end
+
+-- 处理绳索触发盒内角色的入场事件。
+function BP_SdfTerrain:OnSdfPawnEntered(box, pawn, otherComponent, bodyIndex, bFromSweep, hit)
+    if not UGCGameSystem.IsServer() then return end
+    if not UE.IsValid(pawn) or otherComponent ~= pawn.CapsuleComponent then return end
+    local controller = UGCGameSystem.GetPlayerControllerByPlayerPawn(pawn)
+    if not UE.IsValid(controller) then return end
+    local owner = tonumber(UGCGameSystem.GetPlayerKeyByPlayerPawn(pawn))
+    if not owner or owner <= 0 then return end
+
+    local velocity, position = pawn:GetVelocity(), pawn:K2_GetActorLocation()
+    if velocity.Z >= -1 then return end
+    local transform, extent = box:K2_GetComponentToWorld(), box:GetUnscaledBoxExtent()
+    local contact = bFromSweep and hit and hit.ImpactPoint
+    if not contact or math.abs(contact.Z-position.Z) > otherComponent:GetScaledCapsuleHalfHeight()+5 then
+        contact = position
+    end
+    local _, top = Rope.BoxZRange(transform,extent,contact.X,contact.Y,contact.Z)
+    if not top then
+        contact = position
+        _, top = Rope.BoxZRange(transform,extent,contact.X,contact.Y,contact.Z)
+    end
+    if not top then return end
+    local feet = position.Z-otherComponent:GetScaledCapsuleHalfHeight()
+    if feet < top-math.max(10,math.abs(velocity.Z)*0.12) or feet > top+10 then return end
+    local bCreated, reason = Rope.Create(self,pawn,controller,owner,Vector.New(contact.X,contact.Y,top),transform,extent)
+    print(string.format("[SdfRopeSpawn] player=%d result=%s",owner,bCreated and "created" or (reason or "rejected")))
 end
 
 function BP_SdfTerrain:GetReplicatedProperties()
@@ -133,25 +228,28 @@ function BP_SdfTerrain:SubtractSphere(worldPoint, radius, hitPoint, hitNormal)
     return self:SubtractBrush({{center=worldPoint, radius=radius}}, hitPoint, hitNormal)
 end
 
-function BP_SdfTerrain:SubtractBrush(shapes, hitPoint, hitNormal)
+function BP_SdfTerrain:SubtractBrush(shapes, hitPoint, hitNormal, swing)
     if not UGCGameSystem.IsServer() or not self:HasAuthority() then return false end
     local state = self.SdfRuntime
     if not state then return false end
-    local bAccepted = Runtime.Subtract(state, shapes, hitPoint, hitNormal)
+    local bAccepted, result = Runtime.Subtract(state, shapes, hitPoint, hitNormal, swing)
     if bAccepted and state.schedule then self:WakeSdfWork(state) end
-    return bAccepted
+    return bAccepted, result
 end
 
-function BP_SdfTerrain:ApplySdfTerrainHit(point, normal)
-    if not UGCGameSystem.IsServer() or not self:HasAuthority() then return end
+-- 取得笔刷并应用一次已确认的地形命中。
+function BP_SdfTerrain:ApplySdfTerrainHit(point, normal, swing)
+    if not UGCGameSystem.IsServer() or not self:HasAuthority() then return false end
     local state = self.SdfRuntime
     local brush = Runtime.GetBrush(state)
     if UE.IsValid(brush) and brush.ApplyToTerrain then
-        brush:ApplyToTerrain(self, point, normal, state.brushRadiusMultiplier)
-    elseif not state.bBrushReported then
+        return brush:ApplyToTerrain(self, point, normal, state.brushRadiusMultiplier, swing)
+    end
+    if not state.bBrushReported then
         print("[SdfTerrain] BP_SdfBrush is missing or not bound to its Lua script")
         state.bBrushReported = true
     end
+    return false,"brush_unavailable"
 end
 
 function BP_SdfTerrain:ScheduleSdfHit(queue)
@@ -160,7 +258,9 @@ function BP_SdfTerrain:ScheduleSdfHit(queue)
     end, hitQueueInterval, false)
 end
 
+-- 取出队首命中并安排后续命中处理。
 function BP_SdfTerrain:ProcessSdfHit(queue)
+    if not UGCGameSystem.IsServer() then return end
     if not self.SdfRuntime or self.SdfHitQueue ~= queue then return end
     self.SdfHitTimer, self.SdfHitTimerDelegate = nil, nil
     local index = queue.first
@@ -172,21 +272,36 @@ function BP_SdfTerrain:ProcessSdfHit(queue)
         queue.first = index + 1
         self:ScheduleSdfHit(queue)
     end
-    self:ApplySdfTerrainHit(Vector.New(hit.X, hit.Y, hit.Z), hit.normal)
+    local bAccepted, result = self:ApplySdfTerrainHit(Vector.New(hit.X, hit.Y, hit.Z), hit.normal, hit.swing)
+    if not bAccepted and hit.swing then
+        print(string.format("[SdfMelee] swing=%s result=%s",hit.swing,result or "queued_hit_rejected"))
+    end
 end
 
-function BP_SdfTerrain:QueueSdfTerrainBullet(chunkActor, hit)
+function BP_SdfTerrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, normal, swing)
     if not UGCGameSystem.IsServer() or not self:HasAuthority() then return false end
-    if not self.SdfRuntime or not Runtime.IsChunkActor(self.SdfRuntime, chunkActor) then return false end
-    if hit.bIsFirstImpact == false or hit.bOutRange == true then return true end
-    local point = hit.ImpactPoint
-    if not point then return true end
-    local normal = hit.ImpactNormal
+    if not self.SdfRuntime or not Runtime.IsChunkActor(self.SdfRuntime, chunkActor) then return false,"hit_other_actor" end
+    local shovelClasses = self.AllowedShovelClasses
+    if not shovelClasses or not UE.IsValid(attacker) or not UE.IsValid(shovel) then return false end
+
+    if UGCWeaponManagerSystem.GetCurrentWeapon(attacker) ~= shovel then return false end
+    local shovelClass = UGCObjectUtility.GetObjectClass(shovel)
+    if not UE.IsValid(shovelClass) then return false end
+
+    -- A shovel must match an explicitly listed weapon Blueprint class.
+    local bRegistered = false
+    for index = 1, shovelClasses:Num() do
+        if shovelClasses:Get(index) == shovelClass then
+            bRegistered = true
+            break
+        end
+    end
+    if not bRegistered then return false,"weapon_unregistered" end
+    if not Runtime.IsValidShovelContact(point, normal) then return false,"invalid_contact" end
 
     local queue = self.SdfHitQueue
     if self.bDisableHitQueue and not queue then
-        self:ApplySdfTerrainHit(point, normal)
-        return true
+        return self:ApplySdfTerrainHit(point, normal, swing)
     end
     if not queue then
         queue = {first=1, last=0}
@@ -195,10 +310,10 @@ function BP_SdfTerrain:QueueSdfTerrainBullet(chunkActor, hit)
     queue.last = queue.last + 1
     queue[queue.last] = {
         X=point.X, Y=point.Y, Z=point.Z,
-        normal=normal and {X=normal.X, Y=normal.Y, Z=normal.Z},
+        normal={X=normal.X, Y=normal.Y, Z=normal.Z}, swing=swing,
     }
     if not self.SdfHitTimer then self:ScheduleSdfHit(queue) end
-    return true
+    return true,"queued"
 end
 
 function BP_SdfTerrain:ReceiveEndPlay()
@@ -208,6 +323,11 @@ function BP_SdfTerrain:ReceiveEndPlay()
     self.SdfTimer, self.SdfTimerDelegate = nil, nil
     self.SdfHitTimer, self.SdfHitTimerDelegate, self.SdfHitQueue = nil, nil, nil
     self.SdfWorkTimer, self.SdfWorkTimerDelegate = nil, nil
+    local box = self.RopeTriggerBox
+    if UGCGameSystem.IsServer() and self.bEnableReturnRope and UE.IsValid(box) then
+        box.OnComponentBeginOverlap:Remove(self.OnSdfPawnEntered,self)
+    end
+    Rope.DestroyAttached(self)
     Runtime.Destroy(self.SdfRuntime)
     self.SdfRuntime = nil
     local parent = BP_SdfTerrain.SuperClass
