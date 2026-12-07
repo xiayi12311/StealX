@@ -2,7 +2,6 @@
 Script/Blueprint/Attributes/UGCAttributeGroup_Base.lua
 Script/Blueprint/Attributes/UGCAttributeGroup_Character.lua
 Script/Blueprint/Attributes/UGCGlobalDamageCalculation.lua
-Script/Blueprint/BehaviourTree/BTTask_Patrol.lua
 Script/Blueprint/Component/YX_RPCComponent.lua
 Script/Blueprint/Component/YXEggComponent.lua
 Script/Blueprint/Component/YXFloatTextComponent.lua
@@ -10,9 +9,11 @@ Script/Blueprint/Component/YXRunningMachineComponent.lua
 Script/Blueprint/Component/YXTerritoryComponent.lua
 Script/Blueprint/Component/YXWidgetMangerComponent.lua
 Script/Blueprint/MainWidget.lua
+Script/Blueprint/Prefabs/Items/aktest.lua
 Script/Blueprint/Prefabs/Monsters/BP_GenericMonster_Base.lua
-Script/Blueprint/Prefabs/Monsters/Guardian/BP_Guardian_Base.lua
-Script/Blueprint/Prefabs/Monsters/Pet/BP_Pet_Base.lua
+Script/Blueprint/Prefabs/Monsters/BP_Guardian_Base.lua
+Script/Blueprint/Prefabs/Monsters/Guardian/Test_Guardian.lua
+Script/Blueprint/Prefabs/Weapons/aktest.lua
 Script/Blueprint/UGCGameMode.lua
 Script/Blueprint/UGCGameState.lua
 Script/Blueprint/UGCPlayerController.lua
@@ -20,8 +21,8 @@ Script/Blueprint/UGCPlayerPawn.lua
 Script/Blueprint/UGCPlayerState.lua
 Script/Blueprint/Voxel/BP_SdfBrush.lua
 Script/Blueprint/Voxel/BP_SdfTerrain.lua
+Script/Blueprint/YXBlueprint/Area/BP_Area_Base.lua
 Script/Blueprint/YXBlueprint/Egg/BP_Egg_Base.lua
-Script/Blueprint/YXBlueprint/Pet/BP_Pet_Base.lua
 Script/Blueprint/YXBlueprint/RunningMachine/BP_RunningMachine_Base.lua
 Script/Blueprint/YXBlueprint/Territory/BP_Territory_Base.lua
 Script/Common/SdfTerrainGrid.lua
@@ -29,6 +30,7 @@ Script/Common/SdfTerrainRuntime.lua
 Script/Common/SdfTerrainSurface.lua
 Script/Common/ue_enum_custom.lua
 Script/Common/ue_struct_custom.lua
+Script/Common/VectorHelper.lua
 Script/Common/VoxelMineMesh.lua
 Script/Common/YX_Res.lua
 Script/GameAttribute/game_attribute_type.lua

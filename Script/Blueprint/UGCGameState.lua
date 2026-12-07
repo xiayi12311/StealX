@@ -3,6 +3,7 @@
 --Edit Below--
 UGCGameSystem.UGCRequire('Script.Common.ue_enum_custom')
 UGCGameSystem.UGCRequire('Script.Common.YX_Res')
+UGCGameSystem.UGCRequire('Script.Common.VectorHelper')
 local UGCGameState = {}; 
 -- function UGCGameState:ReceiveBeginPlay()
 
