@@ -43,7 +43,8 @@ function Mesh.AppendFace(geometry, face, x, y, z, sizeX, sizeY, sizeZ)
     indices[index + 6] = first + 3
 end
 
-local function makeNativeVectors(values, bTwoDimensions)
+-- 仅供本模块使用
+function Mesh.MakeNativeVectors(values, bTwoDimensions)
     local result = {}
     for index, vector in ipairs(values) do
         if bTwoDimensions then
@@ -65,14 +66,15 @@ local bindings = {
     { method = "CreateMeshSection", bNativeVectors = true },
 }
 
-local function submitSection(component, geometry, binding, section)
+-- 仅供本模块使用
+function Mesh.SubmitSection(component, geometry, binding, section)
     local method = component[binding.method]
     assert(method ~= nil, binding.method .. " is unavailable in the Lua runtime")
     local vertices, normals, uv = geometry.vertices, geometry.normals, geometry.uv
     if binding.bNativeVectors then
-        vertices = makeNativeVectors(vertices, false)
-        normals = makeNativeVectors(normals, false)
-        uv = makeNativeVectors(uv, true)
+        vertices = Mesh.MakeNativeVectors(vertices, false)
+        normals = Mesh.MakeNativeVectors(normals, false)
+        uv = Mesh.MakeNativeVectors(uv, true)
     end
     method(component, section, vertices, geometry.indices, normals, uv, {}, {}, true)
 
@@ -96,11 +98,11 @@ function Mesh.Submit(state, geometry, section)
 
     local binding = state.meshBinding
     if binding then
-        submitSection(component, geometry, binding, section)
+        Mesh.SubmitSection(component, geometry, binding, section)
     else
         local errors = {}
         for _, candidate in ipairs(bindings) do
-            local bOk, err = pcall(submitSection, component, geometry, candidate, section)
+            local bOk, err = pcall(Mesh.SubmitSection, component, geometry, candidate, section)
             if bOk then
                 binding = candidate
                 state.meshBinding = candidate

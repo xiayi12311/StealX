@@ -159,24 +159,60 @@ function Grid.MarkDirty(field, dirty, seen, x, y, z)
     end
 end
 
-function Grid.SubtractSphere(field, center, radius)
-    local edit = {changedSamples = 0, chunks = {}, changedRows = {}}
-    if not center or not Grid.IsFinite(center.X) or not Grid.IsFinite(center.Y)
-        or not Grid.IsFinite(center.Z) or not Grid.IsFinite(radius) or radius <= 0 then
-        return edit
+function Grid.IsFiniteVector(value)
+    return value and Grid.IsFinite(value.X) and Grid.IsFinite(value.Y) and Grid.IsFinite(value.Z)
+end
+
+-- Box half-axes carry orientation and extent together in the edit record.
+function Grid.GetBoxAxis(halfAxis)
+    if not Grid.IsFiniteVector(halfAxis) then return end
+    local length = math.sqrt(halfAxis.X ^ 2 + halfAxis.Y ^ 2 + halfAxis.Z ^ 2)
+    if not Grid.IsFinite(length) or length <= 0 then return end
+    return {X=halfAxis.X / length, Y=halfAxis.Y / length, Z=halfAxis.Z / length, length=length}
+end
+
+function Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples)
+    local center, radius = shape.center, shape.radius
+    if not Grid.IsFiniteVector(center) then return end
+
+    local band, spacing, origin = field.band, field.spacing, field.origin
+    local bounds, boxX, boxY, boxZ, halfX, halfY, halfZ, inverseLengthSquared
+    local reachSquared
+    if shape.boxAxes then
+        local halfAxes = shape.boxAxes
+        boxX, boxY, boxZ = Grid.GetBoxAxis(halfAxes[1]), Grid.GetBoxAxis(halfAxes[2]), Grid.GetBoxAxis(halfAxes[3])
+        if not (boxX and boxY and boxZ) then return end
+        bounds = {
+            band + math.abs(halfAxes[1].X) + math.abs(halfAxes[2].X) + math.abs(halfAxes[3].X),
+            band + math.abs(halfAxes[1].Y) + math.abs(halfAxes[2].Y) + math.abs(halfAxes[3].Y),
+            band + math.abs(halfAxes[1].Z) + math.abs(halfAxes[2].Z) + math.abs(halfAxes[3].Z),
+        }
+    else
+        if not Grid.IsFinite(radius) or radius <= 0 then return end
+        local reach = radius + band
+        reachSquared = reach * reach
+        if not Grid.IsFinite(reachSquared) then return end
+        halfX, halfY, halfZ = 0, 0, 0
+        if shape.halfAxis then
+            if not Grid.IsFiniteVector(shape.halfAxis) then return end
+            halfX, halfY, halfZ = shape.halfAxis.X, shape.halfAxis.Y, shape.halfAxis.Z
+            local lengthSquared = halfX * halfX + halfY * halfY + halfZ * halfZ
+            if not Grid.IsFinite(lengthSquared) then return end
+            if lengthSquared > 0 then inverseLengthSquared = 1 / lengthSquared end
+        end
+        bounds = {reach + math.abs(halfX), reach + math.abs(halfY), reach + math.abs(halfZ)}
     end
-    local reach = radius + field.band
-    if not Grid.IsFinite(reach) then return edit end
-    local origin, spacing = field.origin, field.spacing
+
     local coords, lower, upper = {center.X, center.Y, center.Z}, {}, {}
     for axis = 1, 3 do
         local lattice = (coords[axis] - origin[axis]) / spacing
-        local extent = reach / spacing
-        if not Grid.IsFinite(lattice) or not Grid.IsFinite(extent) then return edit end
+        local extent = bounds[axis] / spacing
+        if not Grid.IsFinite(lattice) or not Grid.IsFinite(extent) then return end
         lower[axis] = Grid.Clamp(math.ceil(lattice - extent), 0, field.counts[axis] + 1)
         upper[axis] = Grid.Clamp(math.floor(lattice + extent), -1, field.counts[axis])
     end
-    local reachSquared, seen = reach * reach, {}
+
+    local spanX, spanY = field.counts[1] + 1, field.counts[2] + 1
     for z = lower[3], upper[3] do
         local dz = origin[3] + z * spacing - center.Z
         for y = lower[2], upper[2] do
@@ -184,11 +220,29 @@ function Grid.SubtractSphere(field, center, radius)
             local span
             for x = lower[1], upper[1] do
                 local dx = origin[1] + x * spacing - center.X
-                local distanceSquared = dx * dx + dy * dy + dz * dz
-                if distanceSquared < reachSquared then
-                    local value = math.min(field.band, radius - math.sqrt(distanceSquared))
-                    if value > Grid.Sample(field, x, y, z) then
-                        Grid.WriteSample(field, x, y, z, value)
+                local value
+                if boxX then
+                    local qx = math.abs(dx * boxX.X + dy * boxX.Y + dz * boxX.Z) - boxX.length
+                    local qy = math.abs(dx * boxY.X + dy * boxY.Y + dz * boxY.Z) - boxY.length
+                    local qz = math.abs(dx * boxZ.X + dy * boxZ.Y + dz * boxZ.Z) - boxZ.length
+                    local ox, oy, oz = math.max(qx, 0), math.max(qy, 0), math.max(qz, 0)
+                    value = -math.sqrt(ox * ox + oy * oy + oz * oz) - math.min(math.max(qx, qy, qz), 0)
+                else
+                    local px, py, pz = dx, dy, dz
+                    if inverseLengthSquared then
+                        -- Project onto the capsule's center segment; its endpoints are the cap centers.
+                        local t = Grid.Clamp((dx * halfX + dy * halfY + dz * halfZ) * inverseLengthSquared, -1, 1)
+                        px, py, pz = dx - t * halfX, dy - t * halfY, dz - t * halfZ
+                    end
+                    local distanceSquared = px * px + py * py + pz * pz
+                    if distanceSquared < reachSquared then value = radius - math.sqrt(distanceSquared) end
+                end
+                if value then value = math.min(band, value) end
+                if value and value > -band and value > Grid.Sample(field, x, y, z) then
+                    Grid.WriteSample(field, x, y, z, value)
+                    local sampleKey = seenSamples and x + spanX * (y + spanY * z)
+                    if not sampleKey or not seenSamples[sampleKey] then
+                        if sampleKey then seenSamples[sampleKey] = true end
                         edit.changedSamples = edit.changedSamples + 1
                         if span and span.lastX == x - 1 then
                             span.lastX = x
@@ -196,13 +250,23 @@ function Grid.SubtractSphere(field, center, radius)
                             span = {firstX=x, lastX=x, y=y, z=z}
                             edit.changedRows[#edit.changedRows + 1] = span
                         end
-                        Grid.MarkDirty(field, edit.chunks, seen, x, y, z)
+                        Grid.MarkDirty(field, edit.chunks, seenChunks, x, y, z)
                     end
                 end
             end
         end
     end
+end
+
+function Grid.SubtractBrush(field, shapes)
+    local edit = {changedSamples = 0, chunks = {}, changedRows = {}}
+    local seenChunks, seenSamples = {}, #shapes > 1 and {} or nil
+    for _, shape in ipairs(shapes) do Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples) end
     return edit
+end
+
+function Grid.SubtractSphere(field, center, radius)
+    return Grid.SubtractBrush(field, {{center=center, radius=radius}})
 end
 
 return Grid
