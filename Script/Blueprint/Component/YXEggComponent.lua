@@ -3,10 +3,17 @@
 -- 宠物蛋系统组件（挂在 PlayerController 上）：负责拾取/放下/触发孵化。
 -- 所有会改变蛋状态的逻辑只在服务端执行；交互按键/射线与 GM 指令均可驱动。
 -- 孵化规则：只能在「持有者自己的领地」范围内孵化——玩家在自家领地内点交互按钮「孵化」时触发。
+-- 持有关系不在本组件里缓存：唯一真相是蛋自己同步的 HolderKey，需要时按 Key 反查（FindMyHeldEgg）。
 local YXEggComponent = {}
 
 -- 可调参数
 YXEggComponent.PickRange = 300          -- 拾取距离（以玩家为圆心）
+
+-- 蛋列表缓存有效期（秒）：交互 UI 与描边都会高频查询，合并成一次全场景检索
+YXEggComponent.EggListCacheInterval = 0.2
+
+-- 同一玩家两次蛋操作的最小间隔（秒）：C2S 均可被客户端刷，服务端按此节流
+YXEggComponent.ActionInterval = 0.2
 
 -- 蛋蓝图类路径（运行时用于查找场景中的蛋；改蛋蓝图位置时同步改这里）
 YXEggComponent.EggClassPath = 'Asset/Blueprint/YXBlueprint/Egg/BP_Egg_Base.BP_Egg_Base_C'
@@ -18,9 +25,7 @@ YXEggComponent.OutlineInterval = 0.2                         -- 检索最近蛋�
 
 function YXEggComponent:ReceiveBeginPlay()
     YXEggComponent.SuperClass.ReceiveBeginPlay(self)
-    if UGCGameSystem.IsServer() then
-        self.HeldEgg = nil
-    else
+    if not UGCGameSystem.IsServer() then
         self.OutlinedEgg = nil   -- 当前已描边的蛋（仅客户端）
         -- 循环定时器：定期刷新“最近可拾取蛋”的描边（不使用 Tick）
         self.OutlineTimerHandle = UGCTimerUtility.CreateLuaTimer(self.OutlineInterval, function()
@@ -41,9 +46,8 @@ end
 
 -- 玩家离开时释放持有的蛋（仅服务端）
 function YXEggComponent:ReleaseHeldEggOnLeave()
-    local Egg = self.HeldEgg
-    self.HeldEgg = nil
-    if Egg == nil or not UGCObjectUtility.IsObjectValid(Egg) then
+    local Egg = self:FindMyHeldEgg()
+    if Egg == nil then
         return
     end
 
@@ -79,15 +83,111 @@ function YXEggComponent:GetOwnerPawn()
     return UGCGameSystem.GetPlayerPawnByPlayerController(Controller)
 end
 
--- 直接向场景查询所有蛋 Actor（不再依赖蛋主动注册到GameState）
-function YXEggComponent:GetEggList()
-    local EggClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(self.EggClassPath))
-    if EggClass == nil then
-        ugcprint("[YXEggComponent] 加载蛋类失败: " .. self.EggClassPath)
+-- 本组件所属玩家的 PlayerKey（服务器&客户端可用；无效返回 nil）
+-- 同一个 PC 的 Key 不会变，因此把最近一次解析到的 Key 记下来：
+-- 玩家离开时 Pawn / PlayerState 可能已先销毁、取不到 Key，靠这个兜底才能找回要释放的蛋
+function YXEggComponent:GetOwnerPlayerKey()
+    local Controller = self:GetOwnerController()
+    if Controller ~= nil then
+        local Key = UGCGameSystem.GetPlayerKeyByPlayerController(Controller)
+        if Key ~= nil and Key >= 0 then
+            self.CachedOwnerKey = Key
+            return Key
+        end
+    end
+
+    return tonumber(self.CachedOwnerKey)
+end
+
+-- ⭐ 持有关系（唯一真相在蛋上）⭐
+-- 本玩家当前持有的蛋：直接按蛋同步过来的 HolderKey 反查，组件不再缓存“手上有没有蛋”
+-- （缓存会和蛋状态各说各话，出现“卡在已持有”或“幽灵持有”）
+function YXEggComponent:FindMyHeldEgg()
+    local MyKey = self:GetOwnerPlayerKey()
+    if MyKey == nil then
+        -- Owner PC 已失效（离开流程的极端情况）：退回用 Pawn 取 Key 再查
+        local Pawn = self:GetOwnerPawn()
+        if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
+            MyKey = UGCGameSystem.GetPlayerKeyByPlayerPawn(Pawn)
+        end
+    end
+
+    if MyKey == nil or MyKey < 0 then
         return nil
     end
 
-    return UGCActorComponentUtility.GetAllActorsOfClass(UGCGameSystem.GetGameState(), EggClass)
+    return self:FindHeldEggByKey(MyKey)
+end
+
+-- 查找被指定玩家持有的蛋
+function YXEggComponent:FindHeldEggByKey(PlayerKey)
+    if PlayerKey == nil then
+        return nil
+    end
+
+    local EggList = self:GetEggList()
+    if EggList == nil then
+        return nil
+    end
+
+    for _, Egg in ipairs(EggList) do
+        if UGCObjectUtility.IsObjectValid(Egg) and Egg:IsHeldByKey(PlayerKey) then
+            return Egg
+        end
+    end
+
+    return nil
+end
+
+-- ⭐ 节流（仅服务端）⭐
+-- C2S 请求可被客户端刷包，服务端按 ActionInterval 限制同一玩家的操作频率
+function YXEggComponent:PassActionInterval()
+    local Now = UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())
+    if Now == nil then
+        return true
+    end
+
+    local Last = tonumber(self.LastActionTime)
+    if Last ~= nil and Now - Last < (tonumber(self.ActionInterval) or 0.2) then
+        return false
+    end
+
+    self.LastActionTime = Now
+    return true
+end
+
+-- 蛋蓝图类（缓存一次，避免每次查询都 LoadClass）
+function YXEggComponent:GetEggClass()
+    if self.EggClass ~= nil then
+        return self.EggClass
+    end
+
+    self.EggClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(self.EggClassPath))
+    if self.EggClass == nil then
+        ugcprint("[YXEggComponent] 加载蛋类失败: " .. self.EggClassPath)
+    end
+
+    return self.EggClass
+end
+
+-- 直接向场景查询所有蛋 Actor（不再依赖蛋主动注册到GameState）
+-- 带短缓存：交互 UI(0.1s) 与描边(0.2s) 高频调用，合并成一次全场景检索
+function YXEggComponent:GetEggList()
+    local Now = UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())
+    if Now ~= nil and self.EggListCache ~= nil
+        and (Now - (tonumber(self.EggListCacheTime) or -1000)) < (tonumber(self.EggListCacheInterval) or 0.2) then
+        return self.EggListCache
+    end
+
+    local EggClass = self:GetEggClass()
+    if EggClass == nil then
+        return nil
+    end
+
+    local EggList = UGCActorComponentUtility.GetAllActorsOfClass(UGCGameSystem.GetGameState(), EggClass)
+    self.EggListCache = EggList
+    self.EggListCacheTime = Now
+    return EggList
 end
 
 -- 查找距玩家最近、且可拾取（Free）的蛋；服务端拾取与客户端描边共用同一判定
@@ -128,6 +228,7 @@ end
 -- ⭐ 描边（仅客户端）：给最近可拾取的蛋加白色描边，让玩家知道会拾哪一个 ⭐
 -- 描边只对本地玩家生效（客户端上存在所有玩家的 PC 副本，非本地的不处理）
 function YXEggComponent:UpdateNearestEggOutline()
+    -- 描边是纯客户端表现（DrawOutline 生效范围仅客户端）：主机上画不出来，跳过检索
     if UGCGameSystem.IsServer() then
         return
     end
@@ -171,27 +272,14 @@ function YXEggComponent:IsLocalPlayerHoldingEgg()
         return false
     end
 
-    local EggList = self:GetEggList()
-    if EggList == nil then
-        return false
-    end
-
-    for _, Egg in ipairs(EggList) do
-        if UGCObjectUtility.IsObjectValid(Egg) and Egg:IsHeldByKey(MyKey) then
-            return true
-        end
-    end
-
-    return false
+    return self:FindHeldEggByKey(MyKey) ~= nil
 end
 
--- 供交互UI查询（仅客户端）的交互状态：
+-- 供交互UI查询（本机玩家组件的，主机也适用）的交互状态：
 --   "Incubate"（已持有蛋且在自己领地内）/ "Drop"（已持有蛋）/ "Pick"（附近有可拾取蛋）/ "None"
 function YXEggComponent:GetInteractionState()
-    if UGCGameSystem.IsServer() then
-        return "None"
-    end
-
+    -- 不能按 IsServer() 早退：主机（Listen Server）既是服务端又是本机玩家，
+    -- 早退会让主机玩家永远拿不到状态、交互按钮不显示。只按「是否本机玩家组件」判断即可。
     if not self:IsLocalPlayerComponent() then
         return "None"
     end
@@ -226,18 +314,19 @@ function YXEggComponent:DropEggOnDeath(DeathPawn)
         return
     end
 
-    local Egg = self.HeldEgg
-    if Egg == nil or not UGCObjectUtility.IsObjectValid(Egg) then
-        self.HeldEgg = nil
+    local Egg = self:FindMyHeldEgg()
+    if Egg == nil then
         return
     end
 
     if DeathPawn == nil or not UGCObjectUtility.IsObjectValid(DeathPawn) then
+        -- 此时没有可用 Pawn 落脚，就地释放让蛋回到 Free（否则蛋会跟着尸体一起没掉）
+        Egg:ReleaseInPlace()
+        ugcprint("[YXEggComponent] 掉落时 Pawn 无效，蛋已就地释放")
         return
     end
     -- 复用放下逻辑：按死亡位置落脚并回到 Free，任何玩家可再拾取
     Egg:DropByPawn(DeathPawn)
-    self.HeldEgg = nil
     ugcprint("[YXEggComponent] 玩家死亡，蛋已掉落在死亡位置")
 end
 
@@ -247,11 +336,14 @@ function YXEggComponent:TryPickEgg()
     if not UGCGameSystem.IsServer() then
         return
     end
-    if self.HeldEgg ~= nil and UGCObjectUtility.IsObjectValid(self.HeldEgg) then
+    if not self:PassActionInterval() then
+        ugcprint("[YXEggComponent] 操作过于频繁，忽略本次拾取")
+        return
+    end
+    if self:FindMyHeldEgg() ~= nil then
         ugcprint("[YXEggComponent] 已持有蛋，不能再次拾取")
         return
     end
-    self.HeldEgg = nil
 
     local Pawn = self:GetOwnerPawn()
     if Pawn == nil then
@@ -265,7 +357,6 @@ function YXEggComponent:TryPickEgg()
     end
 
     if Nearest:PickUpByPawn(Pawn) then
-        self.HeldEgg = Nearest
         ugcprint("[YXEggComponent] 拾取蛋成功")
     end
 end
@@ -281,10 +372,7 @@ end
 
 -- 客户端：本机玩家当前是否处于「自己的领地」范围内（交互按钮据此切换成“孵化”）
 function YXEggComponent:IsLocalPlayerInOwnTerritory()
-    if UGCGameSystem.IsServer() then
-        return false
-    end
-
+    -- 同样不能按 IsServer() 早退：主机玩家也需要在自家领地内看到「孵化」按钮
     local Controller = self:GetOwnerController()
     if Controller == nil or Controller.YXTerritoryComponent == nil then
         return false
@@ -308,10 +396,13 @@ function YXEggComponent:TryDropEgg()
     if not UGCGameSystem.IsServer() then
         return
     end
+    if not self:PassActionInterval() then
+        ugcprint("[YXEggComponent] 操作过于频繁，忽略本次放下")
+        return
+    end
 
-    local Egg = self.HeldEgg
-    if Egg == nil or not UGCObjectUtility.IsObjectValid(Egg) then
-        self.HeldEgg = nil
+    local Egg = self:FindMyHeldEgg()
+    if Egg == nil then
         ugcprint("[YXEggComponent] 当前没有携带蛋")
         return
     end
@@ -322,7 +413,6 @@ function YXEggComponent:TryDropEgg()
     end
 
     Egg:DropByPawn(Pawn)
-    self.HeldEgg = nil
 end
 
 -- ⭐ 在自家领地内孵化（仅服务端，交互按钮「孵化」触发）⭐
@@ -331,10 +421,13 @@ function YXEggComponent:TryIncubateEggInTerritory()
     if not UGCGameSystem.IsServer() then
         return
     end
+    if not self:PassActionInterval() then
+        ugcprint("[YXEggComponent] 操作过于频繁，忽略本次孵化")
+        return
+    end
 
-    local Egg = self.HeldEgg
-    if Egg == nil or not UGCObjectUtility.IsObjectValid(Egg) then
-        self.HeldEgg = nil
+    local Egg = self:FindMyHeldEgg()
+    if Egg == nil then
         ugcprint("[YXEggComponent] 当前没有携带蛋，无法孵化")
         return
     end
@@ -352,8 +445,7 @@ function YXEggComponent:TryIncubateEggInTerritory()
     end
 
     Egg:DropByPawn(Pawn)
-    self.HeldEgg = nil
-    local PlayerKey = UGCGameSystem.GetPlayerKeyByPlayerController(self:GetOwnerController())
+    local PlayerKey = self:GetOwnerPlayerKey()
     Egg:StartIncubate(PlayerKey)
     ugcprint("[YXEggComponent] 在自家领地内孵化，蛋开始孵化")
 end
@@ -364,10 +456,13 @@ function YXEggComponent:TryIncubateEgg()
     if not UGCGameSystem.IsServer() then
         return
     end
+    if not self:PassActionInterval() then
+        ugcprint("[YXEggComponent] 操作过于频繁，忽略本次触发孵化")
+        return
+    end
 
-    local Egg = self.HeldEgg
-    if Egg == nil or not UGCObjectUtility.IsObjectValid(Egg) then
-        self.HeldEgg = nil
+    local Egg = self:FindMyHeldEgg()
+    if Egg == nil then
         ugcprint("[YXEggComponent] 当前没有携带蛋，无法触发孵化")
         return
     end
@@ -378,9 +473,8 @@ function YXEggComponent:TryIncubateEgg()
     end
 
     Egg:DropByPawn(Pawn)
-    local PlayerKey = UGCGameSystem.GetPlayerKeyByPlayerController(self:GetOwnerController())
+    local PlayerKey = self:GetOwnerPlayerKey()
     Egg:StartIncubate(PlayerKey)
-    self.HeldEgg = nil
 end
 
 return YXEggComponent

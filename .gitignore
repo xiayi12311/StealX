@@ -4,3 +4,4 @@ AGENTS.md
 
 # 编辑器工作区文件（含本机 workspaceId），不纳入版本管理
 workspace.code-workspace
+.workbuddy/
