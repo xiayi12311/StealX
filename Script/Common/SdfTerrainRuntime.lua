@@ -16,10 +16,11 @@ local faceTexture = {
 }
 
 local modeTime, modeFrames = 1, 2
-local defaultBrushRadiusCm = 35
+local defaultBrushRadiusCm = 70
 local frameEstimateStepMs = 2.5
 
-local function createSchedule(actor)
+-- 仅供本模块使用
+function Runtime.CreateSchedule(actor)
     local mode = tonumber(actor.SdfOptimizationMode)
     if mode ~= modeTime and mode ~= modeFrames then return nil end
     local budget = actor.SdfWorkBudgetMs
@@ -47,11 +48,11 @@ function Runtime.Create(actor)
     local componentClass = UGCObjectUtility.FindClass("ProceduralMeshComponent")
     assert(UE.IsValid(chunkClass) and UE.IsValid(componentClass), "SDF terrain mesh classes unavailable")
     local grid = Grid.Create(actor.CellsX, actor.CellsY, actor.CellsZ, actor.CellSizeCm, Runtime.GetSurfaceMask(actor))
-    local renders = not UGCGameSystem.IsServer()
-    local brushRadiusOverride = actor.BrushRadiusOverrideCm
-    if not Grid.IsFinite(brushRadiusOverride) or brushRadiusOverride <= 0 then brushRadiusOverride = nil end
+    local bRenderMeshes = not UGCGameSystem.IsServer()
+    local brushRadiusMultiplier = actor.BrushRadiusMultiplier
+    if not Grid.IsFinite(brushRadiusMultiplier) or brushRadiusMultiplier < 1 then brushRadiusMultiplier = 1 end
     local textureTile
-    if renders then
+    if bRenderMeshes then
         local cells = actor.TextureTileCells
         if not Grid.IsFinite(cells) or cells < 1 then cells = defaultTextureTileCells end
         cells = Grid.Clamp(math.floor(cells), 1, 256)
@@ -61,11 +62,12 @@ function Runtime.Create(actor)
     return {actor=actor, grid=grid, chunkClass=chunkClass, componentClass=componentClass,
         targets={}, chunkActors={}, initial=Grid.InitialSurfaceChunks(grid), nextInitial=1,
         scale=scale.X, edits={}, applied=0, pendingGeometry={}, pendingChunks={}, surfaceCache={},
-        materials={}, renders=renders, textureTile=textureTile, schedule=createSchedule(actor),
-        brushRadiusOverride=brushRadiusOverride}
+        materials={}, bRenderMeshes=bRenderMeshes, textureTile=textureTile, schedule=Runtime.CreateSchedule(actor),
+        brushRadiusMultiplier=brushRadiusMultiplier}
 end
 
-local function getSectionMaterial(state, section)
+-- 仅供本模块使用
+function Runtime.GetSectionMaterial(state, section)
     local texture = state.actor[faceTexture[section]]
     if not UE.IsValid(texture) then
         if not UE.IsValid(state.defaultMaterial) then
@@ -87,7 +89,8 @@ local function getSectionMaterial(state, section)
     return material
 end
 
-local function projectionAxis(geometry, triangle, face)
+-- 仅供本模块使用
+function Runtime.ProjectionAxis(geometry, triangle, face)
     if face ~= 0 then return math.ceil(face / 2) end
 
     local vertices, indices = geometry.vertices, geometry.indices
@@ -102,7 +105,8 @@ local function projectionAxis(geometry, triangle, face)
     return x >= y and 1 or 2
 end
 
-local function projectTexture(tile, point, axis)
+-- 仅供本模块使用
+function Runtime.ProjectTexture(tile, point, axis)
     local x, y, z = point.X-tile.x, point.Y-tile.y, point.Z-tile.z
     local scale = tile.inverseSize
     if axis == 1 then return {X=y*scale, Y=z*scale} end
@@ -110,7 +114,8 @@ local function projectTexture(tile, point, axis)
     return {X=x*scale, Y=y*scale}
 end
 
-local function submitRenderedSections(state, target, geometry)
+-- 仅供本模块使用
+function Runtime.SubmitRenderedSections(state, target, geometry)
     local sections = {}
     local faces = geometry.faces
     for i = 1, #geometry.indices, 3 do
@@ -121,7 +126,7 @@ local function submitRenderedSections(state, target, geometry)
             section.vertexMaps = {}
             sections[face] = section
         end
-        local axis = projectionAxis(geometry, i, face)
+        local axis = Runtime.ProjectionAxis(geometry, i, face)
         local vertexMap = section.vertexMaps[axis]
         if not vertexMap then
             vertexMap = {}
@@ -136,7 +141,7 @@ local function submitRenderedSections(state, target, geometry)
                 local point = geometry.vertices[vertex]
                 section.vertices[index + 1] = point
                 section.normals[index + 1] = geometry.normals[vertex]
-                section.uv[index + 1] = projectTexture(state.textureTile, point, axis)
+                section.uv[index + 1] = Runtime.ProjectTexture(state.textureTile, point, axis)
             end
             section.indices[#section.indices + 1] = index
         end
@@ -148,7 +153,7 @@ local function submitRenderedSections(state, target, geometry)
         if section then
             Mesh.Submit(target, section, face)
             if not active[face] then
-                target.component:SetMaterial(face, getSectionMaterial(state, face))
+                target.component:SetMaterial(face, Runtime.GetSectionMaterial(state, face))
             end
             active[face] = true
         elseif active[face] then
@@ -177,22 +182,23 @@ function Runtime.Submit(state, chunk, geometry)
         state.targets[chunk.key] = target
         state.chunkActors[UGCObjectUtility.GetObjectName(actor)] = true
     end
-    if state.renders then
-        submitRenderedSections(state, target, geometry)
+    if state.bRenderMeshes then
+        Runtime.SubmitRenderedSections(state, target, geometry)
     else
         Mesh.Submit(target, geometry)
     end
     state.meshBinding = target.meshBinding
 end
 
-local function submitPendingChunk(state, chunk)
+-- 仅供本模块使用
+function Runtime.SubmitPendingChunk(state, chunk)
     local key = chunk.key
     Runtime.Submit(state, chunk, state.pendingGeometry[key])
     state.pendingChunks[key], state.pendingGeometry[key] = nil, nil
 end
 
 function Runtime.FlushGeometry(state)
-    for _, chunk in pairs(state.pendingChunks) do submitPendingChunk(state, chunk) end
+    for _, chunk in pairs(state.pendingChunks) do Runtime.SubmitPendingChunk(state, chunk) end
 end
 
 function Runtime.BuildInitial(state)
@@ -229,6 +235,27 @@ function Runtime.ToLocal(state, worldPoint)
     return {X=localPoint.X, Y=localPoint.Y, Z=localPoint.Z}
 end
 
+-- A cut wall can face upwards. It is part of the original surface only on an enabled outer plane.
+function Runtime.IsOuterSurfaceHit(state, hitPoint, hitNormal)
+    local point = Runtime.ToLocal(state, hitPoint)
+    local direction = KismetMathLibrary.InverseTransformDirection(state.actor:GetTransform(),
+        Vector.New(hitNormal.X, hitNormal.Y, hitNormal.Z))
+    local coordinates, components = {point.X, point.Y, point.Z}, {direction.X, direction.Y, direction.Z}
+    local field = state.grid
+    local tolerance = math.max(0.05, field.spacing * 0.001)
+    for axis = 1, 3 do
+        local component = components[axis]
+        if math.abs(component) >= 0.99 then
+            local bMaximum = component > 0
+            local face = bMaximum and axis * 2 or axis * 2 - 1
+            local boundary = bMaximum and field.solidMax[axis] or field.solidMin[axis]
+            local plane = field.origin[axis] + boundary * field.spacing
+            if field.exposed[face] and math.abs(coordinates[axis] - plane) <= tolerance then return true end
+        end
+    end
+    return false
+end
+
 function Runtime.BuildPendingChunk(state, chunk, changedRows)
     local cache = state.surfaceCache
     if not cache then
@@ -241,8 +268,9 @@ function Runtime.BuildPendingChunk(state, chunk, changedRows)
     return #geometry.indices / 3
 end
 
-function Runtime.Apply(state, center, radius)
-    local edit = Grid.SubtractSphere(state.grid, center, radius)
+function Runtime.Apply(state, operation)
+    local edit = Grid.SubtractBrush(state.grid, operation.shapes)
+    if operation.hitEffect and edit.changedSamples > 0 then state.actor:BroadcastSdfDigEffect(operation.hitEffect) end
     local triangleCount = 0
     for _, chunk in ipairs(edit.chunks) do
         triangleCount = triangleCount + Runtime.BuildPendingChunk(state, chunk, edit.changedRows)
@@ -250,7 +278,8 @@ function Runtime.Apply(state, center, radius)
     return edit.changedSamples, #edit.chunks, triangleCount
 end
 
-local function appendDirty(edit, dirty, seen, changedRows)
+-- 仅供本模块使用
+function Runtime.AppendDirty(edit, dirty, seen, changedRows)
     for _, row in ipairs(edit.changedRows) do
         changedRows[#changedRows + 1] = row
     end
@@ -262,11 +291,23 @@ local function appendDirty(edit, dirty, seen, changedRows)
     end
 end
 
-local function recordEdit(state, center, radius)
-    state.edits[#state.edits + 1] = string.format("%.17g,%.17g,%.17g,%.17g", center.X, center.Y, center.Z, radius)
+-- Legacy spheres keep their four-number record. Extra axes describe capsules and boxes.
+function Runtime.EncodeEdit(operation)
+    local records = {}
+    for _, shape in ipairs(operation.shapes) do
+        local center = shape.center
+        local record = string.format("%.17g,%.17g,%.17g,%.17g", center.X, center.Y, center.Z, shape.radius or 0)
+        local axes = shape.boxAxes or {shape.halfAxis}
+        for _, axis in ipairs(axes) do
+            record = record .. string.format(",%.17g,%.17g,%.17g", axis.X, axis.Y, axis.Z)
+        end
+        records[#records + 1] = record
+    end
+    return table.concat(records, "/")
 end
 
-local function enqueueWork(state, operations, worldRadius, snapshotCount)
+-- 仅供本模块使用
+function Runtime.EnqueueWork(state, operations, worldRadius, snapshotCount)
     local schedule = state.schedule
     schedule.last = schedule.last + 1
     schedule.jobs[schedule.last] = {
@@ -295,38 +336,54 @@ function Runtime.WorkClock(state)
     return seconds + fraction
 end
 
+-- The log prefix provides the local clock; the synchronized world clock is an estimate across endpoints.
+function Runtime.LogSync(actor, event, firstIndex, lastIndex)
+    local gameState = UGCGameSystem.GetGameState()
+    local serverWorldMs = UE.IsValid(gameState) and gameState:GetServerWorldTimeSeconds() * 1000 or -1
+    print(string.format("[SdfTiming] terrain=%s event=%s seq=%d first_seq=%d server_world_ms=%.3f",
+        UGCObjectUtility.GetObjectName(actor), event, lastIndex, firstIndex, serverWorldMs))
+end
+
 -- Sample a representative cut on a disposable grid when initial terrain is ready.
 function Runtime.CalibrateFrameSchedule(state)
     local schedule, grid = state.schedule, state.grid
-    local radiusCm = state.brushRadiusOverride
-    if not radiusCm then
-        radiusCm = defaultBrushRadiusCm
-        local brushClass = Runtime.GetBrushClass(state)
-        if brushClass and UE.IsValid(brushClass) then
-            local bFoundRadius, radius = pcall(function()
-                local default = UGCObjectUtility.GetClassDefaultObject(brushClass)
-                local sphere = default and UE.IsValid(default) and default.BrushSphere
-                if sphere and UE.IsValid(sphere) then return sphere:GetUnscaledSphereRadius() end
-            end)
-            if bFoundRadius and Grid.IsFinite(radius) and radius > 0 then radiusCm = radius end
-        end
-    end
+    local radiusCm = defaultBrushRadiusCm * state.brushRadiusMultiplier
     local scratch = Grid.Create(grid.solid[1], grid.solid[2], grid.solid[3], grid.spacing,
         Runtime.GetSurfaceMask(state.actor))
-    local coords = {}
+    local coords, direction = {}, {0, 0, 1}
     for axis = 1, 3 do
         coords[axis] = scratch.solidMin[axis] + math.floor(scratch.solid[axis] / 2)
     end
     for face = 6, 1, -1 do
         if scratch.exposed[face] then
             local axis = math.ceil(face / 2)
-            coords[axis] = face % 2 == 0 and scratch.solidMax[axis] or scratch.solidMin[axis]
+            local bPositive = face % 2 == 0
+            coords[axis] = bPositive and scratch.solidMax[axis] or scratch.solidMin[axis]
+            direction = {0, 0, 0}
+            direction[axis] = bPositive and 1 or -1
             break
         end
     end
     local x, y, z = Grid.Position(scratch, coords[1], coords[2], coords[3])
+    local sampleShapes
+    local brush = Runtime.GetBrush(state)
+    if UE.IsValid(brush) then
+        if brush.GetBrushShapes and brush.UpdateSdfBrushPose then
+            local transform = state.actor:GetTransform()
+            local position = KismetMathLibrary.TransformLocation(transform, Vector.New(x, y, z))
+            local normal = KismetMathLibrary.TransformDirection(transform, Vector.New(direction[1], direction[2], direction[3]))
+            brush:UpdateSdfBrushPose(position, normal)
+            local shapes, sampleRadius = Runtime.LocalizeShapes(state, brush:GetBrushShapes(state.brushRadiusMultiplier))
+            if shapes then sampleShapes, radiusCm = shapes, sampleRadius end
+        end
+        if not UGCGameSystem.IsServer() then
+            brush:K2_DestroyActor()
+            state.brush = nil
+        end
+    end
+    sampleShapes = sampleShapes or {{center={X=x, Y=y, Z=z}, radius=radiusCm / state.scale}}
     local start = Runtime.WorkClock(state)
-    local edit = Grid.SubtractSphere(scratch, {X=x, Y=y, Z=z}, radiusCm / state.scale)
+    local edit = Grid.SubtractBrush(scratch, sampleShapes)
     local fieldSeconds = Runtime.WorkClock(state) - start
     start = Runtime.WorkClock(state)
     local cache = {}
@@ -343,14 +400,17 @@ function Runtime.CalibrateFrameSchedule(state)
         schedule.frameCount, radiusCm, #edit.chunks, totalSeconds * 1000, sliceMs))
 end
 
-local function completeWork(state, job)
+-- 仅供本模块使用
+function Runtime.CompleteWork(state, job)
     local schedule = state.schedule
     if job.snapshotCount then
+        local firstIndex = state.applied + 1
         state.applied = job.snapshotCount
+        Runtime.LogSync(state.actor, "client_rebuild_complete", firstIndex, job.snapshotCount)
     else
-        if job.samples > 0 then
-            local operation = job.operations[1]
-            recordEdit(state, operation.center, operation.radius)
+        if job.editRecord then
+            state.edits[#state.edits + 1] = job.editRecord
+            state.pendingEdit = nil
         end
         print(string.format("[SdfTerrain] cut samples=%d chunks=%d triangles=%d radius_cm=%.3f work_frames=%d mode=%d",
             job.samples, #job.dirty, job.triangles, job.worldRadius, job.frames, schedule.mode))
@@ -368,19 +428,25 @@ function Runtime.AdvanceScheduledWork(state)
     job.frames = job.frames + 1
     local deadline
     if schedule.mode == modeTime then deadline = Runtime.WorkClock(state) + schedule.budgetSeconds end
-    local worked = false
+    local bWorked = false
     while job.nextOperation <= #job.operations do
-        if worked and (not deadline or Runtime.WorkClock(state) >= deadline) then return end
+        if bWorked and (not deadline or Runtime.WorkClock(state) >= deadline) then return end
         local operation = job.operations[job.nextOperation]
-        local edit = Grid.SubtractSphere(state.grid, operation.center, operation.radius)
+        local edit = Grid.SubtractBrush(state.grid, operation.shapes)
         job.samples = job.samples + edit.changedSamples
-        appendDirty(edit, job.dirty, job.seen, job.rows)
+        if not job.snapshotCount and edit.changedSamples > 0 then
+            -- 命中已改变权威 SDF，客户端可以先重建，区块提交完成后再写入正式快照。
+            job.editRecord = Runtime.EncodeEdit(operation)
+            state.pendingEdit = tostring(#state.edits + 1) .. "|" .. job.editRecord
+            if operation.hitEffect then state.actor:BroadcastSdfDigEffect(operation.hitEffect) end
+        end
+        Runtime.AppendDirty(edit, job.dirty, job.seen, job.rows)
         job.nextOperation = job.nextOperation + 1
-        worked = true
+        bWorked = true
     end
 
     local chunkCount = #job.dirty
-    if chunkCount == 0 then completeWork(state, job); return end
+    if chunkCount == 0 then Runtime.CompleteWork(state, job); return end
     local taskCount = 2 * chunkCount
     local lastTask, estimateLimit = taskCount, math.huge
     if schedule.mode == modeFrames then
@@ -394,7 +460,7 @@ function Runtime.AdvanceScheduledWork(state)
     end
     -- Extract all touched chunks before submitting any of them.
     while job.nextTask <= lastTask do
-        if deadline and worked and Runtime.WorkClock(state) >= deadline then return end
+        if deadline and bWorked and Runtime.WorkClock(state) >= deadline then return end
         local index = job.nextTask
         if schedule.mode == modeFrames then
             local taskSeconds = index <= chunkCount and schedule.extractEstimateSeconds or schedule.submitEstimateSeconds
@@ -405,68 +471,155 @@ function Runtime.AdvanceScheduledWork(state)
         if index <= chunkCount then
             job.triangles = job.triangles + Runtime.BuildPendingChunk(state, job.dirty[index], job.rows)
         else
-            submitPendingChunk(state, job.dirty[index - chunkCount])
+            Runtime.SubmitPendingChunk(state, job.dirty[index - chunkCount])
         end
         job.nextTask = index + 1
-        worked = true
+        bWorked = true
     end
-    if job.nextTask > taskCount then completeWork(state, job) end
+    if job.nextTask > taskCount then Runtime.CompleteWork(state, job) end
 end
 
-function Runtime.Subtract(state, worldPoint, worldRadius)
-    if not worldPoint or not Grid.IsFinite(worldPoint.X) or not Grid.IsFinite(worldPoint.Y)
-        or not Grid.IsFinite(worldPoint.Z) or not Grid.IsFinite(worldRadius) or worldRadius <= 0 then return false end
-    local center, radius = Runtime.ToLocal(state, worldPoint), worldRadius / state.scale
+function Runtime.LocalizeAxis(transform, axis, scale)
+    if not Grid.IsFiniteVector(axis) then return end
+    local value = KismetMathLibrary.InverseTransformDirection(transform, Vector.New(axis.X, axis.Y, axis.Z))
+    return {X=value.X / scale, Y=value.Y / scale, Z=value.Z / scale}
+end
+
+function Runtime.LocalizeShapes(state, worldShapes)
+    if not worldShapes or #worldShapes == 0 then return end
+    local shapes, maximumExtent = {}, 0
+    local transform = state.actor:GetTransform()
+    for _, worldShape in ipairs(worldShapes) do
+        if not Grid.IsFiniteVector(worldShape.center) then return end
+        local shape = {center=Runtime.ToLocal(state, worldShape.center)}
+        if worldShape.boxAxes then
+            shape.boxAxes = {}
+            for index, axis in ipairs(worldShape.boxAxes) do
+                local localAxis = Runtime.LocalizeAxis(transform, axis, state.scale)
+                if not localAxis then return end
+                shape.boxAxes[index] = localAxis
+                maximumExtent = math.max(maximumExtent, math.sqrt(axis.X ^ 2 + axis.Y ^ 2 + axis.Z ^ 2))
+            end
+            if #shape.boxAxes ~= 3 then return end
+        else
+            if not Grid.IsFinite(worldShape.radius) or worldShape.radius <= 0 then return end
+            shape.radius = worldShape.radius / state.scale
+            maximumExtent = math.max(maximumExtent, worldShape.radius)
+            if worldShape.halfAxis then
+                shape.halfAxis = Runtime.LocalizeAxis(transform, worldShape.halfAxis, state.scale)
+                if not shape.halfAxis then return end
+            end
+        end
+        shapes[#shapes + 1] = shape
+    end
+    return shapes, maximumExtent
+end
+
+function Runtime.Subtract(state, worldShapes, hitPoint, hitNormal)
+    local shapes, worldRadius = Runtime.LocalizeShapes(state, worldShapes)
+    if not shapes then return false end
+    local operation = {shapes=shapes}
+    if hitPoint and hitNormal then
+        operation.hitEffect = {x=hitPoint.X, y=hitPoint.Y, z=hitPoint.Z, nx=hitNormal.X, ny=hitNormal.Y, nz=hitNormal.Z,
+            bInterior=not Runtime.IsOuterSurfaceHit(state, hitPoint, hitNormal)}
+    end
     if state.schedule then
-        enqueueWork(state, {{center=center, radius=radius}}, worldRadius)
+        Runtime.EnqueueWork(state, {operation}, worldRadius)
         return true
     end
-    local samples, chunks, triangles = Runtime.Apply(state, center, radius)
-    if samples > 0 then recordEdit(state, center, radius) end
+    local samples, chunks, triangles = Runtime.Apply(state, operation)
     Runtime.FlushGeometry(state)
+    if samples > 0 then state.edits[#state.edits + 1] = Runtime.EncodeEdit(operation) end
     print(string.format("[SdfTerrain] cut samples=%d chunks=%d triangles=%d radius_cm=%.3f", samples, chunks,
         triangles, worldRadius))
     return true
 end
 
-function Runtime.ApplySnapshot(state, snapshot)
-    if not snapshot or snapshot == state.snapshot then return end
-
-    local schedule = state.schedule
-    local received = schedule and schedule.received or state.applied
-    local total, edits = 0, {}
-    for text in string.gmatch(snapshot, "[^;]+") do
-        total = total + 1
-        if total > received then
-            local x, y, z, radius = string.match(text, "^([^,]+),([^,]+),([^,]+),([^,]+)$")
-            local center = {X=tonumber(x), Y=tonumber(y), Z=tonumber(z)}
-            local value = tonumber(radius)
-            if not Grid.IsFinite(center.X) or not Grid.IsFinite(center.Y) or not Grid.IsFinite(center.Z)
-                or not Grid.IsFinite(value) or value <= 0 then error("invalid SDF terrain snapshot") end
-            edits[#edits + 1] = {center=center, radius=value}
+-- Shapes in the same record form one cut and share its sequence, even when they overlap.
+function Runtime.DecodeEdit(record)
+    local shapes = {}
+    for encoded in string.gmatch(record, "[^/]+") do
+        local values = {}
+        for value in string.gmatch(encoded, "[^,]+") do
+            local number = tonumber(value)
+            if not Grid.IsFinite(number) then error("invalid SDF terrain edit") end
+            values[#values + 1] = number
         end
+        local count = #values
+        if count ~= 4 and count ~= 7 and count ~= 13 then error("invalid SDF terrain edit") end
+        local shape = {center={X=values[1], Y=values[2], Z=values[3]}}
+        if count == 13 then
+            shape.boxAxes = {
+                {X=values[5], Y=values[6], Z=values[7]},
+                {X=values[8], Y=values[9], Z=values[10]},
+                {X=values[11], Y=values[12], Z=values[13]},
+            }
+        else
+            if values[4] <= 0 then error("invalid SDF terrain brush radius") end
+            shape.radius = values[4]
+            if count == 7 then shape.halfAxis = {X=values[5], Y=values[6], Z=values[7]} end
+        end
+        shapes[#shapes + 1] = shape
     end
+    if #shapes == 0 then error("invalid SDF terrain edit") end
+    return {shapes=shapes}
+end
 
+-- 仅供本模块使用，已排队的预测也计入接收序号，避免正式快照重复排队。
+function Runtime.GetReceivedEditCount(state)
+    return state.schedule and state.schedule.received or state.applied
+end
+
+-- 仅供本模块使用。
+function Runtime.ReplayEdits(state, edits, total)
+    if #edits == 0 then return end
+    local schedule = state.schedule
     if schedule then
-        if #edits > 0 then
-            enqueueWork(state, edits, nil, total)
-            schedule.received = total
-        end
-        state.snapshot = snapshot
+        Runtime.EnqueueWork(state, edits, nil, total)
+        schedule.received = total
         return
     end
 
-    -- A replay batch only needs each affected chunk's final surface.
+    -- 一批重放只构建受影响区块的最终表面。
     local dirty, seen, changedRows = {}, {}, {}
     for _, operation in ipairs(edits) do
-        local edit = Grid.SubtractSphere(state.grid, operation.center, operation.radius)
-        appendDirty(edit, dirty, seen, changedRows)
+        local edit = Grid.SubtractBrush(state.grid, operation.shapes)
+        Runtime.AppendDirty(edit, dirty, seen, changedRows)
     end
     for _, chunk in ipairs(dirty) do
         Runtime.BuildPendingChunk(state, chunk, changedRows)
     end
-    if #edits > 0 then state.applied = total end
+    state.applied = total
+end
+
+function Runtime.ApplySnapshot(state, snapshot)
+    if not snapshot or snapshot == state.snapshot then return end
+
+    local received = Runtime.GetReceivedEditCount(state)
+    local total, edits = 0, {}
+    for record in string.gmatch(snapshot, "[^;]+") do
+        total = total + 1
+        if total > received then
+            edits[#edits + 1] = Runtime.DecodeEdit(record)
+        end
+    end
+    Runtime.ReplayEdits(state, edits, total)
     state.snapshot = snapshot
+end
+
+function Runtime.ApplyPendingEdit(state, pending)
+    if not pending or pending == state.receivedPendingEdit then return end
+    local index, record = string.match(pending, "^(%d+)|(.+)$")
+    index = tonumber(index)
+    if not index then error("invalid pending SDF terrain edit") end
+
+    local nextIndex = Runtime.GetReceivedEditCount(state) + 1
+    -- 正式快照补齐前序切削后，再处理这条提前通知。
+    if index > nextIndex then return end
+    if index == nextIndex then
+        Runtime.ReplayEdits(state, {Runtime.DecodeEdit(record)}, index)
+    end
+    state.receivedPendingEdit = pending
 end
 
 -- Reuse the configured gameplay brush class for startup calibration.
@@ -486,24 +639,21 @@ function Runtime.GetBrush(state)
     if not UE.IsValid(class) then return nil end
     state.brush = UGCActorComponentUtility.SpawnActor(actor, class, actor:K2_GetActorLocation(),
         {Roll=0, Pitch=0, Yaw=0}, {X=1, Y=1, Z=1}, actor)
-    if state.brushRadiusOverride and UE.IsValid(state.brush) then
-        local sphere = state.brush.SdfBrushShape or state.brush.BrushSphere
-        if sphere and UE.IsValid(sphere) then sphere:SetSphereRadius(state.brushRadiusOverride, false) end
-    end
     return state.brush
 end
 
-local function resolveHitObject(reference)
+-- 仅供本模块使用
+function Runtime.ResolveHitObject(reference)
     if not reference then return nil end
-    local ok, object = pcall(UGCObjectUtility.GetObjectFromWeakObjectPtr, reference)
-    if ok and object and UE.IsValid(object) then return object end
+    local bResolved, object = pcall(UGCObjectUtility.GetObjectFromWeakObjectPtr, reference)
+    if bResolved and object and UE.IsValid(object) then return object end
 end
 
 function Runtime.ResolveHitActor(hit)
     if not hit then return nil end
-    local actor = resolveHitObject(hit.Actor)
+    local actor = Runtime.ResolveHitObject(hit.Actor)
     if actor then return actor end
-    local component = resolveHitObject(hit.Component)
+    local component = Runtime.ResolveHitObject(hit.Component)
     if not component then return nil end
     local owner = UGCObjectUtility.GetObjectOuter(component)
     if owner and UE.IsValid(owner) then return owner end
