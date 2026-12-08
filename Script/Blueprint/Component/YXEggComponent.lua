@@ -444,7 +444,8 @@ function YXEggComponent:TryIncubateEggInTerritory()
         return
     end
 
-    Egg:DropByPawn(Pawn)
+    -- 孵化流程跳过落点结算：蛋要留在玩家脚下开始孵化，不能被传回生成点
+    Egg:DropByPawn(Pawn, true)
     local PlayerKey = self:GetOwnerPlayerKey()
     Egg:StartIncubate(PlayerKey)
     ugcprint("[YXEggComponent] 在自家领地内孵化，蛋开始孵化")
@@ -472,7 +473,8 @@ function YXEggComponent:TryIncubateEgg()
         return
     end
 
-    Egg:DropByPawn(Pawn)
+    -- 孵化流程跳过落点结算（同上：GM 触发孵化也不把蛋传回生成点）
+    Egg:DropByPawn(Pawn, true)
     local PlayerKey = self:GetOwnerPlayerKey()
     Egg:StartIncubate(PlayerKey)
 end

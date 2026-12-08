@@ -54,6 +54,12 @@ BP_Egg_Base.HolderKey = 0
 -- 孵化主人（领地主人）的玩家 Key（0 = 未知）；仅服务端使用，用于给孵化出的宠物记录归属
 BP_Egg_Base.IncubateOwnerKey = 0
 
+-- 生成这颗蛋的点位 Actor（仅服务端；关卡里手摆的蛋为 nil）：放下时据此判断是否传回生成点
+BP_Egg_Base.EggSpawnArea = nil
+
+-- 生成时的世界坐标（仅服务端）：在对应区域内放下时，蛋回到这个位置
+BP_Egg_Base.EggSpawnLocation = nil
+
 -- 客户端本地倒计时（秒），仅客户端倒计时显示用，不参与同步
 BP_Egg_Base.ClientIncubateRemain = nil
 
@@ -438,8 +444,9 @@ function BP_Egg_Base:PickUpByPawn(Pawn)
     return true
 end
 
--- 放下蛋：脱离携带并贴到角色脚下的地面，回到 Free 状态（当前没有绑定规则，任何位置都可放下）
-function BP_Egg_Base:DropByPawn(Pawn)
+-- 放下蛋：脱离携带并贴到角色脚下的地面，回到 Free 状态
+-- bSkipSettle = true 时不结算落点（孵化流程用：蛋要留在玩家脚下开始孵化，不能被传回生成点）
+function BP_Egg_Base:DropByPawn(Pawn, bSkipSettle)
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -468,6 +475,30 @@ function BP_Egg_Base:DropByPawn(Pawn)
 
     self.HolderKey = 0
     self:SetState(self.STATE_FREE)
+
+    -- 落点结算：在「AreaID 对应的区域」内放下 → 传回原生成点；区域外留在原地
+    -- 关卡里手摆的蛋没有生成点，SettleDroppedEgg 会直接跳过
+    if not bSkipSettle then
+        self:SettleDroppedEgg()
+    end
+end
+
+-- ⭐ 落点结算（唯一对外接口，仅服务端）⭐
+-- 由「生成这颗蛋的点位」决定落点：
+--   落点在 AreaID 对应的区域盒内 → 传回原生成点；否则留在原地。
+-- 返回 true 表示已传回生成点；不是点位生成的蛋（没有 EggSpawnArea）直接返回 false，不改动位置。
+-- 普通放下 / 死亡掉落都会自动走到这里；其他玩法需要重算时也可直接调。
+function BP_Egg_Base:SettleDroppedEgg()
+    if not UGCGameSystem.IsServer() then
+        return false
+    end
+
+    local SpawnArea = self.EggSpawnArea
+    if SpawnArea == nil or not UGCObjectUtility.IsObjectValid(SpawnArea) then
+        return false
+    end
+
+    return SpawnArea:ResolveDroppedEgg(self) == true
 end
 
 -- 就地释放：脱离携带、清空持有者并回到Free状态（保持在当前位置）

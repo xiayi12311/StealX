@@ -7,6 +7,7 @@
 -- 在点位位置生成对应的宠物蛋（BP_Egg_Base），并把蛋表的 TypeID 写进蛋的 EggTypeID。
 -- 不在开局自动生成：只能由外部手动调用 SpawnEggByAreaID() 触发（GM 指令 SpawnEggArea，或玩法代码按需调用）。
 -- 刷新语义：同一轮调用中先生成新的，再清掉本点位上一轮留下的蛋，反复调用不会越叠越多。
+-- 放下规则：本点位生成的蛋，若在「AreaID 对应的区域」内被放下 → 传回原生成点；在区域外放下则留在原地。
 local BP_SpawnEggArea_Base = {}
 
 -- 蛋表路径（与 BP_Egg_Base 共用同一张表）
@@ -14,6 +15,9 @@ BP_SpawnEggArea_Base.EggTablePath = 'Asset/Data/Table/YX_EggTable.YX_EggTable'
 
 -- 蛋蓝图类路径（运行时生成用；改蛋蓝图位置时同步改这里）
 BP_SpawnEggArea_Base.EggClassPath = 'Asset/Blueprint/YXBlueprint/Egg/BP_Egg_Base.BP_Egg_Base_C'
+
+-- 区域蓝图类路径：判断蛋的落点是否在「AreaID 对应的区域」内
+BP_SpawnEggArea_Base.AreaClassPath = 'Asset/Blueprint/YXBlueprint/Area/BP_Area_Base.BP_Area_Base_C'
 
 -- 生成位置相对点位原点的 Z 偏移：点位贴地摆放时保持 0；
 -- 蛋模型原点不在底部（会陷地或悬空）时微调此值
@@ -194,10 +198,93 @@ function BP_SpawnEggArea_Base:SpawnEggByAreaID()
     -- 蛋的 BeginPlay 早于这里，生成时 EggTypeID 还是 0，需要再初始化一次配置
     Egg:InitEggType(TypeID)
 
+    -- 记录出生信息（仅服务端，不需要同步）：放下时若在对应区域内，蛋会传回这个位置
+    Egg.EggSpawnArea = self
+    Egg.EggSpawnLocation = SpawnLoc
+
     ugcprint("[BP_SpawnEggArea_Base] 生成蛋：AreaID=" .. tostring(self.AreaID)
         .. " TypeID=" .. tostring(TypeID) .. " Name=" .. tostring(Row.Name))
 
     return Egg
+end
+
+-- ⭐ 落点结算（对外接口，仅服务端）⭐
+-- 蛋被放下后由 BP_Egg_Base:SettleDroppedEgg() 调过来：
+--   落点在「AreaID 与本点位相同」的区域盒内 → 传回原生成点，返回 true；
+--   区域外 / 点位没配 AreaID / 找不到对应区域 → 不动，返回 false（蛋留在原地）。
+function BP_SpawnEggArea_Base:ResolveDroppedEgg(Egg)
+    if not UGCGameSystem.IsServer() then
+        return false
+    end
+    if Egg == nil or not UGCObjectUtility.IsObjectValid(Egg) then
+        return false
+    end
+
+    local EggLoc = UGCActorComponentUtility.GetActorLocation(Egg)
+    if EggLoc == nil then
+        return false
+    end
+    if not self:IsLocationInMyArea(EggLoc) then
+        return false
+    end
+
+    -- 生成时记录的坐标优先；极端情况（字段丢失）退回点位当前位置
+    local HomeLoc = Egg.EggSpawnLocation or UGCActorComponentUtility.GetActorLocation(self)
+    if HomeLoc == nil then
+        return false
+    end
+
+    UGCActorComponentUtility.SetActorLocation(Egg, HomeLoc)
+    ugcprint("[BP_SpawnEggArea_Base] 蛋在对应区域内被放下，已传回生成点 AreaID=" .. tostring(self.AreaID))
+
+    return true
+end
+
+-- 区域蓝图类（首次用到才加载；加载失败不缓存，下次重试）
+function BP_SpawnEggArea_Base:GetAreaClass()
+    if self.AreaClass ~= nil then
+        return self.AreaClass
+    end
+
+    self.AreaClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(self.AreaClassPath))
+    if self.AreaClass == nil then
+        ugcprint("[BP_SpawnEggArea_Base] 加载区域类失败: " .. self.AreaClassPath)
+    end
+
+    return self.AreaClass
+end
+
+-- 落点是否落在「AreaID 与本点位相同」的区域盒内。
+-- 命中过的区域 Actor 缓存下来，之后只做盒判定，不再全场景扫。
+function BP_SpawnEggArea_Base:IsLocationInMyArea(Location)
+    local AreaID = tonumber(self.AreaID) or 0
+    if AreaID <= 0 then
+        return false
+    end
+
+    local Cached = self.AreaActor
+    if Cached ~= nil and UGCObjectUtility.IsObjectValid(Cached) then
+        return (tonumber(Cached:GetAreaID()) or 0) == AreaID and Cached:IsPointInside(Location)
+    end
+
+    local AreaClass = self:GetAreaClass()
+    if AreaClass == nil then
+        return false
+    end
+
+    local Areas = UGCActorComponentUtility.GetAllActorsOfClass(UGCGameSystem.GetGameState(), AreaClass)
+    if Areas == nil then
+        return false
+    end
+
+    for _, Area in ipairs(Areas) do
+        if UGCObjectUtility.IsObjectValid(Area) and (tonumber(Area:GetAreaID()) or 0) == AreaID then
+            self.AreaActor = Area
+            return Area:IsPointInside(Location)
+        end
+    end
+
+    return false
 end
 
 return BP_SpawnEggArea_Base
