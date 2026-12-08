@@ -17,17 +17,6 @@
 ---@field BaseIncubateTime float
 ---@field PetSizeCoef float
 
----@class YX_EggStruct
----@field TypeID int32
----@field Rarity FString
----@field Weight float
----@field PetClass UClass
----@field Name FString
----@field MeshPath FString
----@field IncomePerSecond float
----@field DropWeight int32
----@field AreaID int32
-
 ---@class YX_ResourceRow
 ---@field SoftClass table<FString,UClass>
 ---@field SoftObject table<FString,UObject>
@@ -43,4 +32,16 @@
 ---@field AddSpeedScale float
 ---@field AddInterval float
 ---@field AddSpeed int32
+
+---@class YX_EggStruct
+---@field TypeID int32
+---@field Rarity FString
+---@field Weight float
+---@field PetClass UClass
+---@field Name FString
+---@field MeshPath FString
+---@field IncomePerSecond float
+---@field DropWeight int32
+---@field AreaID int32
+---@field Scale int32
 

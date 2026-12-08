@@ -61,6 +61,10 @@ BP_Egg_Base.ClientIncubateRemain = nil
 -- 所以路径走复制属性，服务端写入后客户端在 OnRep_EggMeshPath 里各自设置一次
 BP_Egg_Base.EggMeshPath = ""
 
+-- 蛋的外观缩放（来自蛋表 Scale，XYZ 统一）：Actor 缩放同样不参与网络复制，
+-- 数值走复制属性，客户端在 OnRep_EggScale 里各自应用
+BP_Egg_Base.EggScale = 1
+
 -- 网格缓存：路径 -> UStaticMesh，同一路径只 LoadObject 一次
 BP_Egg_Base.MeshCache = {}
 
@@ -74,8 +78,9 @@ function BP_Egg_Base:ReceiveBeginPlay()
         end
         self:SetState(self.STATE_FREE)
     else
-        -- 客户端：初始复制不一定会触发 OnRep，这里补一次换网格（关卡里手摆的蛋靠这个）
+        -- 客户端：初始复制不一定会触发 OnRep，这里补一次网格与缩放（关卡里手摆的蛋靠这个）
         self:ApplyEggMesh(self.EggMeshPath)
+        self:ApplyEggScale(self.EggScale)
     end
 end
 
@@ -91,7 +96,7 @@ function BP_Egg_Base:ReceiveEndPlay()
 end
 
 function BP_Egg_Base:GetReplicatedProperties()
-    return "EggState", "IncubateTime", "HolderKey", "EggMeshPath"
+    return "EggState", "IncubateTime", "HolderKey", "EggMeshPath", "EggScale"
 end
 
 function BP_Egg_Base:GetAvailableServerRPCs()
@@ -131,6 +136,8 @@ function BP_Egg_Base:LoadConfig()
 
     -- 外观：按表里的 MeshPath 换静态网格（没配就保持蓝图默认网格）
     self:SetEggMeshPath(self.Config.MeshPath)
+    -- 外观：按表里的 Scale 做 XYZ 统一缩放（没配或填 0 按 1 处理）
+    self:SetEggScale(self.Config.Scale)
 end
 
 -- 运行时生成的蛋用：先写入蛋种 ID，再重新读一次表配置。
@@ -204,12 +211,76 @@ function BP_Egg_Base:ApplyEggMesh(MeshPath)
     end
 
     self.StaticMesh:SetStaticMesh(Mesh)
+    self:AlignMeshToPivot(Mesh)
+    return true
+end
+
+-- 把网格的「底部中心」对到 Actor 原点。
+-- 蛋表里的模型来源不同，枢轴位置和基准点都不一样：不校正就会陷地/悬空、抱在头顶的位置也不对。
+-- 只调网格组件的相对位置，Actor 位置公式（CarryOffsetZ / DropGroundOffsetZ）保持原有语义。
+function BP_Egg_Base:AlignMeshToPivot(Mesh)
+    if self.StaticMesh == nil then
+        return false
+    end
+
+    local Box = Mesh:GetBoundingBox()
+    if Box == nil or Box.Min == nil or Box.Max == nil then
+        ugcprint("[BP_Egg_Base] 取不到网格包围盒，跳过枢轴校正")
+        return false
+    end
+
+    local OffsetX = -(Box.Min.X + Box.Max.X) * 0.5
+    local OffsetY = -(Box.Min.Y + Box.Max.Y) * 0.5
+    local OffsetZ = -Box.Min.Z
+
+    self.StaticMesh:K2_SetRelativeLocation(Vector.New(OffsetX, OffsetY, OffsetZ), false, nil, true)
     return true
 end
 
 -- 客户端：网格路径同步过来后换网格
 function BP_Egg_Base:OnRep_EggMeshPath()
     self:ApplyEggMesh(self.EggMeshPath)
+end
+
+-- ⭐ 外观缩放：按蛋表 Scale 做 XYZ 统一缩放 ⭐
+
+-- 服务端：写入蛋的缩放值并立即在本端生效；表里没配或填了 0/负数按 1 处理
+-- （缩放 0 会让蛋隐形、碰撞也退化，不能照搬）
+function BP_Egg_Base:SetEggScale(Scale)
+    if not UGCGameSystem.IsServer() then
+        return false
+    end
+
+    local S = tonumber(Scale)
+    if S == nil or S <= 0 then
+        S = 1
+    end
+
+    self.EggScale = S
+    self:ApplyEggScale(S)
+
+    ugcprint("[BP_Egg_Base] 蛋外观缩放 Scale=" .. tostring(S)
+        .. " EggTypeID=" .. tostring(self.EggTypeID))
+
+    return true
+end
+
+-- 应用 XYZ 统一缩放（服务端/客户端都会调用）
+-- 用 Actor 缩放而不是网格组件的相对缩放：Actor 缩放会连带缩放网格的相对偏移，
+-- 这样 AlignMeshToPivot 的「底部对齐原点」在任意缩放下依然成立
+function BP_Egg_Base:ApplyEggScale(Scale)
+    local S = tonumber(Scale)
+    if S == nil or S <= 0 then
+        S = 1
+    end
+
+    self:SetActorScale3D(Vector.New(S, S, S))
+    return true
+end
+
+-- 客户端：缩放值同步过来后应用
+function BP_Egg_Base:OnRep_EggScale()
+    self:ApplyEggScale(self.EggScale)
 end
 
 -- 在基准体重上随机一个浮动系数：系数 = MinScale + (MaxScale - MinScale) * RandomFloat()^BiasExp
