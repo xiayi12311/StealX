@@ -11,11 +11,9 @@
 -- 查询：模块同时提供类级静态函数（GetAreaList / GetAreaAt / GetAreaIDAt / HasAnyArea）。
 --       靠 Actor 在 ReceiveBeginPlay 自注册到 Registry，不做 GetAllActorsOfClass、不新增定时器。
 -- 事件：Box 重叠进/出 → OnPlayerEnter / OnPlayerLeave（服务端全量、客户端只认本机玩家）。
--- 点位：区域不再直接引用蛋，改为引用「蛋生成点位」EggSpawns（BP_SpawnEggArea_Base）。
---       区域是点位的权威归属方：初始化时把 AreaID 写给点位，并让每个点位生成一次蛋；
---       OnDayReset 时再刷新一次（点位自身是刷新语义，不会叠加）。
--- 门卫：服务端 0.2s 从各点位的 SpawnedEggs 现取当前蛋，读持有者，把"该被追"的玩家推给 Guardian。
---       蛋被丢下后的回位由点位 ResolveDroppedEgg 负责（蛋侧事件驱动），区域不再处理落点。
+-- 点位：引用蛋生成点位 EggSpawns；初始化时写 AreaID 并让点位生成蛋，OnDayReset 再刷新一次。
+-- 门卫：服务端 0.2s 从点位 SpawnedEggs 现取蛋读 HolderKey，把该被追的玩家推给 Guardian。
+--       蛋的落点回位由点位 ResolveDroppedEgg 负责。
 local BP_Area_Base = {}
 
 -- 区域表路径（唯一一张表，行结构体 YX_AreaRow；按行内 ID 字段匹配，不依赖行名）
@@ -31,7 +29,7 @@ BP_Area_Base.PlayerPawnClass = nil
 BP_Area_Base.EnableEnterTips = true
 
 -- 调试打印开关（验收完置 false，不删开关）
-BP_Area_Base.DebugPrint = true
+BP_Area_Base.DebugPrint = false
 
 -- 表缓存：AreaID(number) → 行；读失败不缓存，允许后续重试
 BP_Area_Base.AreaRowCache = nil
@@ -81,10 +79,8 @@ function BP_Area_Base:ReceiveBeginPlay()
 
     -- 门卫：只在服务端轮询蛋的归属（客户端不参与目标判定）
     if UGCGameSystem.IsServer() then
-        -- 点位归属要先写好：点位按 AreaID 找区域盒做落点结算，必须与引用它的区域一致
-        self:AssignSpawnAreaIDs()
-        -- 开局让点位把蛋生出来（蛋是运行时生成的，不在点位脚本里自动生成）
-        self:SpawnEggsFromSpawnAreas()
+        self:AssignSpawnAreaIDs()      -- 先写 AreaID，点位靠它找区域盒
+        self:SpawnEggsFromSpawnAreas() -- 开局生成蛋
         self:StartEggHoldCheck()
     end
 end
@@ -363,9 +359,8 @@ function BP_Area_Base:GetGuardian()
 end
 
 -- ⭐ 点位归属（服务端）⭐
--- 区域是点位的权威归属方：把本区域 AreaID 写进 EggSpawns 里的每个点位，
--- 覆盖编辑器面板上给点位配的值（点位按 AreaID 找区域盒做落点结算，必须与引用它的区域一致）。
--- 只在服务端做：点位的生成与落点结算全是服务端逻辑，AreaID 也不是复制属性。
+-- 把本区域 AreaID 覆盖写进 EggSpawns 里每个点位：点位按 AreaID 找区域盒结算落点，必须与区域一致。
+-- 只在服务端做（点位逻辑全在服务端，AreaID 不复制）。
 function BP_Area_Base:AssignSpawnAreaIDs()
     if not UGCGameSystem.IsServer() then
         return
@@ -390,9 +385,8 @@ function BP_Area_Base:AssignSpawnAreaIDs()
     AreaLog(string.format("点位 AreaID 已同步 AreaID=%s 点位数=%d", tostring(MyAreaID), Assigned))
 end
 
--- 让 EggSpawns 里每个点位各生成一次蛋（仅服务端）
--- 初始化与 OnDayReset 共用：点位自身是刷新语义（生成新的同时清掉上一轮还留在点位上的蛋），
--- 反复调用不会越叠越多。返回成功生成的蛋数。
+-- 让每个点位各生成一次蛋（仅服务端）；初始化与 OnDayReset 共用。返回生成数。
+-- 点位自身是刷新语义，重复调用不会叠加。
 function BP_Area_Base:SpawnEggsFromSpawnAreas()
     if not UGCGameSystem.IsServer() then
         return 0
@@ -408,7 +402,7 @@ function BP_Area_Base:SpawnEggsFromSpawnAreas()
     for i = 1, Count do
         local SpawnArea = Spawns:Get(i)
         if SpawnArea ~= nil and UGCObjectUtility.IsObjectValid(SpawnArea) then
-            -- 点位内部失败（蛋表没有本 AreaID 的行 / 权重全 0 / 类加载失败）会自己打日志
+            -- 点位内部失败会自己打日志
             if SpawnArea:SpawnEggByAreaID() ~= nil then
                 Spawned = Spawned + 1
             end
@@ -421,10 +415,7 @@ function BP_Area_Base:SpawnEggsFromSpawnAreas()
     return Spawned
 end
 
--- 取 EggSpawns 里各点位当前生成的蛋（每次轮询现取，不缓存）
--- EggSpawns 是蓝图数组属性 → ULuaArrayHelper，只能用 Num()/Get(i)
--- 点位侧的 SpawnedEggs 是普通 Lua 表（不是 ULuaArrayHelper），用 ipairs；点位未生成过蛋时为 nil
--- 点位一个周期只可能有一颗蛋；点位刷新蛋后这里自然跟着变
+-- 取各点位当前生成的蛋（每次现取，不缓存）。EggSpawns 用 Num()/Get(i)，点位 SpawnedEggs 用 ipairs。
 function BP_Area_Base:CollectEggs()
     local Result = {}
 
@@ -440,7 +431,6 @@ function BP_Area_Base:CollectEggs()
             local Spawned = SpawnArea.SpawnedEggs
             if type(Spawned) == "table" then
                 for _, Egg in ipairs(Spawned) do
-                    -- 孵化完成的蛋会被销毁，失效引用直接跳过
                     if Egg ~= nil and UGCObjectUtility.IsObjectValid(Egg) then
                         Result[#Result + 1] = Egg
                     end
@@ -452,9 +442,7 @@ function BP_Area_Base:CollectEggs()
     return Result
 end
 
--- 启动蛋归属轮询（仅服务端；只要求配了门卫）
--- 蛋由点位在运行时生成，开局可能一颗都没有，所以不按"有没有蛋"决定启不启动：
--- 定时器建好后每轮现取蛋，没蛋/没持蛋玩家就走 0.8s 滞后清目标那条分支。
+-- 启动蛋归属轮询（仅服务端）：只要求配了门卫，蛋每轮现取（开局可能一颗都没有）。
 function BP_Area_Base:StartEggHoldCheck()
     if not UGCGameSystem.IsServer() then
         return
@@ -505,7 +493,7 @@ function BP_Area_Base:GetDistanceToGuardian(Guardian, Location)
     return UGCMathUtility.VSize(Delta) or 0
 end
 
--- 0.2s 一次：从各点位现取当前蛋，读 HolderKey，选出该被追的玩家推给门卫
+-- 0.2s 一次：现取蛋读 HolderKey，选出该被追的玩家推给门卫
 function BP_Area_Base:OnEggHoldCheck()
     if not UGCGameSystem.IsServer() then
         return
@@ -517,7 +505,7 @@ function BP_Area_Base:OnEggHoldCheck()
         return
     end
 
-    -- 每次现取：点位刷新蛋（ClearSpawnedEggs + 新生成）后这里自动跟上，不留快照
+    -- 每轮现取：点位刷新蛋后自动跟上
     local EggList = self:CollectEggs()
 
     local BestPawn, BestKey, BestDist = nil, 0, nil
@@ -563,8 +551,7 @@ function BP_Area_Base:OnEggHoldCheck()
 end
 
 -- ⭐ 刷新接口 ⭐
--- 服务端在昼夜 Reset 瞬间对每个区域调用：让本区域各点位刷新一次蛋
--- （点位自身是刷新语义：先生成新的，再清掉上一轮还留在点位上的蛋）
+-- 昼夜 Reset 时调用（调用方下期接）：让各点位刷新一次蛋
 function BP_Area_Base:OnDayReset()
     if not UGCGameSystem.IsServer() then
         return
