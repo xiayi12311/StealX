@@ -641,6 +641,26 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                 ugcprint("[UGCPlayerController:GM ShowTips] YXWidgetMangerComponent 不存在")
             end
         end,
+        -- 跑步机自测：直接走服务端开始逻辑（绕过 2D UI 按钮），仍会做范围/归属/存活校验
+        ["StartRunning"] = function(self, InData)
+            if self:HasAuthority() then
+                if self.YXRunningMachineComponent ~= nil then
+                    self.YXRunningMachineComponent:TryStartRunning()
+                end
+            else
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "StartRunning", InData)
+            end
+        end,
+        -- 跑步机自测：停止跑步
+        ["StopRunning"] = function(self, InData)
+            if self:HasAuthority() then
+                if self.YXRunningMachineComponent ~= nil then
+                    self.YXRunningMachineComponent:StopRunning("gm_command")
+                end
+            else
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "StopRunning", InData)
+            end
+        end,
     }
 
 

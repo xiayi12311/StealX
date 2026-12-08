@@ -199,6 +199,50 @@ function YX_RPCComponent:C2S_SetViewMode(IsFPP, InSenderKey)
     end
 end
 
+-- C2S：请求在自己领地的跑步机上开始跑步（服务端执行并做范围/归属/存活校验）
+function YX_RPCComponent:C2S_StartRunning(InSenderKey)
+    if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
+    local PC = self:GetSenderPC(InSenderKey)
+    if PC == nil then return end
+    if PC.YXRunningMachineComponent == nil then
+        NetLog("C2S_StartRunning 发送者 PC 上没有 YXRunningMachineComponent")
+        return
+    end
+    PC.YXRunningMachineComponent:TryStartRunning()
+end
+
+-- C2S：请求停止跑步（服务端执行）
+function YX_RPCComponent:C2S_StopRunning(InSenderKey)
+    if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
+    local PC = self:GetSenderPC(InSenderKey)
+    if PC == nil then return end
+    if PC.YXRunningMachineComponent == nil then
+        NetLog("C2S_StopRunning 发送者 PC 上没有 YXRunningMachineComponent")
+        return
+    end
+    PC.YXRunningMachineComponent:StopRunning("client_request")
+end
+
+-- S2C：每走一步（纯表现 → 不可靠）：把本步获得的速度广播给本机 UI
+function YX_RPCComponent:S2C_RunningStep(StepSpeed)
+    if UGCGameSystem.IsServer() then return end -- 仅客户端执行
+    local PlayerState = UGCGameSystem.GetLocalPlayerState()
+    if PlayerState == nil or PlayerState.RunningMachineStepDelegate == nil then
+        return
+    end
+    PlayerState.RunningMachineStepDelegate:Broadcast(StepSpeed)
+end
+
+-- S2C：开始/停止跑步状态变化（可靠）：供 UI 切换按钮状态
+function YX_RPCComponent:S2C_RunningState(bRunning)
+    if UGCGameSystem.IsServer() then return end -- 仅客户端执行
+    local PlayerState = UGCGameSystem.GetLocalPlayerState()
+    if PlayerState == nil or PlayerState.RunningMachineStateDelegate == nil then
+        return
+    end
+    PlayerState.RunningMachineStateDelegate:Broadcast(bRunning)
+end
+
 -- C2S 白名单：示例 C2S_Example；迁移的 C2S 在此登记
 function YX_RPCComponent:GetAvailableServerRPCs()
     return
@@ -206,7 +250,9 @@ function YX_RPCComponent:GetAvailableServerRPCs()
     "C2S_PickEgg",
     "C2S_DropEgg",
     "C2S_IncubateEgg",
-    "C2S_SetViewMode"
+    "C2S_SetViewMode",
+    "C2S_StartRunning",
+    "C2S_StopRunning"
 end
 
 return YX_RPCComponent

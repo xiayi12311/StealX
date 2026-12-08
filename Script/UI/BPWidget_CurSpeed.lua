@@ -11,6 +11,12 @@ local BPWidget_CurSpeed = { bInitDoOnce = false }
 local RefreshInterval = 0.2
 local SpeedScaleAttrName = "UGCGeneralMoveSpeedScale"
 
+-- 外显速度换算公式与常量统一放在 YXRunningMachineComponent（服务端算 PlayerCurSpeed 也用它），这里只引用
+local RunningMachineComp = UGCGameSystem.UGCRequire("Script.Blueprint.Component.YXRunningMachineComponent")
+
+-- 飘字增量的小数位：核心倍率是 float32，直接 tostring 会露出精度尾巴
+local DisplayDecimals = 2
+
 function BPWidget_CurSpeed:Construct()
     local PlayerState = UGCGameSystem.GetLocalPlayerState()
     if PlayerState == nil then
@@ -28,14 +34,14 @@ function BPWidget_CurSpeed:Construct()
     end, true)
     -- 这两个委托是类级的，生命周期比控件长：Destruct 时必须解绑，否则控件重建后会重复触发
     self.BoundPlayerState = PlayerState
-    PlayerState.EnterRunningMachineDelegate:Add(self.StartPlayFloatTextAndShakeAnimation, self)
-    PlayerState.LeaveRunningMachineDelegate:Add(self.StopPlayFloatText, self)
+    PlayerState.RunningMachineStepDelegate:Add(self.OnRunningStep, self)
+    PlayerState.RunningMachineStateDelegate:Add(self.OnRunningStateChanged, self)
 end
 
 function BPWidget_CurSpeed:Destruct()
     if self.BoundPlayerState ~= nil and UGCObjectUtility.IsObjectValid(self.BoundPlayerState) then
-        self.BoundPlayerState.EnterRunningMachineDelegate:Remove(self.StartPlayFloatTextAndShakeAnimation, self)
-        self.BoundPlayerState.LeaveRunningMachineDelegate:Remove(self.StopPlayFloatText, self)
+        self.BoundPlayerState.RunningMachineStepDelegate:Remove(self.OnRunningStep, self)
+        self.BoundPlayerState.RunningMachineStateDelegate:Remove(self.OnRunningStateChanged, self)
     end
     self.BoundPlayerState = nil
     if self.RefreshTimer ~= nil then
@@ -43,7 +49,6 @@ function BPWidget_CurSpeed:Destruct()
         self.RefreshTimer = nil
     end
     self:UnbindSpeedDelegate()
-    self:StopPlayFloatText()
 end
 
 -- 本地玩家当前的 Pawn
@@ -70,7 +75,10 @@ function BPWidget_CurSpeed:RefreshSpeed()
         return
     end
 
-    local SpeedText = tostring(PlayerState.PlayerCurSpeed)
+    -- TextBlock_CurSpeed 显示外显速度：服务端已按公式算好写进 PlayerCurSpeed（复制属性），这里取整显示
+    -- 不用 "%.0f"：它是银行家舍入（100.5→100、102.5→102），速度显示反直觉；这里显式四舍五入
+    local SpeedValue = tonumber(PlayerState.PlayerCurSpeed) or 0
+    local SpeedText = tostring(math.floor(SpeedValue + 0.5))
     if SpeedText ~= self.LastSpeedText then
         self.LastSpeedText = SpeedText
         self.TextBlock_CurSpeed:SetText(SpeedText)
@@ -121,23 +129,26 @@ function BPWidget_CurSpeed:UnbindSpeedDelegate()
     self.ScaleDelegate = nil
 end
 
-function BPWidget_CurSpeed:StartPlayFloatTextAndShakeAnimation(AddInterval, AddSpeed)
-    -- 进入事件可能重复到达（同一 Pawn 的多个组件各触发一次 Overlap）：先停掉旧的，避免计时器叠加
-    self:StopPlayFloatText()
+-- 服务端每走一步通知一次：步频由服务端决定，客户端只负责表现（飘字 + 抖动），不再自己起计时器
+-- StepSpeed 是本步加到核心倍率上的增量（float32，如 0.030000001424924）
+function BPWidget_CurSpeed:OnRunningStep(StepSpeed)
     local PlayerController = UGCGameSystem.GetLocalPlayerController()
-    local PlayerState = UGCGameSystem.GetLocalPlayerState()
-    self.FloatTextTimer = UGCTimerUtility.CreateLuaTimer(AddInterval, function()
-        PlayerController.YXFloatTextComponent:ShowFloatText(string.format(" +%s 速度", AddSpeed))
-        self:PlayAnimation(self.NewAnimation_1, 0, 1, EUMGSequencePlayMode.Forward, 1)
-        self.TextBlock_CurSpeed:SetText(tostring(PlayerState.PlayerCurSpeed))
-    end, true)
+    if PlayerController == nil or PlayerController.YXFloatTextComponent == nil then
+        return
+    end
+
+    -- 飘字显示的增量也要走外显公式：把「倍率增量」换算成「外显速度增量」
+    local DisplayDelta = RunningMachineComp.CalcDisplaySpeed(StepSpeed)
+    PlayerController.YXFloatTextComponent:ShowFloatText(
+        string.format(" +%." .. DisplayDecimals .. "f 速度", DisplayDelta))
+
+    self:PlayAnimation(self.NewAnimation_1, 0, 1, EUMGSequencePlayMode.Forward, 1)
+    self:RefreshSpeed()
 end
 
-function BPWidget_CurSpeed:StopPlayFloatText()
-    if self.FloatTextTimer then
-        UGCTimerUtility.RemoveLuaTimer(self.FloatTextTimer)
-        self.FloatTextTimer = nil
-    end
+-- 开始/停止跑步：目前只刷新显示（按钮状态由交互按钮 UI 自己处理）
+function BPWidget_CurSpeed:OnRunningStateChanged(bRunning)
+    self:RefreshSpeed()
 end
 
 return BPWidget_CurSpeed

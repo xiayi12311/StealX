@@ -14,6 +14,12 @@ UGCPlayerState.EnterRunningMachineDelegate = Delegate.New()
 -- 玩家离开跑步机委托
 UGCPlayerState.LeaveRunningMachineDelegate = Delegate.New()
 
+-- 跑步机每走一步委托（参数：本步获得的速度）
+UGCPlayerState.RunningMachineStepDelegate = Delegate.New()
+
+-- 跑步机开始/停止委托（参数：是否正在跑）
+UGCPlayerState.RunningMachineStateDelegate = Delegate.New()
+
 function UGCPlayerState:ReceiveBeginPlay()
     UGCPlayerState.SuperClass.ReceiveBeginPlay(self)
 end

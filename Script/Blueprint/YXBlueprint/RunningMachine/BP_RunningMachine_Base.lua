@@ -4,6 +4,10 @@
 ---@field DefaultSceneRoot USceneComponent
 ---@field RunningMachineID int32
 --Edit Below--
+-- 跑步机 Actor（场景中预摆放）：Box 只表示「可交互范围」，踩上去不会自动开始跑步。
+-- 开始跑步由玩家点 2D UI 按钮触发（C2S → 服务端校验后开始）；服务端校验归属用「机器是否在本玩家领地内」。
+-- 服务端：Box 重叠进出 → 组件按组件计数维护范围；离开范围时组件停止跑步。
+-- 客户端：只维护本机玩家的重叠计数，供 UI 判断是否显示「开始跑步」按钮。
 local BP_RunningMachine_Base = {}
 
 function BP_RunningMachine_Base:ReceiveBeginPlay()
@@ -40,19 +44,12 @@ function BP_RunningMachine_Base:Box_OnComponentBeginOverlap(OverlappedComponent,
     end
 
     if UGCGameSystem.IsServer() then
-		ugcprint("[BP_RunningMachine_Base] Box_OnComponentBeginOverlap")
+        -- 服务端：只记范围（组件内部按组件计数），不再自动开始跑步
         Comp:OnPawnEnter(self, OtherActor)
     else
-        -- 客户端只做表现（飘字、抖动）
-        local PlayerState = UGCGameSystem.GetPlayerStateByPlayerPawn(OtherActor)
-        local Cfg = Comp:GetConfigByID(self.RunningMachineID)
-        if PlayerState == nil or not Comp:IsValidConfig(Cfg) then
-            return
-        end
-        -- 同一 Pawn 的多个组件会各触发一次 BeginOverlap：计数用于判断何时完全离开；进入事件每次都广播，
-        -- 由 UI 自己保证重复进入时不重复起计时器
+        -- 客户端：只统计本机玩家的重叠组件数，供 UI 判断是否在范围内
+        -- 同一 Pawn 的多个组件会各触发一次 BeginOverlap：按组件计数，全部离开才算离开
         self.LocalOverlapCount = self.LocalOverlapCount + 1
-        PlayerState.EnterRunningMachineDelegate:Broadcast(Cfg.AddInterval, Cfg.AddSpeed)
     end
 end
 
@@ -76,13 +73,12 @@ function BP_RunningMachine_Base:Box_OnComponentEndOverlap(OverlappedComponent, O
             return
         end
         self.LocalOverlapCount = 0
-
-        local PlayerState = UGCGameSystem.GetPlayerStateByPlayerPawn(OtherActor)
-        if PlayerState == nil then
-            return
-        end
-        PlayerState.LeaveRunningMachineDelegate:Broadcast()
     end
+end
+
+-- 本机玩家当前是否在这台跑步机的范围内（客户端供 UI 查询）
+function BP_RunningMachine_Base:IsLocalPlayerInRange()
+    return (self.LocalOverlapCount or 0) > 0
 end
 
 function BP_RunningMachine_Base:LuaInit()
