@@ -1,8 +1,6 @@
 ---@class Test_Guardian_C:BP_Guardian_Base_C
 --Edit Below--
--- 运行时继承父类 BP_Guardian_Base 的 Lua 方法：
--- 本框架不会自动把父类的 Lua 函数挂到子类实例上（只有 ---@class 注释不够），
--- 必须显式 require 父模块并设置元表，否则区域调用 SetChaseTarget 会报 "attempt to call a nil value"。
+-- 框架不会自动继承父类 Lua 方法，必须显式 require + 元表
 local Base = require("Script.Blueprint.Prefabs.Monsters.BP_Guardian_Base")
 ---@type Test_Guardian_C
 local Test_Guardian = setmetatable({}, { __index = Base })

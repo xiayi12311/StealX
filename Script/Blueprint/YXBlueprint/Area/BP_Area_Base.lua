@@ -11,8 +11,7 @@
 -- 查询：模块同时提供类级静态函数（GetAreaList / GetAreaAt / GetAreaIDAt / HasAnyArea）。
 --       靠 Actor 在 ReceiveBeginPlay 自注册到 Registry，不做 GetAllActorsOfClass、不新增定时器。
 -- 事件：Box 重叠进/出 → OnPlayerEnter / OnPlayerLeave（服务端全量、客户端只认本机玩家）。
--- 门卫：服务端 0.2s 读本区域蛋的持有者，选出"该被追"的玩家推给 Guardian（SetChaseTarget）；
---       蛋被丢在本区域内则传回初始生成点。位移与分支交给行为树，本模块不做追击动作。
+-- 门卫：服务端 0.2s 读本区域蛋的持有者，把"该被追"的玩家推给 Guardian。
 local BP_Area_Base = {}
 
 -- 区域表路径（唯一一张表，行结构体 YX_AreaRow；按行内 ID 字段匹配，不依赖行名）
@@ -36,14 +35,11 @@ BP_Area_Base.AreaRowCache = nil
 -- 区域注册表：按 ReceiveBeginPlay 的注册顺序，读取时再筛有效性
 BP_Area_Base.AreaRegistry = {}
 
--- ⭐ 门卫（守护者）配置 ⭐
--- 蛋归属轮询间隔（秒）：服务端每 0.2s 只读本区域 3 颗蛋的 HolderKey。
--- 蛋的拾取/放下只在 YXEggComponent / BP_Egg_Base 内部发生且没有对外事件，
--- 所以这是本模块唯一的轮询；位置判定仍然不轮询（靠 IsPointInside 一次性判）。
+-- 蛋归属轮询间隔（秒）：服务端只读本区域蛋的 HolderKey
 BP_Area_Base.EggHoldCheckInterval = 0.2
 
--- 失去目标的滞后期（秒）：连续这么久"没有持蛋玩家在任意区域内"，才清空门卫目标。
--- 不能立刻清：森林与湖边之间只有 112/257 的缝隙，玩家跑过去会短暂落在"无区域"，会误判成回大厅。
+-- 失去目标的滞后（秒）：玩家连续这么久不在任何区域内才清目标
+-- （区域之间有缝隙，立刻清会误判成回大厅）
 BP_Area_Base.LoseTargetGraceTime = 0.8
 
 -- 统一前缀打印
@@ -343,12 +339,10 @@ end
 function BP_Area_Base:OnPlayerLeave(PlayerKey)
 end
 
--- ⭐ 门卫：目标判定（服务端） ⭐
--- 判据只有一条：当前持有本区域任意一颗蛋、且人还在任意区域内的玩家。
--- 多人各持一蛋时取离门卫最近的那个；蛋被放下 / 拿光 / 玩家跑回大厅 → 无目标 → 清空。
--- 位移与状态分支由行为树负责，本模块只管"谁该被追"，通过门卫的 SetChaseTarget 推过去。
+-- ⭐ 门卫目标判定（服务端） ⭐
+-- 判据：当前持有本区域任意一颗蛋、且人还在任意区域内；多人取离门卫最近的。
+-- 位移与分支由行为树负责，这里只把"追谁"通过 SetChaseTarget 推给门卫。
 
--- 本区域配置的门卫；没配或已失效返回 nil
 function BP_Area_Base:GetGuardian()
     local Guardian = self.Guardian
     if Guardian == nil then
@@ -360,9 +354,8 @@ function BP_Area_Base:GetGuardian()
     return Guardian
 end
 
--- 把蓝图里配的 Eggs 整理成普通 Lua 数组（只在启动时做一次）
--- Eggs 是 ULuaArrayHelper（userdata 包装类，见 UGCGlobal.lua），只能用 Num()/Get(Index) 访问，
--- 不能当普通 table 用 # 或 [Index]；后两条分支只作为跨版本兜底。
+-- 把 Eggs 整理成普通 Lua 数组（只做一次）
+-- Eggs 是 ULuaArrayHelper，只能用 Num()/Get()，后两条分支是跨版本兜底
 function BP_Area_Base:CollectEggs()
     local Result = {}
     local Eggs = self.Eggs
@@ -414,8 +407,7 @@ function BP_Area_Base:CollectEggs()
     return Result
 end
 
--- 启动蛋归属轮询（仅服务端）
--- 没配门卫或没有蛋的区域不启动（Area2/3 天然不参与），不会产生空转
+-- 启动蛋归属轮询（仅服务端；没配门卫或没蛋的区域不启动）
 function BP_Area_Base:StartEggHoldCheck()
     if not UGCGameSystem.IsServer() then
         return
@@ -434,7 +426,7 @@ function BP_Area_Base:StartEggHoldCheck()
         return
     end
 
-    -- 缓存每个蛋的初始生成点（蛋自己不记，由区域这一侧记，不改蛋的代码）
+    -- 缓存蛋的初始生成点（蛋自己不记）
     self.EggInitLoc = {}
     self.LastHolderKey = {}
     for i = 1, #self.EggList do
@@ -479,7 +471,7 @@ function BP_Area_Base:GetDistanceToGuardian(Guardian, Location)
     return UGCMathUtility.VSize(Delta) or 0
 end
 
--- 0.2s 一次：读本区域每颗蛋的 HolderKey，选出该被追的玩家推给门卫
+-- 0.2s 一次：读每颗蛋的 HolderKey，选出该被追的玩家推给门卫
 function BP_Area_Base:OnEggHoldCheck()
     if not UGCGameSystem.IsServer() then
         return
@@ -487,7 +479,6 @@ function BP_Area_Base:OnEggHoldCheck()
 
     local Guardian = self:GetGuardian()
     if Guardian == nil then
-        -- 门卫被销毁/未生成：停轮询，避免空转
         self:StopEggHoldCheck()
         return
     end
@@ -506,13 +497,13 @@ function BP_Area_Base:OnEggHoldCheck()
             local HolderKey = tonumber(Egg.HolderKey) or 0
             local PrevKey = tonumber(self.LastHolderKey[i]) or 0
 
-            -- 由"有人持有"变成"无人持有" = 刚被丢下 → 按落点规则处理
+            -- 刚被丢下 → 处理落点
             if PrevKey > 0 and HolderKey == 0 then
                 self:OnEggDropped(i, Egg)
             end
             self.LastHolderKey[i] = HolderKey
 
-            -- 候选目标：持有者还在场上，且人还在任意区域内
+            -- 候选：持有者还在场上，且人在任意区域内
             if HolderKey > 0 then
                 local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(HolderKey)
                 if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
@@ -531,8 +522,7 @@ function BP_Area_Base:OnEggHoldCheck()
     if BestPawn ~= nil then
         self.LoseTargetElapsed = 0
 
-        -- 只在目标变化时写黑板（避免每 0.2s 重写同一个对象）
-        -- 同一个人死亡/重生会换 Pawn，此时黑板里的引用已失效，也要重新推一次
+        -- 只在目标变化、或黑板引用失效（死亡换 Pawn）时重写
         if BestKey ~= (tonumber(self.LastTargetKey) or 0) or not Guardian:IsChaseTargetValid() then
             self.LastTargetKey = BestKey
             Guardian:SetChaseTarget(BestPawn)
@@ -550,7 +540,7 @@ function BP_Area_Base:OnEggHoldCheck()
     end
 end
 
--- 蛋被丢下：落在本区域盒内 → 传回它的初始生成点；落在区域外 → 保持落点（就地落地）
+-- 蛋被丢下：在区域盒内则传回初始生成点，在区域外保持落点
 function BP_Area_Base:OnEggDropped(Index, Egg)
     local InitLoc = self.EggInitLoc and self.EggInitLoc[Index]
     if InitLoc == nil then
