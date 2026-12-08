@@ -539,6 +539,33 @@ function UGCPlayerController:GM_DumpEggTable()
     ugcprint("[GM] 蛋表行数=" .. RowCount)
 end
 
+-- GM：直接把当前 Pawn 的 STCharacterMovement.MaxAcceleration 设成 Value（绝对值）
+-- 属于临时覆盖：速度倍率一旦变化（跑步机每步、属性被改），Pawn 会按 8192 × 倍率 重新写回
+-- 双端都可调用：客户端调用时先在本机应用（GM 的目标就是自己的 Pawn），再按需转服务端
+function UGCPlayerController:SetMaxAcceleration(Value)
+    local Target = tonumber(Value)
+    if Target == nil or Target < 0 then
+        ugcprint("[GM] 无效的最大加速度: " .. tostring(Value) .. "（用法: SetMaxAcceleration <加速度绝对值>）")
+        return false
+    end
+
+    local PlayerPawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
+    if PlayerPawn == nil or not UGCObjectUtility.IsObjectValid(PlayerPawn) then
+        ugcprint("[GM] 设置最大加速度失败：取不到玩家 Pawn")
+        return false
+    end
+
+    local Movement = PlayerPawn.STCharacterMovement
+    if Movement == nil then
+        ugcprint("[GM] 设置最大加速度失败：Pawn 上没有 STCharacterMovement")
+        return false
+    end
+
+    Movement.MaxAcceleration = Target
+    ugcprint("[GM] MaxAcceleration = " .. tostring(Movement.MaxAcceleration))
+    return true
+end
+
 -- 示例：注册现有的GM函数
 function UGCPlayerController:RegisterDefaultGMCommands()
     local function ShowFunction(InData)        
@@ -639,6 +666,13 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                 self.YXWidgetMangerComponent:ShowTipsUI(Text)
             else
                 ugcprint("[UGCPlayerController:GM ShowTips] YXWidgetMangerComponent 不存在")
+            end
+        end,
+        -- 最大加速度：SetMaxAcceleration <绝对值>，直接写 STCharacterMovement.MaxAcceleration
+        -- 参数非法时本机已拒绝，不再往服务端转发
+        ["SetMaxAcceleration"] = function(self, InData)
+            if self:SetMaxAcceleration(InData and InData[1]) and not self:HasAuthority() then
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "SetMaxAcceleration", InData)
             end
         end,
         -- 跑步机自测：直接走服务端开始逻辑（绕过 2D UI 按钮），仍会做范围/归属/存活校验
