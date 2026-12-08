@@ -161,14 +161,26 @@ end
 -- ⭐ 外观：按蛋表 MeshPath 换静态网格 ⭐
 -- 换网格（SetStaticMesh）不参与网络复制，所以路径本身走复制属性 EggMeshPath：
 -- 服务端写路径并先在本端换好，客户端收到后在 OnRep_EggMeshPath 里各自换一次。
-
--- 规范化资源路径：表里可以填完整路径（/Game/...），也可以按项目习惯填 Asset/... 相对路径
+-- 规范化资源路径：表里可以直接粘编辑器复制出来的引用文本，三种写法都支持
+--   1) UGCGameSystem.GetUGCResourcesFullPath('Asset/Mesh/Aote/aoteman_0.aoteman_0')
+--   2) '/Game/Arts_Timeliness/CG007_GZchick/Blueprints/eggstaticmesh.eggstaticmesh'
+--   3) Asset/Mesh/Aote/aoteman_0.aoteman_0（项目习惯的相对路径）
+-- 带引号的一律先取出引号内的路径本体（顺带兼容 Blueprint'/Game/...' 这类带类名前缀的复制引用），
+-- 再按是否以 / 开头区分：/Game/... 是和平精英目录资源、原样使用；其余按本工程资源补前缀
 local function NormalizeAssetPath(Path)
     if Path == nil then
         return nil
     end
 
-    local P = tostring(Path)
+    -- 去掉首尾空白（复制粘贴经常带空格）
+    local P = string.gsub(tostring(Path), "^%s*(.-)%s*$", "%1")
+
+    -- 复制引用文本：取引号里的路径本体，丢掉外面的表达式外壳或类名前缀
+    local Quoted = string.match(P, "['\"]([^'\"]+)['\"]")
+    if Quoted ~= nil then
+        P = string.gsub(Quoted, "^%s*(.-)%s*$", "%1")
+    end
+
     if P == "" or P == "None" then
         return nil
     end
