@@ -1,11 +1,10 @@
 ---@class BPWidget_IteractionButtons_C:UUserWidget
 ---@field Button_Drop UButton
 ---@field Button_Incubate UButton
+---@field Button_SdfRope UButton
 ---@field Button_Steal UButton
 ---@field ProgressBar_Pick UProgressBar
----@field Button_SdfRope UButton
 ---@field Text_SdfRope UTextBlock
----@field ProgressBar_SdfRope UProgressBar
 ---@field WidgetSwitcher_PickDrop UWidgetSwitcher
 --Edit Below--
 local BPWidget_IteractionButtons = { bInitDoOnce = false }
@@ -15,6 +14,7 @@ local Rope = UGCGameSystem.UGCRequire("Script.Common.SdfRope")
 --   持有蛋且在自己领地内 → 显示 孵化；持有蛋但不在自己的领地内 → 显示 放下；
 --   未持有且附近有可拾取的蛋 → 显示 偷取；都没有 → 折叠
 --   长按 pick 满 HoldDuration 秒才真正拾取，ProgressBar_Pick 显示长按进度
+--   返程绳按钮为点按：点击即请求返程，上升中点击即松手
 --   全部用 CreateLuaTimer 驱动（不使用 Tick）
 -- 长按拾取所需时长（秒）
 BPWidget_IteractionButtons.HoldDuration = 1.5
@@ -25,8 +25,7 @@ BPWidget_IteractionButtons.ProgressInterval = 0.05
 function BPWidget_IteractionButtons:Construct()
 	self:LuaInit()
 	if self.Button_SdfRope and not self.bSdfRopeBound then
-		self.Button_SdfRope.OnPressed:Add(self.StartRopeHold,self)
-		self.Button_SdfRope.OnReleased:Add(self.ReleaseRopeHold,self)
+		self.Button_SdfRope.OnPressed:Add(self.OnRopePressed,self)
 		self.bSdfRopeBound = true
 	end
 	self:RefreshState()
@@ -39,10 +38,8 @@ end
 -- function BPWidget_IteractionButtons:Tick(MyGeometry, InDeltaTime)
 -- end
 function BPWidget_IteractionButtons:Destruct()
-	self:CancelRopeHold()
 	if self.bSdfRopeBound and self.Button_SdfRope then
-		self.Button_SdfRope.OnPressed:Remove(self.StartRopeHold,self)
-		self.Button_SdfRope.OnReleased:Remove(self.ReleaseRopeHold,self)
+		self.Button_SdfRope.OnPressed:Remove(self.OnRopePressed,self)
 	end
 	self.bSdfRopeBound, self.SdfRopeTarget = false,nil
 	self:StopTimers()
@@ -138,18 +135,13 @@ function BPWidget_IteractionButtons:RefreshState()
 	if self.bSdfRopeBound then
 		local controller = self:GetInteractionController()
 		local pawn = controller and UGCGameSystem.GetPlayerPawnByPlayerController(controller)
-		local owner = controller and UGCGameSystem.GetPlayerKeyByPlayerController(controller)
 		local bRising = self:IsSdfRopeRising(controller)
-		if not bRising and self.SdfRopeHold and not Rope.DistanceIfReachable(self.SdfRopeHold.actor,pawn,owner) then
-			self:CancelRopeHold()
-		end
-		self.SdfRopeTarget = self.SdfRopeHold and self.SdfRopeHold.actor or Rope.GetReachableOwned(pawn,owner)
+		self.SdfRopeTarget = Rope.GetReachable(pawn)
 		if bRising ~= self.bSdfRopeRising then
 			self.bSdfRopeRising = bRising
 			if self.Text_SdfRope then
-				self.Text_SdfRope:SetText(bRising and "松手" or "长按返程")
+				self.Text_SdfRope:SetText(bRising and "松手" or "返程")
 			end
-			if self.ProgressBar_SdfRope then self.ProgressBar_SdfRope:SetPercent(0) end
 		end
 		self.Button_SdfRope:SetVisibility((bRising or self.SdfRopeTarget) and ESlateVisibility.Visible
 			or ESlateVisibility.Collapsed)
@@ -170,70 +162,29 @@ function BPWidget_IteractionButtons:RefreshState()
 	end
 end
 
--- 仅供本控件使用，长按期间锁定目标，离开绳段或松开时取消。
-function BPWidget_IteractionButtons:SendRopeHold(action,hold)
+-- 仅供本控件使用，向服务端发起点按返程请求。
+function BPWidget_IteractionButtons:SendRopeUse(serial)
 	local controller = self:GetInteractionController()
 	if not controller then return end
 	if UGCGameSystem.IsServer() then
-		controller:RPC_SdfRopeHold(action,hold.owner,hold.serial)
+		controller:RPC_SdfRopeHold("begin",serial)
 	else
-		UnrealNetwork.CallUnrealRPC(controller,controller,"RPC_SdfRopeHold",action,hold.owner,hold.serial)
+		UnrealNetwork.CallUnrealRPC(controller,controller,"RPC_SdfRopeHold","begin",serial)
 	end
 end
 
-function BPWidget_IteractionButtons:StartRopeHold()
+-- 点按返程绳：上升中点击即松手，否则直接请求返程。
+function BPWidget_IteractionButtons:OnRopePressed()
 	local controller = self:GetInteractionController()
+	if not controller then return end
 	if self:IsSdfRopeRising(controller) then
 		controller:ReleaseSdfRopeRise()
 		return
 	end
 	local actor = self.SdfRopeTarget
 	local info = UE.IsValid(actor) and actor.SdfRopeInfo
-	if not info or self.SdfRopeHold then return end
-	if not controller or info.owner ~= UGCGameSystem.GetPlayerKeyByPlayerController(controller) then return end
-	local hold = {actor=actor,owner=info.owner,serial=info.serial,
-		started=KismetSystemLibrary.GetGameTimeInSeconds(controller)}
-	self.SdfRopeHold = hold
-	self:SendRopeHold("begin",hold)
-	self.SdfRopeProgressTimer = UGCTimerUtility.CreateLuaTimer(self.ProgressInterval,function()
-		if self.SdfRopeHold ~= hold then return end
-		if not UE.IsValid(controller) then
-			self:CancelRopeHold()
-			return
-		end
-		local elapsed = KismetSystemLibrary.GetGameTimeInSeconds(controller)-hold.started
-		self.ProgressBar_SdfRope:SetPercent(math.min(1,elapsed/Rope.HoldSeconds))
-		if elapsed >= Rope.HoldSeconds then self:FinishRopeHold(hold) end
-	end,true,nil,nil,false,false)
-end
-
-function BPWidget_IteractionButtons:ReleaseRopeHold()
-	if self:IsSdfRopeRising() then return end
-	local hold = self.SdfRopeHold
-	local controller = self:GetInteractionController()
-	if hold and controller
-		and KismetSystemLibrary.GetGameTimeInSeconds(controller)-hold.started >= Rope.HoldSeconds then
-		self:FinishRopeHold(hold)
-	else
-		self:CancelRopeHold()
-	end
-end
-
-function BPWidget_IteractionButtons:FinishRopeHold(hold)
-	self.SdfRopeHold = nil
-	self:CancelRopeHold()
-	self:SendRopeHold("finish",hold)
-end
-
-function BPWidget_IteractionButtons:CancelRopeHold()
-	local hold = self.SdfRopeHold
-	self.SdfRopeHold = nil
-	if self.SdfRopeProgressTimer then
-		UGCTimerUtility.RemoveLuaTimer(self.SdfRopeProgressTimer)
-		self.SdfRopeProgressTimer = nil
-	end
-	if self.ProgressBar_SdfRope then self.ProgressBar_SdfRope:SetPercent(0) end
-	if hold then self:SendRopeHold("cancel",hold) end
+	if not info then return end
+	self:SendRopeUse(info.serial)
 end
 
 -- 从控件所属玩家的蛋组件读取当前交互状态。

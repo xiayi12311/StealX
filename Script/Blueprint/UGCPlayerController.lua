@@ -34,11 +34,6 @@ end
 function UGCPlayerController:ReceiveEndPlay()
     self:ClearSdfRopeArrival()
     self:ClearSdfRopeRise()
-    if UGCGameSystem.IsServer() then
-        self:ClearSdfRopeHold()
-        Rope.DestroyOwned(self.SdfOwnedRopeKey,self)
-    end
-    self.SdfOwnedRopeKey = nil
     UGCPlayerController.SuperClass.ReceiveEndPlay(self)
 end
 
@@ -50,110 +45,51 @@ function UGCPlayerController:GetAvailableServerRPCs()
     return "GM_Function", "RPC_SdfRopeHold"
 end
 
--- 仅供返程绳交互使用。
-function UGCPlayerController:ClearSdfRopeHold()
-    if not UGCGameSystem.IsServer() then return end
-    if self.SdfRopeTimer then UGCGameSystem.ClearTimer(self,self.SdfRopeTimer) end
-    self.SdfRopeHold, self.SdfRopeTimer, self.SdfRopeTimerDelegate = nil,nil,nil
-end
-
 -- 仅供返程交互使用，记录开始、结束或失败的原因。
-function UGCPlayerController:ReportSdfRopeHold(owner,serial,result)
+function UGCPlayerController:ReportSdfRopeHold(serial,result)
     if not UGCGameSystem.IsServer() then return end
-    print(string.format("[SdfRopeHold] owner=%s serial=%s result=%s",tostring(owner),tostring(serial),result))
+    print(string.format("[SdfRopeHold] serial=%s result=%s",tostring(serial),result))
 end
 
--- C2S：以服务端控制器的玩家身份校验绳子归属和长按。
-function UGCPlayerController:RPC_SdfRopeHold(action,owner,serial,attempt)
+-- 仅供返程交互使用，按 serial 取当前有效的绳。
+function UGCPlayerController:GetSdfRopeActor(serial)
+    local game = UGCGameSystem.GetGameState()
+    local ropes = UE.IsValid(game) and game.SdfActiveRopes
+    local actor = ropes and ropes[serial]
+    if UE.IsValid(actor) and actor.SdfRopeInfo and actor.SdfRopeInfo.serial == serial then return actor end
+end
+
+-- C2S：校验绳子与距离后开始返程，arrived / release 为上升阶段上报。
+function UGCPlayerController:RPC_SdfRopeHold(action,serial,attempt)
     if not UGCGameSystem.IsServer() then return end
-    local playerKey = tonumber(UGCGameSystem.GetPlayerKeyByPlayerController(self))
-    if not playerKey or playerKey <= 0 or owner ~= playerKey
-        or type(serial) ~= "number" or serial ~= serial then return end
+    if type(serial) ~= "number" or serial ~= serial then return end
     local arrival = self.SdfRopeArrival
     if action == "arrived" then
-        if arrival and arrival.owner == playerKey and arrival.serial == serial and arrival.attempt == attempt then
+        if arrival and arrival.serial == serial and arrival.attempt == attempt then
             self:CompleteSdfRopeArrival(arrival,"client_arrived")
         end
         return
     end
     if action == "release" then
-        if arrival and arrival.owner == playerKey and arrival.serial == serial then
+        if arrival and arrival.serial == serial then
             self:AbortSdfRopeArrival(arrival,"released")
         end
         return
     end
-    if arrival then return end
-    local hold = self.SdfRopeHold
-    if action == "cancel" or action == "finish" then
-        if not hold or hold.owner ~= owner or hold.serial ~= serial then
-            if action == "finish" then
-                self:ReportSdfRopeHold(owner,serial,"finish_without_active_hold")
-            end
-            return
-        end
-        if action == "cancel" then
-            self:ClearSdfRopeHold()
-            self:ReportSdfRopeHold(owner,serial,"released_early")
-        else
-            hold.bFinished = true
-            self:ReportSdfRopeHold(owner,serial,"finish_received")
-        end
-        return
-    end
-    if action ~= "begin" then return end
-    local game = UGCGameSystem.GetGameState()
-    local ropes = UE.IsValid(game) and game.SdfActiveRopes
-    local actor = ropes and ropes[playerKey]
-    if not UE.IsValid(actor) or not actor.SdfRopeInfo or actor.SdfRopeInfo.serial ~= serial then
-        self:ReportSdfRopeHold(owner,serial,"rope_unavailable")
+    if arrival or action ~= "begin" then return end
+    local actor = self:GetSdfRopeActor(serial)
+    if not actor then
+        self:ReportSdfRopeHold(serial,"rope_unavailable")
         return
     end
     local pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
-    if not Rope.DistanceIfReachable(actor,pawn,playerKey) then
-        self:ReportSdfRopeHold(owner,serial,"out_of_range")
+    if not Rope.DistanceIfReachable(actor,pawn) then
+        self:ReportSdfRopeHold(serial,"out_of_range")
         return
     end
-    if hold and hold.owner == owner and hold.serial == serial then return end
-    self:ClearSdfRopeHold()
-    hold = {owner=playerKey,serial=serial,pawn=pawn,bFinished=false,started=game:GetServerWorldTimeSeconds()}
-    self.SdfRopeHold = hold
-    self.SdfRopeTimer, self.SdfRopeTimerDelegate = UGCGameSystem.SetTimer(self,function()
-        self:UpdateSdfRopeHold(hold)
-    end,0.1,true)
-    if self.SdfRopeTimer then
-        self:ReportSdfRopeHold(owner,serial,"begin")
-    else
-        self:ClearSdfRopeHold()
-        self:ReportSdfRopeHold(owner,serial,"timer_unavailable")
-    end
-end
-
--- 仅供服务端定时器使用，每次检查范围，成功传送后才消耗。
-function UGCPlayerController:UpdateSdfRopeHold(hold)
-    if not UGCGameSystem.IsServer() then return end
-    if self.SdfRopeHold ~= hold then return end
-    local game, pawn = UGCGameSystem.GetGameState(), UGCGameSystem.GetPlayerPawnByPlayerController(self)
-    local ropes = UE.IsValid(game) and game.SdfActiveRopes
-    local playerKey = tonumber(UGCGameSystem.GetPlayerKeyByPlayerController(self))
-    local actor = ropes and playerKey and ropes[playerKey]
-    if playerKey ~= hold.owner or pawn ~= hold.pawn or not Rope.DistanceIfReachable(actor,pawn,playerKey)
-        or actor.SdfRopeInfo.serial ~= hold.serial then
-        self:ClearSdfRopeHold()
-        self:ReportSdfRopeHold(hold.owner,hold.serial,"lost_pawn_or_rope_range")
-        return
-    end
-    local elapsed = game:GetServerWorldTimeSeconds() - hold.started
-    if not hold.bFinished and elapsed > Rope.HoldSeconds+4 then
-        self:ClearSdfRopeHold()
-        self:ReportSdfRopeHold(hold.owner,hold.serial,"finish_timeout")
-        return
-    end
-    if not hold.bFinished or elapsed < Rope.HoldSeconds then return end
-
-    self:ClearSdfRopeHold()
     local landing, reason = Rope.FindLanding(actor,pawn)
     if not landing then
-        self:ReportSdfRopeHold(hold.owner,hold.serial,reason)
+        self:ReportSdfRopeHold(serial,reason)
         local widgetManager = self.YXWidgetMangerComponent
         if UE.IsValid(widgetManager) then
             local message = reason == "collision_pending" and "地形正在更新，请稍后再试"
@@ -162,7 +98,8 @@ function UGCPlayerController:UpdateSdfRopeHold(hold)
         end
         return
     end
-    self:BeginSdfRopeArrival(hold,landing)
+    self:ReportSdfRopeHold(serial,"begin")
+    self:BeginSdfRopeArrival(serial,pawn,landing)
 end
 
 -- 仅供返程交互使用，客户端和专服分别释放本端的到达检查。
@@ -172,14 +109,13 @@ function UGCPlayerController:ClearSdfRopeArrival()
 end
 
 -- 仅供返程交互使用。安排客户端竖直上升，到位后再传送到落点。
-function UGCPlayerController:BeginSdfRopeArrival(hold,landing)
+function UGCPlayerController:BeginSdfRopeArrival(serial,pawn,landing)
     if not UGCGameSystem.IsServer() then return end
     local game = UGCGameSystem.GetGameState()
     self.SdfRopeAttempt = (self.SdfRopeAttempt or 0)+1
-    local pawn = hold.pawn
     local startZ = pawn:K2_GetActorLocation().Z
     local riseSeconds = math.max(0,landing.Z-startZ)/ropeRiseSpeed
-    local arrival = {owner=hold.owner,serial=hold.serial,attempt=self.SdfRopeAttempt,
+    local arrival = {serial=serial,attempt=self.SdfRopeAttempt,
         pawn=pawn,landing=landing,deadline=game:GetServerWorldTimeSeconds()+riseSeconds+ropeRiseMargin}
     self.SdfRopeArrival = arrival
     self.SdfRopeArrivalTimer, self.SdfRopeArrivalDelegate = UGCGameSystem.SetTimer(self,function()
@@ -192,11 +128,11 @@ function UGCPlayerController:BeginSdfRopeArrival(hold,landing)
 
     local movement = pawn.STCharacterMovement
     if UE.IsValid(movement) then movement:StopMovementImmediately() end
-    self:ReportSdfRopeHold(arrival.owner,arrival.serial,"awaiting_rise")
+    self:ReportSdfRopeHold(arrival.serial,"awaiting_rise")
     -- 双端各自驱动上升，位置同步交给引擎。
-    self:BeginSdfRopeRise(arrival.owner,arrival.serial,arrival.attempt,landing.Z)
+    self:BeginSdfRopeRise(arrival.serial,arrival.attempt,landing.Z)
     if not self:IsLocalController() then
-        UnrealNetwork.CallUnrealRPC(self,self,"S2C_BeginSdfRopeRise",arrival.owner,arrival.serial,
+        UnrealNetwork.CallUnrealRPC(self,self,"S2C_BeginSdfRopeRise",arrival.serial,
             arrival.attempt,landing.Z)
     end
 end
@@ -206,12 +142,8 @@ function UGCPlayerController:UpdateSdfRopeArrival(arrival)
     if not UGCGameSystem.IsServer() then return end
     if self.SdfRopeArrival ~= arrival then return end
     local game = UGCGameSystem.GetGameState()
-    local active = UE.IsValid(game) and game.SdfActiveRopes
-    local actor = active and active[arrival.owner]
     local pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
-    if tonumber(UGCGameSystem.GetPlayerKeyByPlayerController(self)) ~= arrival.owner or pawn ~= arrival.pawn
-        or not UE.IsValid(actor) or not actor.SdfRopeInfo or actor.SdfRopeInfo.serial ~= arrival.serial
-        or self:IsSdfRopePawnDead(pawn) then
+    if pawn ~= arrival.pawn or not self:GetSdfRopeActor(arrival.serial) or self:IsSdfRopePawnDead(pawn) then
         self:AbortSdfRopeArrival(arrival,"interrupted")
         return
     end
@@ -219,30 +151,27 @@ function UGCPlayerController:UpdateSdfRopeArrival(arrival)
     self:CompleteSdfRopeArrival(arrival,"rise_timeout")
 end
 
--- 仅供返程交互使用，被打断时中止上升并恢复输入，绳子保留。
+-- 仅供返程交互使用，被打断时中止上升并恢复输入。
 function UGCPlayerController:AbortSdfRopeArrival(arrival,reason)
     if not UGCGameSystem.IsServer() then return end
     if self.SdfRopeArrival ~= arrival then return end
     self:ClearSdfRopeArrival()
     self:NotifySdfRopeRiseEnd()
-    self:ReportSdfRopeHold(arrival.owner,arrival.serial,reason)
+    self:ReportSdfRopeHold(arrival.serial,reason)
 end
 
--- 仅供返程交互使用，到位或超时后传送、销毁绳子并恢复输入。
+-- 仅供返程交互使用，到位或超时后传送并恢复输入；绳索保留到区域刷新。
 function UGCPlayerController:CompleteSdfRopeArrival(arrival,reason)
     if not UGCGameSystem.IsServer() then return end
     if self.SdfRopeArrival ~= arrival then return end
     self:ClearSdfRopeArrival()
-    local game = UGCGameSystem.GetGameState()
-    local active = UE.IsValid(game) and game.SdfActiveRopes
-    local actor = active and active[arrival.owner]
+    local actor = self:GetSdfRopeActor(arrival.serial)
     local landing = arrival.landing
     UGCPlayerControllerSystem.TeleportTo(self,landing.X,landing.Y,landing.Z)
     self:NotifySdfRopeRiseEnd()
     local sound = UE.IsValid(actor) and actor.ReturnSound
     local soundPath = UE.IsValid(sound) and UGCObjectUtility.GetObjectPathName(sound)
-    if UE.IsValid(actor) then Rope.Destroy(actor) end
-    self:ReportSdfRopeHold(arrival.owner,arrival.serial,reason)
+    self:ReportSdfRopeHold(arrival.serial,reason)
     if soundPath then UnrealNetwork.CallUnrealRPC(self,self,"RPC_PlaySdfRopeReturnSound",soundPath) end
 end
 
@@ -264,10 +193,10 @@ function UGCPlayerController:IsSdfRopePawnDead(pawn)
 end
 
 -- S2C：开始返程上升，由客户端锁定移动并驱动竖直位移。
-function UGCPlayerController:S2C_BeginSdfRopeRise(owner,serial,attempt,targetZ)
+function UGCPlayerController:S2C_BeginSdfRopeRise(serial,attempt,targetZ)
     if UGCGameSystem.IsServer() then return end
     if self ~= UGCGameSystem.GetLocalPlayerController() then return end
-    self:BeginSdfRopeRise(owner,serial,attempt,targetZ)
+    self:BeginSdfRopeRise(serial,attempt,targetZ)
 end
 
 -- S2C：结束返程上升，恢复移动输入。
@@ -278,12 +207,12 @@ function UGCPlayerController:S2C_EndSdfRopeRise()
 end
 
 -- 仅供返程交互使用，进入上升状态并锁定移动输入（双端各自驱动）。
-function UGCPlayerController:BeginSdfRopeRise(owner,serial,attempt,targetZ)
+function UGCPlayerController:BeginSdfRopeRise(serial,attempt,targetZ)
     local pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
     if not UE.IsValid(pawn) then return end
     local movement = pawn.STCharacterMovement
     if UE.IsValid(movement) then movement:StopMovementImmediately() end
-    self.SdfRopeRise = {owner=owner,serial=serial,attempt=attempt,targetZ=targetZ,
+    self.SdfRopeRise = {serial=serial,attempt=attempt,targetZ=targetZ,
         startZ=pawn:K2_GetActorLocation().Z,started=KismetSystemLibrary.GetGameTimeInSeconds(self)}
     if not self.bSdfRopeRiseLocked then
         self.bSdfRopeRiseLocked = true
@@ -317,7 +246,7 @@ function UGCPlayerController:UpdateSdfRopeRise()
         local arrival = self.SdfRopeArrival
         if arrival then self:CompleteSdfRopeArrival(arrival,"server_arrived") end
     else
-        UnrealNetwork.CallUnrealRPC(self,self,"RPC_SdfRopeHold","arrived",rise.owner,rise.serial,rise.attempt)
+        UnrealNetwork.CallUnrealRPC(self,self,"RPC_SdfRopeHold","arrived",rise.serial,rise.attempt)
     end
 end
 
@@ -326,7 +255,7 @@ function UGCPlayerController:ReleaseSdfRopeRise()
     local rise = self.SdfRopeRise
     if not rise then return end
     self:ClearSdfRopeRise()
-    UnrealNetwork.CallUnrealRPC(self,self,"RPC_SdfRopeHold","release",rise.owner,rise.serial)
+    UnrealNetwork.CallUnrealRPC(self,self,"RPC_SdfRopeHold","release",rise.serial)
 end
 
 -- S2C：仅在完成传送的客户端播放音效。
@@ -539,6 +468,26 @@ function UGCPlayerController:GM_DumpEggTable()
     ugcprint("[GM] 蛋表行数=" .. RowCount)
 end
 
+-- GM：销毁绳索；带 AreaID 只清该区域盒内的绳，不带参数清全部
+function UGCPlayerController:GM_ClearRopes(AreaID)
+    if not UGCGameSystem.IsServer() then return end
+
+    local FilterAreaID = tonumber(AreaID)
+    local Count = 0
+    if FilterAreaID == nil then
+        Count = Rope.DestroyAll()
+    else
+        local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
+        for _, Area in ipairs(AreaBase.GetAreaList()) do
+            if (tonumber(Area:GetAreaID()) or 0) == FilterAreaID then
+                Count = Count + Rope.DestroyInArea(Area)
+            end
+        end
+    end
+
+    ugcprint("[GM] 已销毁绳索数量=" .. Count .. "（AreaID=" .. tostring(FilterAreaID or "全部") .. "）")
+end
+
 -- 示例：注册现有的GM函数
 function UGCPlayerController:RegisterDefaultGMCommands()
     local function ShowFunction(InData)        
@@ -620,6 +569,14 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                 self:GM_DumpEggTable()
             else
                 UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "DumpEggTable", InData)
+            end
+        end,
+        -- 绳索清场测试：ClearRopes [AreaID]，不带参数清全部
+        ["ClearRopes"] = function(self, InData)
+            if self:HasAuthority() then
+                self:GM_ClearRopes(InData and InData[1])
+            else
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "ClearRopes", InData)
             end
         end,
         -- 纯客户端表现：服务端不处理

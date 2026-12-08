@@ -15,6 +15,7 @@
 -- 门卫：服务端 0.2s 从点位 SpawnedEggs 现取蛋读 HolderKey，把该被追的玩家推给 Guardian。
 --       蛋的落点回位由点位 ResolveDroppedEgg 负责。
 local BP_Area_Base = {}
+local Rope = UGCGameSystem.UGCRequire("Script.Common.SdfRope")
 
 -- 区域表路径（唯一一张表，行结构体 YX_AreaRow；按行内 ID 字段匹配，不依赖行名）
 BP_Area_Base.AreaTablePath = 'Asset/Data/Table/YX_AreaTable.YX_AreaTable'
@@ -551,14 +552,16 @@ function BP_Area_Base:OnEggHoldCheck()
 end
 
 -- ⭐ 刷新接口 ⭐
--- 昼夜 Reset 时调用（调用方下期接）：让各点位刷新一次蛋
+-- 昼夜 Reset 时调用（调用方下期接）：让各点位刷新一次蛋，并清掉本区域内的返程绳
 function BP_Area_Base:OnDayReset()
     if not UGCGameSystem.IsServer() then
         return
     end
 
     local Spawned = self:SpawnEggsFromSpawnAreas()
-    AreaLog(string.format("OnDayReset AreaID=%s 生成蛋数=%d", tostring(self:GetAreaID()), Spawned))
+    local Ropes = Rope.DestroyInArea(self)
+    AreaLog(string.format("OnDayReset AreaID=%s 生成蛋数=%d 销毁绳数=%d",
+        tostring(self:GetAreaID()), Spawned, Ropes))
 end
 
 -- ⭐ 注册表（类级静态） ⭐

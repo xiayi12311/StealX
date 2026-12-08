@@ -114,7 +114,13 @@ function BP_SdfTerrain:OnSdfPawnEntered(box, pawn, otherComponent, bodyIndex, bF
     if not top then return end
     local feet = position.Z-otherComponent:GetScaledCapsuleHalfHeight()
     if feet < top-math.max(10,math.abs(velocity.Z)*0.12) or feet > top+10 then return end
-    local bCreated, reason = Rope.Create(self,pawn,controller,owner,Vector.New(contact.X,contact.Y,top),transform,extent)
+    local ropeContact = Vector.New(contact.X,contact.Y,top)
+    -- 触发点落在已有绳的触发盒内就直接复用，绳索保留到区域刷新才销毁。
+    if Rope.FindReusable(self,ropeContact,transform,extent) then
+        print(string.format("[SdfRopeSpawn] player=%d result=reused",owner))
+        return
+    end
+    local bCreated, reason = Rope.Create(self,pawn,ropeContact,transform,extent)
     print(string.format("[SdfRopeSpawn] player=%d result=%s",owner,bCreated and "created" or (reason or "rejected")))
 end
 

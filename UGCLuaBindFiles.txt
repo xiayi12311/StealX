@@ -14,6 +14,7 @@ Script/Blueprint/Prefabs/MeleeWeapons/SdfCrowbar.lua
 Script/Blueprint/Prefabs/Monsters/BP_GenericMonster_Base.lua
 Script/Blueprint/Prefabs/Monsters/BP_Guardian_Base.lua
 Script/Blueprint/Prefabs/Monsters/Guardian/Test_Guardian.lua
+Script/Blueprint/Prefabs/Skills/Guardian_Attack.lua
 Script/Blueprint/Prefabs/Skills/SdfShovelSwing.lua
 Script/Blueprint/Prefabs/Weapons/aktest.lua
 Script/Blueprint/UGCGameMode.lua

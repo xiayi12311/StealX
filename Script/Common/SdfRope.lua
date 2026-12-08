@@ -1,7 +1,10 @@
 local Grid = UGCGameSystem.UGCRequire("Script.Common.SdfTerrainGrid")
 local Rope = {}
 
-Rope.HoldSeconds = 1.5
+-- 落点允许比原始地表低多少，超过即视为洞底。
+Rope.LandingSurfaceTolerance = 100
+
+
 local legacyLengths = {200,400,500,600,700,800,900,1000}
 local voxelPath = "Asset/Blueprint/Voxel/"
 local ropeClassPath = voxelPath .. "BP_SdfReturnRope.BP_SdfReturnRope_C"
@@ -146,7 +149,27 @@ function Rope.SurfaceHeight(terrain, x, y)
     return a.Z - (nx*(x-a.X)+ny*(y-a.Y))/nz
 end
 
-function Rope.Create(terrain, pawn, controller, ownerKey, contact, triggerTransform, triggerExtent)
+-- 新触发点落在已有绳的触发盒内就复用，避免同一个洞里堆多根绳。
+function Rope.FindReusable(terrain,point,triggerTransform,triggerExtent)
+    local game = UGCGameSystem.GetGameState()
+    local active = UE.IsValid(game) and game.SdfActiveRopes
+    if not active then return end
+    local terrainPath = UGCObjectUtility.GetObjectPathName(terrain)
+    for _, actor in pairs(active) do
+        if UE.IsValid(actor) and actor.SdfRopeTriggerTransform then
+            -- Actor 不能直接比较，用对象路径判断是否同一地形。
+            local ropeTerrain = actor.SdfRopeTerrain
+            if UE.IsValid(ropeTerrain)
+                and UGCObjectUtility.GetObjectPathName(ropeTerrain) == terrainPath
+                and Rope.BoxZRange(actor.SdfRopeTriggerTransform,actor.SdfRopeTriggerExtent,
+                    point.X,point.Y,point.Z) then
+                return actor
+            end
+        end
+    end
+end
+
+function Rope.Create(terrain, pawn, contact, triggerTransform, triggerExtent)
     if not UGCGameSystem.IsServer() then return false end
     local anchor, x, y, z = Rope.FindAnchor(terrain, contact)
     if not anchor then return false,"no_anchor" end
@@ -185,17 +208,13 @@ function Rope.Create(terrain, pawn, controller, ownerKey, contact, triggerTransf
     end
     local active = game.SdfActiveRopes or {}
     game.SdfActiveRopes = active
-    local previous = active[ownerKey]
     game.SdfRopeSerial = (game.SdfRopeSerial or 0) + 1
     local box = Rope.ProtectionBox(terrain.SdfRuntime.grid,x,y,z,terrain.ProtectionCells)
-    actor:InitializeSdfRope(ownerKey,game.SdfRopeSerial,terrain,box,contact,
+    actor:InitializeSdfRope(game.SdfRopeSerial,terrain,box,contact,
         choice.index,math.max(1,terrain.InteractionRadiusCm),top,minimum)
-    terrain.SdfRuntime.ropeProtection[ownerKey] = box
-    actor.SdfRopeCreator = controller
-    controller.SdfOwnedRopeKey = ownerKey
-    active[ownerKey] = actor
-    -- 先登记新绳，旧绳清理只能移除它自己的保护盒和所有权记录。
-    if UE.IsValid(previous) then Rope.Destroy(previous) end
+    terrain.SdfRuntime.ropeProtection[game.SdfRopeSerial] = box
+    actor.SdfRopeTriggerTransform, actor.SdfRopeTriggerExtent = triggerTransform,triggerExtent
+    active[game.SdfRopeSerial] = actor
     return true
 end
 
@@ -203,13 +222,13 @@ function Rope.Unregister(actor)
     if not UGCGameSystem.IsServer() then return end
     local game = UGCGameSystem.GetGameState()
     local active = UE.IsValid(game) and game.SdfActiveRopes
-    local owner = actor.SdfRopeOwner
-    if active and owner and active[owner] == actor then active[owner] = nil end
+    local info = actor.SdfRopeInfo
+    local serial = info and info.serial
+    if active and serial and active[serial] == actor then active[serial] = nil end
     local terrain = actor.SdfRopeTerrain
     local protections = UE.IsValid(terrain) and terrain.SdfRuntime and terrain.SdfRuntime.ropeProtection
-    if protections and owner and protections[owner] == actor.SdfRopeProtection then protections[owner] = nil end
-    actor.SdfRopeOwner, actor.SdfRopeTerrain, actor.SdfRopeProtection = nil,nil,nil
-    actor.SdfRopeCreator = nil
+    if protections and serial and protections[serial] == actor.SdfRopeProtection then protections[serial] = nil end
+    actor.SdfRopeTerrain, actor.SdfRopeProtection = nil,nil
 end
 
 function Rope.Destroy(actor)
@@ -220,12 +239,32 @@ function Rope.Destroy(actor)
     actor = nil
 end
 
-function Rope.DestroyOwned(owner,controller)
-    if not UGCGameSystem.IsServer() then return end
+-- 仅供区域刷新使用，销毁落在区域盒内的绳，返回销毁数量。
+function Rope.DestroyInArea(area)
+    if not UGCGameSystem.IsServer() or not UE.IsValid(area) then return 0 end
     local game = UGCGameSystem.GetGameState()
     local active = UE.IsValid(game) and game.SdfActiveRopes
-    local actor = active and owner and active[owner]
-    if UE.IsValid(actor) and actor.SdfRopeCreator == controller then Rope.Destroy(actor) end
+    local matching = {}
+    for _, rope in pairs(active or {}) do
+        if UE.IsValid(rope) and area:IsPointInside(rope:K2_GetActorLocation()) then
+            matching[#matching+1] = rope
+        end
+    end
+    for _, rope in ipairs(matching) do Rope.Destroy(rope) end
+    return #matching
+end
+
+-- 仅供 GM 使用，销毁场景内全部绳，返回销毁数量。
+function Rope.DestroyAll()
+    if not UGCGameSystem.IsServer() then return 0 end
+    local game = UGCGameSystem.GetGameState()
+    local active = UE.IsValid(game) and game.SdfActiveRopes
+    local matching = {}
+    for _, rope in pairs(active or {}) do
+        if UE.IsValid(rope) then matching[#matching+1] = rope end
+    end
+    for _, rope in ipairs(matching) do Rope.Destroy(rope) end
+    return #matching
 end
 
 function Rope.DestroyAttached(terrain)
@@ -242,9 +281,9 @@ function Rope.DestroyAttached(terrain)
 end
 
 -- 交互范围用一段连续圆柱计算，绳子网格不参与重叠或阻挡。
-function Rope.DistanceIfReachable(actor,pawn,owner)
+function Rope.DistanceIfReachable(actor,pawn)
     local info = UE.IsValid(actor) and actor.SdfRopeInfo
-    if not info or info.owner ~= owner or not UE.IsValid(pawn) then return end
+    if not info or not UE.IsValid(pawn) then return end
     local game = UGCGameSystem.GetGameState()
     if not UE.IsValid(game) then return end
     if not game.SdfRopeDeadTag then game.SdfRopeDeadTag = UGCGameplayTagSystem.RequestGameplayTag("PawnState.Dead") end
@@ -257,19 +296,38 @@ function Rope.DistanceIfReachable(actor,pawn,owner)
     if p.Z+half >= info.minimum and p.Z-half <= info.top and distance <= info.radius^2 then return distance end
 end
 
-function Rope.GetReachableOwned(pawn,owner)
-    if not UE.IsValid(pawn) or not owner or owner <= 0 then return end
+-- 供怪物复用玩家绳：返回水平距离内最近的绳索，不校验归属。
+function Rope.FindNearest(pawn,maxDistance)
+    if not UE.IsValid(pawn) or not maxDistance or maxDistance <= 0 then return end
     local class = Rope.GetRopeClass()
     if not UE.IsValid(class) then return end
-    local latest
+    local location = pawn:K2_GetActorLocation()
+    local nearest, nearestDistance
     for _, actor in ipairs(UGCActorComponentUtility.GetAllActorsOfClass(pawn,class) or {}) do
-        local info = UE.IsValid(actor) and actor.SdfRopeInfo
-        -- 替换同步到达的短暂间隔内，客户端可能同时看到旧绳和新绳。
-        if info and info.owner == owner and (not latest or info.serial > latest.SdfRopeInfo.serial) then
-            latest = actor
+        if UE.IsValid(actor) and actor.SdfRopeInfo then
+            local ropeLocation = actor:K2_GetActorLocation()
+            local distance = (ropeLocation.X-location.X)^2 + (ropeLocation.Y-location.Y)^2
+            if distance <= maxDistance^2 and (not nearest or distance < nearestDistance) then
+                nearest, nearestDistance = actor, distance
+            end
         end
     end
-    if Rope.DistanceIfReachable(latest,pawn,owner) then return latest end
+    return nearest
+end
+
+-- 返回当前可交互的绳，多根时取最近的。
+function Rope.GetReachable(pawn)
+    if not UE.IsValid(pawn) then return end
+    local class = Rope.GetRopeClass()
+    if not UE.IsValid(class) then return end
+    local nearest, nearestDistance
+    for _, actor in ipairs(UGCActorComponentUtility.GetAllActorsOfClass(pawn,class) or {}) do
+        local distance = Rope.DistanceIfReachable(actor,pawn)
+        if distance and (not nearest or distance < nearestDistance) then
+            nearest, nearestDistance = actor, distance
+        end
+    end
+    return nearest
 end
 
 -- 仅供本模块使用，检查旋转后的盒子能容纳完整的竖直玩家胶囊。
@@ -328,7 +386,8 @@ function Rope.FindLanding(actor, pawn)
     if not UE.IsValid(box) or not UE.IsValid(capsule) then return nil,"landing_box_or_capsule_unavailable" end
     local transform, extent = box:K2_GetComponentToWorld(), box:GetUnscaledBoxExtent()
     local radius, half = capsule:GetScaledCapsuleRadius(), capsule:GetScaledCapsuleHalfHeight()
-    local origin = actor.SdfRopeReturnPoint
+    -- 以当前位置为中心搜索，绳可能是在别处生成后被复用的。
+    local origin = pawn:K2_GetActorLocation()
     local reference = KismetMathLibrary.InverseTransformLocation(transform,origin)
     local candidates, seen = {}, {}
     local x0 = Grid.Clamp(reference.X,-extent.X,extent.X)
@@ -351,32 +410,39 @@ function Rope.FindLanding(actor, pawn)
     end
     table.sort(candidates,function(a,b) return a.d < b.d or (a.d == b.d and a.n < b.n) end)
     local pawnClass = UGCObjectUtility.FindClass("Pawn")
-    local movement = pawn.STCharacterMovement
+    -- 玩家用 STCharacterMovement，怪物只有 CharacterMovement。
+    local movement = pawn.STCharacterMovement or pawn.CharacterMovement
     local walkable = UE.IsValid(movement) and movement:K2_GetWalkableFloorZ() or 0.7
-    local bWalkableFloor, bFitsInBox, bCollisionPending = false,false,false
+    local bWalkableFloor, bFitsInBox, bCollisionPending, bBelowSurface = false,false,false,false
     for _, candidate in ipairs(candidates) do
         local p = candidate.p
         local lo, hi = Rope.BoxZRange(transform,extent,p.X,p.Y,p.Z)
         if lo and hi > lo then
+            local surfaceZ = Rope.SurfaceHeight(terrain,p.X,p.Y)
             local bHit, hit = UGCSceneQueryUtility.QueryByLineSingle(terrain,Vector.New(p.X,p.Y,hi),
                 Vector.New(p.X,p.Y,lo),ESceneQueryType.TraceTeleport,{pawn},true)
             if Rope.IsStandableHit(bHit,hit,walkable,pawnClass) then
-                bWalkableFloor = true
                 local floor = hit.ImpactPoint
-                local restZ = floor.Z+half-radius+radius/hit.ImpactNormal.Z
-                local estimated = Vector.New(p.X,p.Y,restZ+2.4)
-                local bInside = Rope.ContainsCapsule(transform,extent,estimated,radius,half)
-                local bCollisionReady = bInside and Rope.HasCurrentCollision(terrain.SdfRuntime,estimated,half+radius+25)
-                bFitsInBox = bFitsInBox or bInside
-                bCollisionPending = bCollisionPending or (bInside and not bCollisionReady)
-                if bCollisionReady then
-                    local bSupport, contact = UGCSceneQueryUtility.QueryByCapsuleSingle(terrain,
-                        Vector.New(p.X,p.Y,restZ+10),Vector.New(p.X,p.Y,restZ-4),
-                        ESceneQueryType.Teleport,radius,half,{pawn},true)
-                    if Rope.IsStandableHit(bSupport,contact,walkable,pawnClass) then
-                        local center = contact.Location
-                        local landing = Vector.New(center.X,center.Y,center.Z+2.4)
-                        if Rope.ContainsCapsule(transform,extent,landing,radius,half) then return landing end
+                -- 洞底同样可站立，只接受原始地表附近的落点。
+                if surfaceZ and floor.Z < surfaceZ-Rope.LandingSurfaceTolerance then
+                    bBelowSurface = true
+                else
+                    bWalkableFloor = true
+                    local restZ = floor.Z+half-radius+radius/hit.ImpactNormal.Z
+                    local estimated = Vector.New(p.X,p.Y,restZ+2.4)
+                    local bInside = Rope.ContainsCapsule(transform,extent,estimated,radius,half)
+                    local bCollisionReady = bInside and Rope.HasCurrentCollision(terrain.SdfRuntime,estimated,half+radius+25)
+                    bFitsInBox = bFitsInBox or bInside
+                    bCollisionPending = bCollisionPending or (bInside and not bCollisionReady)
+                    if bCollisionReady then
+                        local bSupport, contact = UGCSceneQueryUtility.QueryByCapsuleSingle(terrain,
+                            Vector.New(p.X,p.Y,restZ+10),Vector.New(p.X,p.Y,restZ-4),
+                            ESceneQueryType.Teleport,radius,half,{pawn},true)
+                        if Rope.IsStandableHit(bSupport,contact,walkable,pawnClass) then
+                            local center = contact.Location
+                            local landing = Vector.New(center.X,center.Y,center.Z+2.4)
+                            if Rope.ContainsCapsule(transform,extent,landing,radius,half) then return landing end
+                        end
                     end
                 end
             end
@@ -385,6 +451,7 @@ function Rope.FindLanding(actor, pawn)
     if bCollisionPending then return nil,"collision_pending" end
     if bFitsInBox then return nil,"capsule_blocked_or_unsupported" end
     if bWalkableFloor then return nil,"capsule_outside_box" end
+    if bBelowSurface then return nil,"no_surface_level_floor" end
     return nil,"no_walkable_floor"
 end
 
