@@ -4,6 +4,7 @@
 ---@field Button_Steal UButton
 ---@field ProgressBar_Pick UProgressBar
 ---@field Button_SdfRope UButton
+---@field Text_SdfRope UTextBlock
 ---@field ProgressBar_SdfRope UProgressBar
 ---@field WidgetSwitcher_PickDrop UWidgetSwitcher
 --Edit Below--
@@ -126,17 +127,31 @@ function BPWidget_IteractionButtons:GetInteractionController()
 	end
 end
 
+-- 仅供本控件使用，判断本机玩家是否正在返程上升。
+function BPWidget_IteractionButtons:IsSdfRopeRising(controller)
+	controller = controller or self:GetInteractionController()
+	return UE.IsValid(controller) and controller.SdfRopeRise ~= nil
+end
+
 -- 按当前交互状态刷新显示与切换项
 function BPWidget_IteractionButtons:RefreshState()
 	if self.bSdfRopeBound then
 		local controller = self:GetInteractionController()
 		local pawn = controller and UGCGameSystem.GetPlayerPawnByPlayerController(controller)
 		local owner = controller and UGCGameSystem.GetPlayerKeyByPlayerController(controller)
-		if self.SdfRopeHold and not Rope.DistanceIfReachable(self.SdfRopeHold.actor,pawn,owner) then
+		local bRising = self:IsSdfRopeRising(controller)
+		if not bRising and self.SdfRopeHold and not Rope.DistanceIfReachable(self.SdfRopeHold.actor,pawn,owner) then
 			self:CancelRopeHold()
 		end
 		self.SdfRopeTarget = self.SdfRopeHold and self.SdfRopeHold.actor or Rope.GetReachableOwned(pawn,owner)
-		self.Button_SdfRope:SetVisibility(self.SdfRopeTarget and ESlateVisibility.Visible
+		if bRising ~= self.bSdfRopeRising then
+			self.bSdfRopeRising = bRising
+			if self.Text_SdfRope then
+				self.Text_SdfRope:SetText(bRising and "松手" or "长按返程")
+			end
+			if self.ProgressBar_SdfRope then self.ProgressBar_SdfRope:SetPercent(0) end
+		end
+		self.Button_SdfRope:SetVisibility((bRising or self.SdfRopeTarget) and ESlateVisibility.Visible
 			or ESlateVisibility.Collapsed)
 	end
 	local State = self:GetInteractionState()
@@ -167,10 +182,14 @@ function BPWidget_IteractionButtons:SendRopeHold(action,hold)
 end
 
 function BPWidget_IteractionButtons:StartRopeHold()
+	local controller = self:GetInteractionController()
+	if self:IsSdfRopeRising(controller) then
+		controller:ReleaseSdfRopeRise()
+		return
+	end
 	local actor = self.SdfRopeTarget
 	local info = UE.IsValid(actor) and actor.SdfRopeInfo
 	if not info or self.SdfRopeHold then return end
-	local controller = self:GetInteractionController()
 	if not controller or info.owner ~= UGCGameSystem.GetPlayerKeyByPlayerController(controller) then return end
 	local hold = {actor=actor,owner=info.owner,serial=info.serial,
 		started=KismetSystemLibrary.GetGameTimeInSeconds(controller)}
@@ -189,6 +208,7 @@ function BPWidget_IteractionButtons:StartRopeHold()
 end
 
 function BPWidget_IteractionButtons:ReleaseRopeHold()
+	if self:IsSdfRopeRising() then return end
 	local hold = self.SdfRopeHold
 	local controller = self:GetInteractionController()
 	if hold and controller

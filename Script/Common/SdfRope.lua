@@ -133,6 +133,19 @@ function Rope.FindAnchor(terrain, point)
     if anchor and not state.collisionDirty[anchorKey] then return anchor, anchorX, anchorY, z end
 end
 
+-- 仅供本模块使用，求地形原始地表在指定世界 XY 处的世界高度。
+function Rope.SurfaceHeight(terrain, x, y)
+    local state = terrain.SdfRuntime
+    if not state or not state.bReady then return end
+    local field, transform = state.grid, terrain:GetTransform()
+    local topZ = field.origin[3] + field.solidMax[3]*field.spacing
+    local a = KismetMathLibrary.TransformLocation(transform,Vector.New(0,0,topZ))
+    local b = KismetMathLibrary.TransformLocation(transform,Vector.New(0,0,topZ+1))
+    local nx, ny, nz = b.X-a.X, b.Y-a.Y, b.Z-a.Z
+    if math.abs(nz) < 0.00001 then return end
+    return a.Z - (nx*(x-a.X)+ny*(y-a.Y))/nz
+end
+
 function Rope.Create(terrain, pawn, controller, ownerKey, contact, triggerTransform, triggerExtent)
     if not UGCGameSystem.IsServer() then return false end
     local anchor, x, y, z = Rope.FindAnchor(terrain, contact)
@@ -144,23 +157,26 @@ function Rope.Create(terrain, pawn, controller, ownerKey, contact, triggerTransf
     local lengths = Rope.ReadMeshLengths(defaults)
     local longest = Rope.ChooseMeshLength(lengths,math.huge)
     if not longest then return false,"no_valid_rope_mesh" end
-    local start = Vector.New(anchor.X,anchor.Y,anchor.Z-1)
-    local limit = Vector.New(anchor.X,anchor.Y,anchor.Z-longest.length-1)
+    -- 绳索从触发点正上方的原始地表垂下，XY 与触发点一致；侧面进入时允许起点位于地形内部。
+    local surfaceZ = Rope.SurfaceHeight(terrain,contact.X,contact.Y)
+    if not surfaceZ then return false,"surface_unavailable" end
+    local surface = Vector.New(contact.X,contact.Y,surfaceZ)
+    local start = Vector.New(surface.X,surface.Y,surface.Z-1)
+    local limit = Vector.New(surface.X,surface.Y,surface.Z-longest.length-1)
     local bHit, hit = UGCSceneQueryUtility.QueryByLineSingle(terrain,start,limit,
         ESceneQueryType.PlayerPawn,{pawn},true)
-    if bHit and hit and hit.bStartPenetrating then return false,"anchor_inside_collision" end
     local bottom = bHit and hit and hit.bBlockingHit and hit.ImpactPoint.Z or limit.Z
-    if anchor.Z-bottom < 1 then return false,"no_clearance_below_anchor" end
-    local choice = Rope.ChooseMeshLength(lengths,anchor.Z-bottom)
-    local lowerPlane = Rope.BoxZRange(triggerTransform,triggerExtent,anchor.X,anchor.Y,anchor.Z)
+    if surface.Z-bottom < 1 then return false,"no_clearance_below_anchor" end
+    local choice = Rope.ChooseMeshLength(lengths,surface.Z-bottom)
+    local lowerPlane = Rope.BoxZRange(triggerTransform,triggerExtent,surface.X,surface.Y,surface.Z)
     if not lowerPlane then return false,"anchor_outside_trigger" end
-    local top = math.min(anchor.Z,lowerPlane)
-    local minimum = math.max(anchor.Z-choice.length,bottom,top-math.max(1,terrain.InteractionHeightCm))
+    local top = math.min(surface.Z,lowerPlane)
+    local minimum = math.max(surface.Z-choice.length,bottom,top-math.max(1,terrain.InteractionHeightCm))
     if top <= minimum then return false,"no_interactable_rope_segment" end
     local game = UGCGameSystem.GetGameState()
     if not UE.IsValid(game) then return false,"game_state_unavailable" end
 
-    local actor = UGCActorComponentUtility.SpawnActor(terrain,class,anchor,Rotator.New(0,0,0),Vector.New(1,1,1),nil)
+    local actor = UGCActorComponentUtility.SpawnActor(terrain,class,surface,Rotator.New(0,0,0),Vector.New(1,1,1),nil)
     if not UE.IsValid(actor) then return false,"spawn_failed" end
     if not actor.InitializeSdfRope then
         actor:K2_DestroyActor()
