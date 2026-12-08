@@ -387,6 +387,91 @@ function UGCPlayerController:RegisterGMCommandEx(CommandName, Function)
     ugcprint("UGCPlayerController:RegisterGMCommandEx - 命令 "..CommandName.." 已注册为GM命令: "..lowerCommandName)
 end
 
+-- ⭐ 蛋相关 GM 测试工具（仅服务端执行）⭐
+-- 类路径与 YXEggComponent / BP_SpawnEggArea_Base 内的配置保持一致
+UGCPlayerController.EggAreaClassPath = 'Asset/Blueprint/YXBlueprint/Egg/BP_SpawnEggArea_Base.BP_SpawnEggArea_Base_C'
+UGCPlayerController.EggClassPath = 'Asset/Blueprint/YXBlueprint/Egg/BP_Egg_Base.BP_Egg_Base_C'
+UGCPlayerController.EggTablePath = 'Asset/Data/Table/YX_EggTable.YX_EggTable'
+
+-- 按类路径取场景内全部 Actor（类加载失败返回 nil）
+local function GetAllActorsByClassPath(ClassPath)
+    local Class = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(ClassPath))
+    if Class == nil then
+        ugcprint("[GM] 加载类失败: " .. ClassPath)
+        return nil
+    end
+
+    return UGCActorComponentUtility.GetAllActorsOfClass(UGCGameSystem.GetGameState(), Class)
+end
+
+-- GM：让所有蛋点位重新按 AreaID 生成一次蛋；AreaID 为空表示全部点位
+-- 点位自身是刷新语义：生成新的同时清掉上一轮还留在点位上的蛋，重复执行不会叠加
+function UGCPlayerController:GM_SpawnEggAreas(AreaID)
+    if not UGCGameSystem.IsServer() then return end
+
+    local Areas = GetAllActorsByClassPath(self.EggAreaClassPath)
+    if Areas == nil then return end
+
+    local FilterAreaID = tonumber(AreaID)
+    local Count = 0
+    for _, Area in ipairs(Areas) do
+        if UGCObjectUtility.IsObjectValid(Area) then
+            if FilterAreaID == nil or (tonumber(Area.AreaID) or 0) == FilterAreaID then
+                if Area:SpawnEggByAreaID() ~= nil then
+                    Count = Count + 1
+                end
+            end
+        end
+    end
+
+    ugcprint("[GM] 蛋点位生成完成，共生成 " .. Count .. " 个蛋（AreaID=" .. tostring(FilterAreaID or "全部") .. "）")
+end
+
+-- GM：销毁场景内所有蛋（清场测试用）
+function UGCPlayerController:GM_ClearEggs()
+    if not UGCGameSystem.IsServer() then return end
+
+    local Eggs = GetAllActorsByClassPath(self.EggClassPath)
+    if Eggs == nil then return end
+
+    local Count = 0
+    for _, Egg in ipairs(Eggs) do
+        if UGCObjectUtility.IsObjectValid(Egg) then
+            UGCActorComponentUtility.DestroyActor(Egg)   -- EndPlay 里会自己清掉孵化计时器
+            Count = Count + 1
+        end
+    end
+
+    ugcprint("[GM] 已销毁蛋数量=" .. Count)
+end
+
+-- GM：打印蛋表全部行（排查点位 AreaID / 权重是否配置到位）
+function UGCPlayerController:GM_DumpEggTable()
+    if not UGCGameSystem.IsServer() then return end
+
+    local TableData = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(self.EggTablePath))
+    if TableData == nil then
+        ugcprint("[GM] 加载蛋表失败: " .. self.EggTablePath)
+        return
+    end
+
+    local RowCount = 0
+    for RowName, Row in pairs(TableData) do
+        RowCount = RowCount + 1
+        ugcprint(string.format("[GM][蛋表] 行=%s AreaID=%s TypeID=%s DropWeight=%s Rarity=%s Weight=%s Name=%s PetClass=%s",
+            tostring(RowName),
+            tostring(Row.AreaID),
+            tostring(Row.TypeID or Row.ID),
+            tostring(Row.DropWeight),
+            tostring(Row.Rarity),
+            tostring(Row.Weight),
+            tostring(Row.Name),
+            tostring(Row.PetClass)))
+    end
+
+    ugcprint("[GM] 蛋表行数=" .. RowCount)
+end
+
 -- 示例：注册现有的GM函数
 function UGCPlayerController:RegisterDefaultGMCommands()
     local function ShowFunction(InData)        
@@ -444,6 +529,30 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                 self.YXEggComponent:TryIncubateEgg()
             else
                 UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "IncubateEgg", InData)
+            end
+        end,
+        -- 蛋点位生成测试：SpawnEggArea [AreaID]，不带参数刷全部点位
+        ["SpawnEggArea"] = function(self, InData)
+            if self:HasAuthority() then
+                self:GM_SpawnEggAreas(InData and InData[1])
+            else
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "SpawnEggArea", InData)
+            end
+        end,
+        -- 蛋清场测试：销毁场景内所有蛋
+        ["ClearEggs"] = function(self, InData)
+            if self:HasAuthority() then
+                self:GM_ClearEggs()
+            else
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "ClearEggs", InData)
+            end
+        end,
+        -- 蛋表内容打印（排查配置用）
+        ["DumpEggTable"] = function(self, InData)
+            if self:HasAuthority() then
+                self:GM_DumpEggTable()
+            else
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "DumpEggTable", InData)
             end
         end,
         -- 纯客户端表现：服务端不处理

@@ -2,6 +2,10 @@
 
 -- sorted by struct name asc 
 
+---@class ST_SdfRopeMeshEntry
+---@field  int32
+---@field  UStaticMesh
+
 ---@class YX_Area
 ---@field ID int32
 ---@field Name FString
@@ -14,7 +18,7 @@
 ---@field PetSizeCoef float
 
 ---@class YX_EggStruct
----@field ID int32
+---@field TypeID int32
 ---@field Rarity FString
 ---@field Weight float
 ---@field PetClass UClass
@@ -22,14 +26,15 @@
 ---@field MeshPath FString
 ---@field IncomePerSecond float
 ---@field DropWeight int32
-
----@class YX_Resource
----@field Resource table<FString,YX_ResourceRow>
+---@field AreaID int32
 
 ---@class YX_ResourceRow
 ---@field SoftClass table<FString,UClass>
 ---@field SoftObject table<FString,UObject>
 ---@field  FString
+
+---@class YX_Resource
+---@field Resource table<FString,YX_ResourceRow>
 
 ---@class YX_RunningMachineStruct
 ---@field ID int32

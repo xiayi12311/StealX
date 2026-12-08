@@ -4,7 +4,7 @@
 ---@field EggTypeID int32
 --Edit Below--
 -- 宠物蛋 Actor：蛋的状态机、随机体重与孵化逻辑（仅服务端推进），状态通过属性同步给客户端。
--- 蛋的外观大小暂不随体重缩放，保持蓝图默认大小（后续需要时再接缩放表现）。
+-- 蛋的外观：静态网格按蛋表 MeshPath 设置（见下方「外观」小节），大小暂不随体重缩放。
 --
 -- 蛋状态流转：
 --   Free(0)       在地上，任何玩家可拾取
@@ -57,12 +57,25 @@ BP_Egg_Base.IncubateOwnerKey = 0
 -- 客户端本地倒计时（秒），仅客户端倒计时显示用，不参与同步
 BP_Egg_Base.ClientIncubateRemain = nil
 
+-- 蛋的静态网格路径（来自蛋表 MeshPath）：换网格本身不参与网络复制，
+-- 所以路径走复制属性，服务端写入后客户端在 OnRep_EggMeshPath 里各自设置一次
+BP_Egg_Base.EggMeshPath = ""
+
+-- 网格缓存：路径 -> UStaticMesh，同一路径只 LoadObject 一次
+BP_Egg_Base.MeshCache = {}
+
 function BP_Egg_Base:ReceiveBeginPlay()
     BP_Egg_Base.SuperClass.ReceiveBeginPlay(self)
     if UGCGameSystem.IsServer() then
         self.Config = nil
-        self:LoadConfig()
+        -- EggTypeID 为 0 说明是运行时生成（点位生成后才写入类型），等 InitEggType 再读配置
+        if (tonumber(self.EggTypeID) or 0) > 0 then
+            self:LoadConfig()
+        end
         self:SetState(self.STATE_FREE)
+    else
+        -- 客户端：初始复制不一定会触发 OnRep，这里补一次换网格（关卡里手摆的蛋靠这个）
+        self:ApplyEggMesh(self.EggMeshPath)
     end
 end
 
@@ -78,7 +91,7 @@ function BP_Egg_Base:ReceiveEndPlay()
 end
 
 function BP_Egg_Base:GetReplicatedProperties()
-    return "EggState", "IncubateTime", "HolderKey"
+    return "EggState", "IncubateTime", "HolderKey", "EggMeshPath"
 end
 
 function BP_Egg_Base:GetAvailableServerRPCs()
@@ -94,8 +107,10 @@ function BP_Egg_Base:LoadConfig()
         return
     end
 
+    -- 蛋种的字段在结构体里由 ID 改名为 TypeID：两个名字都读，避免表资产还存着旧名时读不到
     for _, Row in pairs(TableData) do
-        if tonumber(Row.ID) == tonumber(self.EggTypeID) then
+        local RowTypeID = tonumber(Row.TypeID) or tonumber(Row.ID) or 0
+        if RowTypeID == (tonumber(self.EggTypeID) or 0) then
             self.Config = Row
             break
         end
@@ -113,6 +128,88 @@ function BP_Egg_Base:LoadConfig()
     end
     
     self.Weight = self:RollWeight(BaseWeight)
+
+    -- 外观：按表里的 MeshPath 换静态网格（没配就保持蓝图默认网格）
+    self:SetEggMeshPath(self.Config.MeshPath)
+end
+
+-- 运行时生成的蛋用：先写入蛋种 ID，再重新读一次表配置。
+-- 蛋的 BeginPlay 早于外部对 EggTypeID 的赋值，光靠 BeginPlay 里的 LoadConfig 读不到配置。
+function BP_Egg_Base:InitEggType(EggTypeID)
+    if not UGCGameSystem.IsServer() then
+        return
+    end
+
+    self.EggTypeID = tonumber(EggTypeID) or 0
+    self.Config = nil
+    self:LoadConfig()
+end
+
+-- ⭐ 外观：按蛋表 MeshPath 换静态网格 ⭐
+-- 换网格（SetStaticMesh）不参与网络复制，所以路径本身走复制属性 EggMeshPath：
+-- 服务端写路径并先在本端换好，客户端收到后在 OnRep_EggMeshPath 里各自换一次。
+
+-- 规范化资源路径：表里可以填完整路径（/Game/...），也可以按项目习惯填 Asset/... 相对路径
+local function NormalizeAssetPath(Path)
+    if Path == nil then
+        return nil
+    end
+
+    local P = tostring(Path)
+    if P == "" or P == "None" then
+        return nil
+    end
+
+    if string.sub(P, 1, 1) ~= "/" then
+        P = UGCGameSystem.GetUGCResourcesFullPath(P)
+    end
+
+    return P
+end
+
+-- 服务端：写入蛋的网格路径并立即在本端换好；表里没配则什么都不做（保持蓝图默认网格）
+function BP_Egg_Base:SetEggMeshPath(MeshPath)
+    if not UGCGameSystem.IsServer() then
+        return false
+    end
+
+    local Path = NormalizeAssetPath(MeshPath)
+    if Path == nil then
+        return false
+    end
+
+    self.EggMeshPath = Path
+    return self:ApplyEggMesh(Path)
+end
+
+-- 换网格（服务端/客户端都会调用）：同一路径只加载一次
+function BP_Egg_Base:ApplyEggMesh(MeshPath)
+    if self.StaticMesh == nil then
+        return false
+    end
+
+    local Path = NormalizeAssetPath(MeshPath)
+    if Path == nil then
+        return false
+    end
+
+    local Mesh = BP_Egg_Base.MeshCache[Path]
+    if Mesh == nil then
+        Mesh = UGCObjectUtility.LoadObject(Path)
+        if not UGCObjectUtility.IsObjectValid(Mesh) then
+            ugcprint("[BP_Egg_Base] 加载蛋网格失败: " .. Path)
+            return false
+        end
+        BP_Egg_Base.MeshCache[Path] = Mesh
+    end
+
+    self.StaticMesh:SetStaticMesh(Mesh)
+    return true
+end
+
+-- 客户端：网格路径同步过来后换网格
+function BP_Egg_Base:OnRep_EggMeshPath()
+    self:ApplyEggMesh(self.EggMeshPath)
 end
 
 -- 在基准体重上随机一个浮动系数：系数 = MinScale + (MaxScale - MinScale) * RandomFloat()^BiasExp
