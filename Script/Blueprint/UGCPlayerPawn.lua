@@ -17,14 +17,12 @@ function UGCPlayerPawn:ReceiveBeginPlay()
     end)
 end
 
--- function UGCPlayerPawn:ReceiveTick(DeltaTime)
---     UGCPlayerPawn.SuperClass.ReceiveTick(self, DeltaTime)
---     -- local Velocity = self:GetVelocity()
---     -- local VelocityText = string.format("X=%.2f Y=%.2f Z=%.2f", Velocity.X, Velocity.Y, Velocity.Z)
---     -- --ugcprint("[UGCPlayerPawn] ReceiveTick " .. VelocityText)
---     -- UGCDebugSystem.PrintToScreen(VelocityText)
---     -- UGCDebugSystem.PrintToScreen(self.STCharacterMovement.MaxAcceleration)
--- end
+-- 返程绳上升：由 Pawn 的 Tick 驱动所属控制器上的上升状态。
+function UGCPlayerPawn:ReceiveTick(DeltaTime)
+    UGCPlayerPawn.SuperClass.ReceiveTick(self, DeltaTime)
+    local controller = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
+    if UE.IsValid(controller) then controller:UpdateSdfRopeRise() end
+end
 
 --[[
 function UGCPlayerPawn:ReceiveEndPlay()

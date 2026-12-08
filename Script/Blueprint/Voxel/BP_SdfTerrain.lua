@@ -94,6 +94,8 @@ function BP_SdfTerrain:OnSdfPawnEntered(box, pawn, otherComponent, bodyIndex, bF
     if not UE.IsValid(pawn) or otherComponent ~= pawn.CapsuleComponent then return end
     local controller = UGCGameSystem.GetPlayerControllerByPlayerPawn(pawn)
     if not UE.IsValid(controller) then return end
+    -- 返程上升期间不再生成新绳，避免覆盖正在使用的绳子。
+    if controller.SdfRopeArrival or controller.SdfRopeRise then return end
     local owner = tonumber(UGCGameSystem.GetPlayerKeyByPlayerPawn(pawn))
     if not owner or owner <= 0 then return end
 
