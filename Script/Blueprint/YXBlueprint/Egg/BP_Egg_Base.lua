@@ -503,6 +503,7 @@ end
 
 -- 就地释放：脱离携带、清空持有者并回到Free状态（保持在当前位置）
 -- 用于持有者异常离开（掉线/PC 销毁）且没有可用Pawn落脚的情形，避免蛋被“幽灵持有”而无人可拾
+-- 落点同样按区域结算，按脱离附着时的当前坐标判（没有 Pawn 可落脚，不贴地面）
 function BP_Egg_Base:ReleaseInPlace()
     if not UGCGameSystem.IsServer() then
         return
@@ -519,6 +520,9 @@ function BP_Egg_Base:ReleaseInPlace()
 
     self.HolderKey = 0
     self:SetState(self.STATE_FREE)
+
+    -- 落点结算：同区域回生成点，跨区域留原地
+    self:SettleDroppedEgg()
 end
 
 -- ⭐ 孵化（仅服务端） ⭐

@@ -3,7 +3,7 @@
 ---@field DefaultSceneRoot USceneComponent
 ---@field AreaID int32
 ---@field Guardian BP_Guardian_Base_C
----@field Eggs ULuaArrayHelper<BP_Egg_Base_C>
+---@field EggSpawns ULuaArrayHelper<BP_SpawnEggArea_Base_C>
 --Edit Below--
 -- 区域 Actor：用身上的 Box 表示一块区域（三维盒），AreaID 与 YX_AreaTable 的 ID 一对一对应。
 -- 范围判定：IsPointInside（X/Y/Z 三向，忽略盒子旋转），与 Box 的重叠事件判据完全一致。
@@ -11,7 +11,9 @@
 -- 查询：模块同时提供类级静态函数（GetAreaList / GetAreaAt / GetAreaIDAt / HasAnyArea）。
 --       靠 Actor 在 ReceiveBeginPlay 自注册到 Registry，不做 GetAllActorsOfClass、不新增定时器。
 -- 事件：Box 重叠进/出 → OnPlayerEnter / OnPlayerLeave（服务端全量、客户端只认本机玩家）。
--- 门卫：服务端 0.2s 读本区域蛋的持有者，把"该被追"的玩家推给 Guardian。
+-- 点位：引用蛋生成点位 EggSpawns；初始化时写 AreaID 并让点位生成蛋，OnDayReset 再刷新一次。
+-- 门卫：服务端 0.2s 从点位 SpawnedEggs 现取蛋读 HolderKey，把该被追的玩家推给 Guardian。
+--       蛋的落点回位由点位 ResolveDroppedEgg 负责。
 local BP_Area_Base = {}
 
 -- 区域表路径（唯一一张表，行结构体 YX_AreaRow；按行内 ID 字段匹配，不依赖行名）
@@ -27,7 +29,7 @@ BP_Area_Base.PlayerPawnClass = nil
 BP_Area_Base.EnableEnterTips = true
 
 -- 调试打印开关（验收完置 false，不删开关）
-BP_Area_Base.DebugPrint = true
+BP_Area_Base.DebugPrint = false
 
 -- 表缓存：AreaID(number) → 行；读失败不缓存，允许后续重试
 BP_Area_Base.AreaRowCache = nil
@@ -77,6 +79,8 @@ function BP_Area_Base:ReceiveBeginPlay()
 
     -- 门卫：只在服务端轮询蛋的归属（客户端不参与目标判定）
     if UGCGameSystem.IsServer() then
+        self:AssignSpawnAreaIDs()      -- 先写 AreaID，点位靠它找区域盒
+        self:SpawnEggsFromSpawnAreas() -- 开局生成蛋
         self:StartEggHoldCheck()
     end
 end
@@ -354,60 +358,91 @@ function BP_Area_Base:GetGuardian()
     return Guardian
 end
 
--- 把 Eggs 整理成普通 Lua 数组（只做一次）
--- Eggs 是 ULuaArrayHelper，只能用 Num()/Get()，后两条分支是跨版本兜底
+-- ⭐ 点位归属（服务端）⭐
+-- 把本区域 AreaID 覆盖写进 EggSpawns 里每个点位：点位按 AreaID 找区域盒结算落点，必须与区域一致。
+-- 只在服务端做（点位逻辑全在服务端，AreaID 不复制）。
+function BP_Area_Base:AssignSpawnAreaIDs()
+    if not UGCGameSystem.IsServer() then
+        return
+    end
+
+    local Spawns = self.EggSpawns
+    if Spawns == nil then
+        return
+    end
+
+    local MyAreaID = self:GetAreaID()
+    local Count = Spawns:Num()
+    local Assigned = 0
+    for i = 1, Count do
+        local SpawnArea = Spawns:Get(i)
+        if SpawnArea ~= nil and UGCObjectUtility.IsObjectValid(SpawnArea) then
+            SpawnArea.AreaID = MyAreaID
+            Assigned = Assigned + 1
+        end
+    end
+
+    AreaLog(string.format("点位 AreaID 已同步 AreaID=%s 点位数=%d", tostring(MyAreaID), Assigned))
+end
+
+-- 让每个点位各生成一次蛋（仅服务端）；初始化与 OnDayReset 共用。返回生成数。
+-- 点位自身是刷新语义，重复调用不会叠加。
+function BP_Area_Base:SpawnEggsFromSpawnAreas()
+    if not UGCGameSystem.IsServer() then
+        return 0
+    end
+
+    local Spawns = self.EggSpawns
+    if Spawns == nil then
+        return 0
+    end
+
+    local Count = Spawns:Num()
+    local Spawned = 0
+    for i = 1, Count do
+        local SpawnArea = Spawns:Get(i)
+        if SpawnArea ~= nil and UGCObjectUtility.IsObjectValid(SpawnArea) then
+            -- 点位内部失败会自己打日志
+            if SpawnArea:SpawnEggByAreaID() ~= nil then
+                Spawned = Spawned + 1
+            end
+        end
+    end
+
+    AreaLog(string.format("点位生成完成 AreaID=%s 点位数=%d 生成蛋数=%d",
+        tostring(self:GetAreaID()), Count, Spawned))
+
+    return Spawned
+end
+
+-- 取各点位当前生成的蛋（每次现取，不缓存）。EggSpawns 用 Num()/Get(i)，点位 SpawnedEggs 用 ipairs。
 function BP_Area_Base:CollectEggs()
     local Result = {}
-    local Eggs = self.Eggs
-    if Eggs == nil then
+
+    local Spawns = self.EggSpawns
+    if Spawns == nil then
         return Result
     end
 
-    -- 主路径：ULuaArrayHelper:Num() / Get(Index)
-    local OkNum, Count = pcall(function()
-        return Eggs:Num()
-    end)
-    if OkNum and type(Count) == "number" and Count > 0 then
-        for i = 1, Count do
-            local Egg = Eggs:Get(i)
-            if Egg ~= nil then
-                Result[#Result + 1] = Egg
+    local Count = Spawns:Num()
+    for i = 1, Count do
+        local SpawnArea = Spawns:Get(i)
+        if SpawnArea ~= nil and UGCObjectUtility.IsObjectValid(SpawnArea) then
+            local Spawned = SpawnArea.SpawnedEggs
+            if type(Spawned) == "table" then
+                for _, Egg in ipairs(Spawned) do
+                    if Egg ~= nil and UGCObjectUtility.IsObjectValid(Egg) then
+                        Result[#Result + 1] = Egg
+                    end
+                end
             end
         end
-        return Result
-    end
-
-    -- 兜底一：当作数组型 table（1..N）
-    local OkLen, Len = pcall(function()
-        return #Eggs
-    end)
-    if OkLen and type(Len) == "number" and Len > 0 then
-        for i = 1, Len do
-            local Egg = Eggs[i]
-            if Egg ~= nil then
-                Result[#Result + 1] = Egg
-            end
-        end
-        return Result
-    end
-
-    -- 兜底二：键值型
-    local OkPairs = pcall(function()
-        for _, Egg in pairs(Eggs) do
-            if Egg ~= nil then
-                Result[#Result + 1] = Egg
-            end
-        end
-    end)
-    if not OkPairs or #Result == 0 then
-        AreaLog("Eggs 数组读取失败（Num/Get 与遍历均不可用），本区域不参与门卫目标判定 AreaID="
-            .. tostring(self:GetAreaID()))
     end
 
     return Result
 end
 
--- 启动蛋归属轮询（仅服务端；没配门卫或没蛋的区域不启动）
+-- 启动蛋归属轮询（仅服务端）：只要求配了门卫，蛋每轮现取（开局可能一颗都没有）。
 function BP_Area_Base:StartEggHoldCheck()
     if not UGCGameSystem.IsServer() then
         return
@@ -420,23 +455,10 @@ function BP_Area_Base:StartEggHoldCheck()
         return
     end
 
-    self.EggList = self:CollectEggs()
-    if #self.EggList == 0 then
-        AreaLog("区域内没有蛋，跳过蛋归属轮询 AreaID=" .. tostring(self:GetAreaID()))
-        return
-    end
-
-    -- 缓存蛋的初始生成点（蛋自己不记）
-    self.EggInitLoc = {}
-    self.LastHolderKey = {}
-    for i = 1, #self.EggList do
-        local Egg = self.EggList[i]
-        if UGCObjectUtility.IsObjectValid(Egg) then
-            self.EggInitLoc[i] = UGCActorComponentUtility.GetActorLocation(Egg)
-            self.LastHolderKey[i] = tonumber(Egg.HolderKey) or 0
-        else
-            self.LastHolderKey[i] = 0
-        end
+    local Spawns = self.EggSpawns
+    local SpawnCount = 0
+    if Spawns ~= nil then
+        SpawnCount = Spawns:Num()
     end
 
     self.LoseTargetElapsed = 0
@@ -445,8 +467,8 @@ function BP_Area_Base:StartEggHoldCheck()
         self:OnEggHoldCheck()
     end, true)
 
-    AreaLog(string.format("蛋归属轮询启动 AreaID=%s 蛋数=%d 间隔=%.2fs",
-        tostring(self:GetAreaID()), #self.EggList, BP_Area_Base.EggHoldCheckInterval))
+    AreaLog(string.format("蛋归属轮询启动 AreaID=%s 点位数=%d 间隔=%.2fs",
+        tostring(self:GetAreaID()), SpawnCount, BP_Area_Base.EggHoldCheckInterval))
 end
 
 function BP_Area_Base:StopEggHoldCheck()
@@ -471,7 +493,7 @@ function BP_Area_Base:GetDistanceToGuardian(Guardian, Location)
     return UGCMathUtility.VSize(Delta) or 0
 end
 
--- 0.2s 一次：读每颗蛋的 HolderKey，选出该被追的玩家推给门卫
+-- 0.2s 一次：现取蛋读 HolderKey，选出该被追的玩家推给门卫
 function BP_Area_Base:OnEggHoldCheck()
     if not UGCGameSystem.IsServer() then
         return
@@ -483,36 +505,24 @@ function BP_Area_Base:OnEggHoldCheck()
         return
     end
 
-    local EggList = self.EggList
-    if EggList == nil then
-        return
-    end
+    -- 每轮现取：点位刷新蛋后自动跟上
+    local EggList = self:CollectEggs()
 
     local BestPawn, BestKey, BestDist = nil, 0, nil
 
     for i = 1, #EggList do
         local Egg = EggList[i]
-        -- 孵化完成的蛋会被销毁，跳过失效引用
-        if UGCObjectUtility.IsObjectValid(Egg) then
-            local HolderKey = tonumber(Egg.HolderKey) or 0
-            local PrevKey = tonumber(self.LastHolderKey[i]) or 0
+        local HolderKey = tonumber(Egg.HolderKey) or 0
 
-            -- 刚被丢下 → 处理落点
-            if PrevKey > 0 and HolderKey == 0 then
-                self:OnEggDropped(i, Egg)
-            end
-            self.LastHolderKey[i] = HolderKey
-
-            -- 候选：持有者还在场上，且人在任意区域内
-            if HolderKey > 0 then
-                local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(HolderKey)
-                if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
-                    local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
-                    if PawnLoc ~= nil and BP_Area_Base.HasAnyArea(PawnLoc) then
-                        local Dist = self:GetDistanceToGuardian(Guardian, PawnLoc)
-                        if BestDist == nil or Dist < BestDist then
-                            BestPawn, BestKey, BestDist = Pawn, HolderKey, Dist
-                        end
+        -- 候选：持有者还在场上，且人在任意区域内
+        if HolderKey > 0 then
+            local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(HolderKey)
+            if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
+                local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
+                if PawnLoc ~= nil and BP_Area_Base.HasAnyArea(PawnLoc) then
+                    local Dist = self:GetDistanceToGuardian(Guardian, PawnLoc)
+                    if BestDist == nil or Dist < BestDist then
+                        BestPawn, BestKey, BestDist = Pawn, HolderKey, Dist
                     end
                 end
             end
@@ -540,31 +550,15 @@ function BP_Area_Base:OnEggHoldCheck()
     end
 end
 
--- 蛋被丢下：在区域盒内则传回初始生成点，在区域外保持落点
-function BP_Area_Base:OnEggDropped(Index, Egg)
-    local InitLoc = self.EggInitLoc and self.EggInitLoc[Index]
-    if InitLoc == nil then
-        return
-    end
-
-    local EggLoc = UGCActorComponentUtility.GetActorLocation(Egg)
-    if EggLoc == nil then
-        return
-    end
-
-    if not self:IsPointInside(EggLoc) then
-        AreaLog("蛋在区域外被丢下，保持落点 AreaID=" .. tostring(self:GetAreaID()))
-        return
-    end
-
-    UGCActorComponentUtility.SetActorLocation(Egg, InitLoc)
-    AreaLog("蛋被丢在区域内，已传回初始点 AreaID=" .. tostring(self:GetAreaID()))
-end
-
--- ⭐ 刷新接口（下期填） ⭐
--- 服务端在昼夜 Reset 瞬间对每个区域调用；本期只打日志
+-- ⭐ 刷新接口 ⭐
+-- 昼夜 Reset 时调用（调用方下期接）：让各点位刷新一次蛋
 function BP_Area_Base:OnDayReset()
-    AreaLog("OnDayReset AreaID=" .. tostring(self:GetAreaID()) .. "（本期空实现）")
+    if not UGCGameSystem.IsServer() then
+        return
+    end
+
+    local Spawned = self:SpawnEggsFromSpawnAreas()
+    AreaLog(string.format("OnDayReset AreaID=%s 生成蛋数=%d", tostring(self:GetAreaID()), Spawned))
 end
 
 -- ⭐ 注册表（类级静态） ⭐
