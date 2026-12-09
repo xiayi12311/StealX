@@ -4,10 +4,10 @@
 ---@field DefaultSceneRoot USceneComponent
 ---@field RunningMachineID int32
 --Edit Below--
--- 跑步机 Actor（场景中预摆放）：Box 只表示「可交互范围」，踩上去不会自动开始跑步。
--- 开始跑步由玩家点 2D UI 按钮触发（C2S → 服务端校验后开始）；服务端校验归属用「机器是否在本玩家领地内」。
--- 服务端：Box 重叠进出 → 组件按组件计数维护范围；离开范围时组件停止跑步。
--- 客户端：只维护本机玩家的重叠计数，供 UI 判断是否显示「开始跑步」按钮。
+-- 跑步机 Actor（场景中预摆放）：Box 是「可交互范围」，玩家碰到就自动吸附到中心并开始跑步。
+-- 归属由服务端按「机器是否在本玩家领地内」判定；玩家主动走开离开 Box 即停止跑步。
+-- 服务端：Box 重叠进/出 → 组件按组件计数维护范围，进入即开始、离开即停止。
+-- 客户端：只维护本机玩家的重叠计数，供 UI 查询。
 local BP_RunningMachine_Base = {}
 
 function BP_RunningMachine_Base:ReceiveBeginPlay()

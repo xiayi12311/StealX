@@ -1,12 +1,15 @@
 ---@class YXRunningMachineComponent_C:ActorComponent
 --Edit Below--
 -- 跑步机组件（挂在 PlayerController 上，每个玩家一份）
--- 作用：永久增加玩家速度。玩家在自己领地的跑步机上「交互开始」后按步累加，每步立即生效。
+-- 作用：永久增加玩家速度。玩家碰到自己领地的跑步机后按步累加，每步立即生效。
 -- 规则：
---   1. 开始跑步需要交互触发（2D UI 按钮 → C2S），服务端做三重校验：在范围内、机器在自己领地内、Pawn 存活；
+--   1. 碰到跑步机 Box 即自动开始：服务端三重校验（在范围内 / 机器在自己领地内 / Pawn 存活）；
 --   2. 步频随玩家当前速度变化：速度倍率越高，步间隔越短（速度越快，获得速度越快）；
 --   3. 每步获得的速度 = 跑步机加速度 ×（轨迹倍率 + 购买的训练速度倍率 + 活动道具增益），每步立即加到 Pawn 属性上；
---   4. 永久速度挂在 Pawn 上，玩家死亡后随旧 Pawn 丢失，复活得到新 Pawn 时自动补回。
+--   4. 永久速度挂在 Pawn 上，玩家死亡后随旧 Pawn 丢失，复活得到新 Pawn 时自动补回；
+--   5. 开始时把玩家吸附到机器中心（水平对齐，Z 与朝向不动）并永久锁定移动输入，玩家走不出去；
+--      停止只有一个入口：`C2S_StopRunning`（客户端 UI 按钮接入时调它）；GM 与死亡也会停止，
+--      停止时解锁移动并沿入场方向把玩家移出 Box 范围。
 local YXRunningMachineComponent = {}
 
 -- 跑步机配置表路径
@@ -25,6 +28,9 @@ local SpeedWatchInterval = 0.5
 
 -- 单步间隔下限（秒）：速度倍率无限增长时，防止定时器退化成每帧触发
 local MinStepInterval = 0.05
+
+-- 停止时把玩家移出 Box 范围的安全余量（单位：世界坐标），在 Box 边缘外再多推一点
+local ExitExtraMargin = 150
 
 -- 核心速度倍率属性名：真正影响移动速度的唯一属性，外显速度由它换算
 local CoreSpeedAttrName = "UGCGeneralMoveSpeedScale"
@@ -56,6 +62,9 @@ function YXRunningMachineComponent:ReceiveBeginPlay()
     self.ActiveAttrName = nil      -- 这台跑步机结算的属性名
     self.ActiveCfg = nil           -- 这台跑步机的配置行
     self.ActiveTimer = nil         -- 单步计时器句柄（单次定时器，回调里再排下一步）
+    self.bSnapping = false        -- 吸附/移出传送中（期间屏蔽 overlap 抖动，避免被误判为离开）
+    self.bMoveLocked = false      -- 是否已锁定移动输入（进入 Box 后永久锁定）
+    self.EnterLocation = nil      -- 入场位置（停止时沿这个方向把玩家移出 Box）
 
     -- 外显速度同步：监听核心倍率属性变化，属性变了就重算 PlayerCurSpeed
     self.SpeedWatchPawn = nil      -- 当前已挂监听的 Pawn
@@ -92,6 +101,8 @@ function YXRunningMachineComponent:ReceiveEndPlay()
         self.SpeedWatchTimer = nil
     end
     self:UnbindSpeedWatch()
+    -- 兜底：组件销毁（玩家退出等）时不能让移动输入一直被锁着
+    self:UnlockMove()
     self.OverlapCount = {}
     YXRunningMachineComponent.SuperClass.ReceiveEndPlay(self)
 end
@@ -369,6 +380,22 @@ function YXRunningMachineComponent:FindMyMachineInRange()
 end
 
 -- ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐ 开始 / 停止跑步（仅服务端） ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
+-- 请求停止跑步（服务端入口，由 C2S_StopRunning / GM 调用）：停止、解锁并把玩家移出 Box
+-- 客户端 UI 按钮接入时走 C2S_StopRunning 即可，这里是唯一的服务端停止入口
+function YXRunningMachineComponent:TryStopRunning()
+    if not UGCGameSystem.IsServer() then
+        return false
+    end
+
+    if self.ActiveMachine == nil then
+        return false
+    end
+
+    ugcprint("[YXRunningMachineComponent] 请求停止跑步，解锁并移出Box")
+    self:StopRunning("client_request")
+    return true
+end
+
 -- 交互请求开始跑步：服务端三重校验（在范围内 / 机器在自己领地内 / Pawn 存活）通过后才开始
 function YXRunningMachineComponent:TryStartRunning()
     if not UGCGameSystem.IsServer() then
@@ -425,6 +452,9 @@ function YXRunningMachineComponent:TryStartRunning()
     self.ActiveAttrName = Cfg.AttrName
     self.ActiveCfg = Cfg
 
+    -- 强制吸附：把玩家移到跑步机中心并锁定移动输入
+    self:SnapPawnToMachine(Machine, Pawn)
+
     ugcprint("[YXRunningMachineComponent] 开始跑步 MachineID=" .. tostring(Machine.RunningMachineID)
         .. ", PlayerKey=" .. tostring(UGCGameSystem.GetPlayerKeyByPlayerPawn(Pawn)))
 
@@ -433,7 +463,164 @@ function YXRunningMachineComponent:TryStartRunning()
     return true
 end
 
--- 停止跑步（Reason 仅用于日志）：离开范围、死亡、换台、玩家主动停止都会走这里
+-- ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐ 强制吸附与永久锁定 ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
+-- 把玩家吸附到跑步机中心（水平对齐，Z 与朝向不动），并永久锁定移动输入
+-- 玩家只能靠离开接口停止（C2S_StopRunning / GM），停止时沿入场方向把玩家移出 Box 范围
+function YXRunningMachineComponent:SnapPawnToMachine(Machine, Pawn)
+    if Machine == nil or Pawn == nil then
+        return
+    end
+
+    local MachineLoc = UGCActorComponentUtility.GetActorLocation(Machine)
+    local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
+    if MachineLoc == nil or PawnLoc == nil then
+        ugcprint("[YXRunningMachineComponent] 吸附失败：取不到机器或玩家位置")
+        return
+    end
+
+    -- 记录入场位置：停止时沿「机器中心 → 入场点」方向把玩家移出 Box
+    self.EnterLocation = { X = PawnLoc.X, Y = PawnLoc.Y, Z = PawnLoc.Z }
+
+    -- 传送会让 Pawn 位置突变，可能引发 Box 的 overlap 抖动事件：期间屏蔽 OnPawnLeave
+    self.bSnapping = true
+
+    -- 用 TeleportTo 而不是 SetActorLocation：玩家角色的位置由 CharacterMovement 驱动，
+    -- 服务端直接 SetActorLocation 会被客户端的移动预测覆盖回去（表现为"没吸附"）
+    local PC = self:GetOwner()
+    if PC ~= nil then
+        UGCPlayerControllerSystem.TeleportTo(PC, MachineLoc.X, MachineLoc.Y, PawnLoc.Z)
+    end
+
+    self.bSnapping = false
+
+    -- 永久锁移动：走不出去，只能通过离开接口（C2S_StopRunning / GM）停止
+    self:LockMove()
+    self:NotifyMoveLock(true)
+
+    ugcprint(string.format("[YXRunningMachineComponent] 吸附到跑步机中心 (%.0f,%.0f) 保持Z=%.0f，已锁定移动",
+        MachineLoc.X or 0, MachineLoc.Y or 0, PawnLoc.Z or 0))
+end
+
+-- 停止时把玩家移出 Box 范围：沿「机器中心 → 入场点」方向推到 Box 边缘外
+function YXRunningMachineComponent:MovePawnOutOfBox()
+    local Machine = self.ActiveMachine
+    local PC = self:GetOwner()
+    if Machine == nil or PC == nil then
+        return
+    end
+
+    local MachineLoc = UGCActorComponentUtility.GetActorLocation(Machine)
+    local PawnLoc = UGCActorComponentUtility.GetActorLocation(self.ActivePawn)
+    if MachineLoc == nil or PawnLoc == nil then
+        return
+    end
+
+    -- 方向：机器中心 → 入场点；取不到入场点时退回用 Pawn 当前相对位置
+    local DirX, DirY = 0, 0
+    local Enter = self.EnterLocation
+    if Enter ~= nil then
+        DirX = (Enter.X or 0) - MachineLoc.X
+        DirY = (Enter.Y or 0) - MachineLoc.Y
+    else
+        DirX = PawnLoc.X - MachineLoc.X
+        DirY = PawnLoc.Y - MachineLoc.Y
+    end
+
+    local Len = math.sqrt(DirX * DirX + DirY * DirY)
+    if Len < 1e-3 then
+        -- 入场点正好在中心（几乎不可能）：默认往 +X 推
+        DirX, DirY, Len = 1, 0, 1
+    end
+    DirX, DirY = DirX / Len, DirY / Len
+
+    -- 距离：Box 在该方向上的半径 + 安全余量
+    local Dist = self:GetBoxRadiusAlong(Machine, DirX, DirY) + ExitExtraMargin
+
+    -- 传送会引发 overlap 抖动，期间屏蔽 OnPawnLeave
+    self.bSnapping = true
+    UGCPlayerControllerSystem.TeleportTo(PC,
+        MachineLoc.X + DirX * Dist, MachineLoc.Y + DirY * Dist, PawnLoc.Z)
+    self.bSnapping = false
+
+    ugcprint(string.format("[YXRunningMachineComponent] 移出Box 方向(%.2f,%.2f) 距离%.0f",
+        DirX, DirY, Dist))
+end
+
+-- Box 沿指定水平方向的半径（世界坐标）：把方向转到 Box 局部空间取对应轴的半长
+function YXRunningMachineComponent:GetBoxRadiusAlong(Machine, DirX, DirY)
+    local Box = Machine.Box
+    if Box == nil then
+        return 0
+    end
+
+    local Extent = Box:GetScaledBoxExtent()
+    if Extent == nil then
+        return 0
+    end
+
+    -- Box 未旋转时，局部轴与世界轴对齐：按方向分量加权取半径
+    -- 旋转过的 Box 会有误差，但足以保证移出范围
+    local HX = Extent.X or 0
+    local HY = Extent.Y or 0
+    local AX = math.abs(DirX)
+    local AY = math.abs(DirY)
+    if AX < 1e-6 then
+        return HY
+    end
+    if AY < 1e-6 then
+        return HX
+    end
+    -- 斜向：射线与矩形边界的交点距离
+    return math.min(HX / AX, HY / AY)
+end
+
+-- 本端锁定移动输入
+function YXRunningMachineComponent:LockMove()
+    local PC = self:GetOwner()
+    if PC ~= nil then
+        PC:SetIgnoreMoveInput(true)
+    end
+    self.bMoveLocked = true
+end
+
+-- 通知客户端锁定/解锁移动输入（客户端的输入只能由客户端自己锁）
+function YXRunningMachineComponent:NotifyMoveLock(bLock)
+    local PC = self:GetOwner()
+    if PC == nil then
+        return
+    end
+
+    -- 主机（Listen Server）玩家：服务端已在本端锁过，不发 RPC
+    if UGCPlayerControllerSystem.IsLocalController(PC) then
+        return
+    end
+
+    local GameState = UGCGameSystem.GetGameState()
+    if GameState == nil or GameState.YX_RPCComponent == nil then
+        return
+    end
+    -- 可靠：锁/解锁状态不能丢
+    GameState.YX_RPCComponent:SendToClient(PC, "S2C_SetMoveLock", bLock)
+end
+
+-- 解除移动锁定（保护期到点、停止跑步、组件销毁时都会调）
+function YXRunningMachineComponent:UnlockMove()
+    if not self.bMoveLocked then
+        return
+    end
+    self.bMoveLocked = false
+
+    local PC = self:GetOwner()
+    if PC ~= nil then
+        PC:ResetIgnoreMoveInput()
+    end
+
+    -- 客户端也要解锁，否则玩家移动输入一直被锁着
+    self:NotifyMoveLock(false)
+end
+
+-- 停止跑步（Reason 仅用于日志）：主动请求、死亡、换台、GM 都会走这里
+-- 停止时解锁移动并把玩家移出 Box 范围（死亡与换台除外：死亡后 Pawn 不可用，换台由新机器重新吸附）
 function YXRunningMachineComponent:StopRunning(Reason)
     if self.ActiveMachine == nil then
         return
@@ -441,11 +628,25 @@ function YXRunningMachineComponent:StopRunning(Reason)
 
     ugcprint("[YXRunningMachineComponent] 停止跑步, 原因=" .. tostring(Reason))
 
+    local Machine = self.ActiveMachine
+    local bMoveOut = (Reason ~= "pawn_dead" and Reason ~= "switch_machine")
+
     self:StopMachineTimer()
+    self:UnlockMove()
+
+    -- 先移出 Box 再清状态（MovePawnOutOfBox 依赖 ActiveMachine / ActivePawn）
+    if bMoveOut then
+        self:MovePawnOutOfBox()
+        -- 移出传送期间 EndOverlap 被 bSnapping 屏蔽了，这里手动清计数。
+        -- 不清的话残留计数会让下次进入时 Count>1 早退，表现为「再次进入不吸附不开始」
+        self.OverlapCount[Machine] = nil
+    end
+
     self.ActiveMachine = nil
     self.ActivePawn = nil
     self.ActiveAttrName = nil
     self.ActiveCfg = nil
+    self.EnterLocation = nil
 
     self:NotifyRunningState(false)
 end
@@ -479,11 +680,7 @@ function YXRunningMachineComponent:OnStep()
         return
     end
 
-    -- 离开事件没触发时的兜底：已不在范围内就停
-    if not self:IsMachineInRange(self.ActiveMachine) then
-        self:StopRunning("out_of_range")
-        return
-    end
+    -- 不再按「是否在范围内」判停止：移动已永久锁定，只能通过离开接口停止
 
     local StepSpeed = self:GetStepSpeed(self.ActiveCfg)
     if StepSpeed ~= 0 then
@@ -550,6 +747,7 @@ function YXRunningMachineComponent:NotifyRunningState(bRunning)
         return
     end
 
+    -- 主机玩家（Listen Server）：本机直接广播委托，不走 RPC
     if UGCPlayerControllerSystem.IsLocalController(PC) then
         BroadcastToPlayerState(PC, "RunningMachineStateDelegate", bRunning)
         return
@@ -562,8 +760,8 @@ function YXRunningMachineComponent:NotifyRunningState(bRunning)
     GameState.YX_RPCComponent:SendToClient(PC, "S2C_RunningState", bRunning)
 end
 
--- ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐ 范围重叠（仅服务端，只做计数与离开停止） ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
--- 玩家踏上跑步机范围（Machine:跑步机Actor, PlayerPawn:踏上的玩家Pawn）：只记范围，不再自动开始跑步
+-- ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐ 范围重叠（仅服务端） ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
+-- 玩家碰到跑步机范围（Machine:跑步机Actor, PlayerPawn:踏上的玩家Pawn）：吸附到中心并自动开始跑步
 function YXRunningMachineComponent:OnPawnEnter(Machine, PlayerPawn)
     if not UGCGameSystem.IsServer() then
         return
@@ -582,9 +780,14 @@ function YXRunningMachineComponent:OnPawnEnter(Machine, PlayerPawn)
 
     -- 复活检测没等到新Pawn时的兜底：踩上跑步机时先检查并补回永久速度
     self:RestoreSpeedScale(PlayerPawn)
+
+    -- 碰到即开始：校验通过后吸附到中心并开始跑步（不锁移动，玩家走出 Box 即停）
+    self:TryStartRunning()
 end
 
--- 玩家离开跑步机范围：停止跑步
+-- 玩家离开跑步机范围
+-- 移动已永久锁定，玩家正常走不出去；这里只维护 overlap 计数，不作为停止条件
+-- 停止只由离开接口触发（C2S_StopRunning / GM / 死亡）
 function YXRunningMachineComponent:OnPawnLeave(Machine, Pawn)
     if not UGCGameSystem.IsServer() then
         return
@@ -594,17 +797,18 @@ function YXRunningMachineComponent:OnPawnLeave(Machine, Pawn)
         return
     end
 
-    -- 仍有组件（胶囊体、Mesh等）与跑步机重叠时，玩家还没有真正离开
+    -- 吸附/移出传送引发的 overlap 抖动不算玩家离开
+    if self.bSnapping then
+        return
+    end
+
+    -- 计数必须始终维护，否则之后重新进入时计数错乱
     local Count = (self.OverlapCount[Machine] or 0) - 1
     if Count > 0 then
         self.OverlapCount[Machine] = Count
         return
     end
     self.OverlapCount[Machine] = nil
-
-    if self.ActiveMachine == Machine then
-        self:StopRunning("leave_range")
-    end
 end
 
 -- ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐ 永久速度的结算、补发与复活补回（仅服务端） ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐

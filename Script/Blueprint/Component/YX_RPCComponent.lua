@@ -211,7 +211,7 @@ function YX_RPCComponent:C2S_StartRunning(InSenderKey)
     PC.YXRunningMachineComponent:TryStartRunning()
 end
 
--- C2S：请求停止跑步（服务端执行）
+-- C2S：请求停止跑步（服务端执行）：唯一的离开入口，客户端 UI 按钮接入时调它
 function YX_RPCComponent:C2S_StopRunning(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
@@ -220,7 +220,7 @@ function YX_RPCComponent:C2S_StopRunning(InSenderKey)
         NetLog("C2S_StopRunning 发送者 PC 上没有 YXRunningMachineComponent")
         return
     end
-    PC.YXRunningMachineComponent:StopRunning("client_request")
+    PC.YXRunningMachineComponent:TryStopRunning()
 end
 
 -- S2C：每走一步（纯表现 → 不可靠）：把本步获得的速度广播给本机 UI
@@ -241,6 +241,21 @@ function YX_RPCComponent:S2C_RunningState(bRunning)
         return
     end
     PlayerState.RunningMachineStateDelegate:Broadcast(bRunning)
+end
+
+-- S2C：锁定/解锁本机玩家的移动输入（跑步机吸附后锁定）
+-- SetIgnoreMoveInput 只对本端生效，服务端锁不住客户端的输入，必须由客户端自己锁
+function YX_RPCComponent:S2C_SetMoveLock(bLock)
+    if UGCGameSystem.IsServer() then return end -- 仅客户端执行
+    local PC = UGCGameSystem.GetLocalPlayerController()
+    if PC == nil then
+        return
+    end
+    if bLock then
+        PC:SetIgnoreMoveInput(true)
+    else
+        PC:ResetIgnoreMoveInput()
+    end
 end
 
 -- C2S 白名单：示例 C2S_Example；迁移的 C2S 在此登记
