@@ -28,6 +28,10 @@ local NewPawnCheckInterval = 0.5
 -- 外显速度监听的 Pawn 轮询间隔（秒）：Pawn 可能晚于组件生成，复活还会换新 Pawn
 local SpeedWatchInterval = 0.5
 
+-- 基础步间隔（秒）：速度倍率为 1 时走一步的时长。由角色冲刺动画折算而来：
+-- Unarmed_Stand_Sprint_F 一个循环约 0.5s、含 2 步 → 单步 0.25s
+local BaseStepInterval = 0.25
+
 -- 单步间隔下限（秒）：速度倍率无限增长时，防止定时器退化成每帧触发
 local MinStepInterval = 0.05
 
@@ -150,6 +154,7 @@ function YXRunningMachineComponent:ReceiveBeginPlay()
     self.GrantedSpeedScale = {}    -- [AttrName] = 已结算的速度倍率累计值
     self.PendingSpeedScale = {}    -- [AttrName] = 结算时Pawn已死亡而未能加上的速度倍率，等新Pawn可用后补发
     self.BaseAttrValue = {}        -- [AttrName] = 首次结算前的属性初始值
+    self.BaseAttrPawn = {}         -- [AttrName] = 初始值所在的那个 Pawn（区分「复活换 Pawn」与「外部改值」）
     self.DeadPawn = nil            -- 最近一次死亡的Pawn，用于识别复活后的新Pawn
     self.NewPawnCheckTimer = nil   -- 等待复活后新Pawn的轮询计时器句柄
 
@@ -314,9 +319,9 @@ function YXRunningMachineComponent:GetConfiguredIDText()
 end
 
 --- 配置行是否可用：
----   AddInterval  = 基础步间隔（速度倍率为 1 时的步间隔），必须大于 0
 ---   AddSpeedScale = 跑步机加速度（每步的基础速度增量），必须是数值
 ---   AttrName     = 结算到的 Pawn 属性名，必须已配置
+--- 注意：基础步间隔已改为代码常量 BaseStepInterval，表里的 AddInterval 不再读取
 --- 执行端：双端可用
 ---@param Cfg table|nil 配置行
 ---@return boolean 配置合法为 true
@@ -325,14 +330,9 @@ function YXRunningMachineComponent:IsValidConfig(Cfg)
         return false
     end
 
-    local AddInterval = tonumber(Cfg.AddInterval)
     local AddSpeedScale = tonumber(Cfg.AddSpeedScale)
     local AttrName = Cfg.AttrName
 
-    if AddInterval == nil or AddInterval <= 0 then
-        ugcprint("[YXRunningMachineComponent] 配置错误, AddInterval(基础步间隔)必须大于0: " .. tostring(Cfg.AddInterval))
-        return false
-    end
     if AddSpeedScale == nil then
         ugcprint("[YXRunningMachineComponent] 配置错误, AddSpeedScale(跑步机加速度)未配置为数值")
         return false
@@ -346,41 +346,32 @@ function YXRunningMachineComponent:IsValidConfig(Cfg)
 end
 
 -- ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐ 三个倍率（占位接口，后续接真实数据源只改这三个方法） ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
--- 临时验证开关：为 true 时三个倍率都返回 1（和=3），仅用于验证链路能真正加速度
--- 接真实数据源后置回 false
-local bTempScaleForVerify = true
+-- 三者的「无加成」默认值不一样：轨迹 / 活动是 0（额外增益），训练是 1（独立倍率）
+-- 合成时先把轨迹、活动归到 1 的基准再乘训练，三者都无加成时结果正好是 1 倍
 
---- 轨迹倍率（占位接口：接真实数据源时改这里；临时验证开关打开时固定返回 1）
+--- 轨迹倍率（占位接口：接真实数据源时改这里）
 --- 执行端：双端可用
----@return number 轨迹倍率
+---@return number 轨迹额外加成（0 = 无加成）
 function YXRunningMachineComponent:GetTrackScale()
-    if bTempScaleForVerify then
-        return 1
-    end
     return 0
 end
 
---- 购买的训练速度倍率（占位接口：接真实数据源时改这里；临时验证开关打开时固定返回 1）
+--- 购买的训练速度倍率（占位接口：接真实数据源时改这里）
 --- 执行端：双端可用
----@return number 训练速度倍率
+---@return number 训练速度倍率（1 = 无加成）
 function YXRunningMachineComponent:GetTrainScale()
-    if bTempScaleForVerify then
-        return 1
-    end
-    return 0
+    return 1
 end
 
---- 活动道具增益（占位接口：接真实数据源时改这里；临时验证开关打开时固定返回 1）
+--- 活动道具增益（占位接口：接真实数据源时改这里）
 --- 执行端：双端可用
----@return number 活动增益倍率
+---@return number 活动额外加成（0 = 无加成）
 function YXRunningMachineComponent:GetActivityScale()
-    if bTempScaleForVerify then
-        return 1
-    end
     return 0
 end
 
---- 每步获得的速度 = 跑步机加速度 ×（轨迹倍率 + 购买的训练速度倍率 + 活动道具增益）
+--- 每步获得的速度 = 跑步机加速度 × [(1 + 轨迹 + 活动) × 训练]
+--- 轨迹与活动是加算的额外增益（0 = 无），训练是独立倍率（1 = 无）；三者都无加成时结果正好是 1 倍
 --- 执行端：双端可用
 ---@param Cfg table 跑步机配置行
 ---@return number 每步的速度倍率增量
@@ -390,32 +381,34 @@ function YXRunningMachineComponent:GetStepSpeed(Cfg)
     end
 
     local Accel = tonumber(Cfg.AddSpeedScale) or 0
-    local Multiplier = (self:GetTrackScale() or 0) + (self:GetTrainScale() or 0) + (self:GetActivityScale() or 0)
-    return Accel * Multiplier
+    local Track = self:GetTrackScale() or 0
+    local Train = self:GetTrainScale() or 1
+    local Activity = self:GetActivityScale() or 0
+
+    return Accel * (1 + Track + Activity) * Train
 end
 
---- 下一步的间隔 = 基础步间隔 ÷ 当前速度倍率（速度越快，步频越快）；倍率取不到或非正时按基础间隔
+--- 下一步的间隔 = BaseStepInterval ÷ 当前速度倍率（速度越快，步频越快）；倍率取不到或非正时按基础间隔
 --- 执行端：双端可用
----@param Cfg table 跑步机配置行
+---@param Cfg table 跑步机配置行（从 AttrName 读当前倍率）
 ---@param Pawn UGCPlayerPawn 当前玩家 Pawn（取当前速度倍率用）
 ---@return number 下一步间隔（秒），配置无效返回 0
 function YXRunningMachineComponent:GetStepInterval(Cfg, Pawn)
-    local BaseInterval = tonumber(Cfg and Cfg.AddInterval) or 0
-    if BaseInterval <= 0 then
+    if Cfg == nil then
         return 0
     end
 
     local AttrName = Cfg.AttrName
-    local Scale = 0
-    if Pawn ~= nil and AttrName ~= nil then
-        Scale = tonumber(UGCAttributeSystem.GetGameAttributeValue(Pawn, AttrName)) or 0
+    if Pawn == nil or AttrName == nil then
+        return BaseStepInterval
     end
 
+    local Scale = tonumber(UGCAttributeSystem.GetGameAttributeValue(Pawn, AttrName)) or 0
     if Scale <= 0 then
-        return BaseInterval
+        return BaseStepInterval
     end
 
-    local Interval = BaseInterval / Scale
+    local Interval = BaseStepInterval / Scale
     if Interval < MinStepInterval then
         Interval = MinStepInterval
     end
@@ -1043,10 +1036,17 @@ function YXRunningMachineComponent:NotifyRunningState(bRunning)
         return
     end
 
+    local GameState = UGCGameSystem.GetGameState()
+
     -- 复制属性：UI 读它决定「离开」按钮是否可见（UI 重建也能读到正确状态）
     local PlayerState = UGCGameSystem.GetPlayerStateByPlayerController(PC)
     if PlayerState ~= nil and UGCObjectUtility.IsObjectValid(PlayerState) then
         PlayerState.bRunningMachine = bRunning
+    end
+
+    -- 原地跑表现：广播给所有客户端（主机本机由组件内部直接播），各端把该角色切到奔跑动画
+    if GameState ~= nil and GameState.YX_RPCComponent ~= nil then
+        GameState.YX_RPCComponent:NotifyRunningAnim(PC, bRunning)
     end
 
     -- 主机玩家（Listen Server）：本机直接广播委托，不走 RPC
@@ -1055,7 +1055,6 @@ function YXRunningMachineComponent:NotifyRunningState(bRunning)
         return
     end
 
-    local GameState = UGCGameSystem.GetGameState()
     if GameState == nil or GameState.YX_RPCComponent == nil then
         return
     end
@@ -1140,6 +1139,7 @@ function YXRunningMachineComponent:GrantSpeedScale(Pawn, AttrName, Value)
     -- 记录首次结算前的属性初始值，用于之后判断已结算的永久速度是否随旧Pawn丢失
     if self.BaseAttrValue[AttrName] == nil then
         self.BaseAttrValue[AttrName] = UGCAttributeSystem.GetGameAttributeValue(Pawn, AttrName)
+        self.BaseAttrPawn[AttrName] = Pawn
     end
 
     UGCAttributeSystem.AddGameAttributeValue(Pawn, AttrName, Value)
@@ -1174,9 +1174,15 @@ function YXRunningMachineComponent:RestoreSpeedScale(Pawn)
             -- 还没有成功加到过存活的Pawn上，当前值即初始值
             BaseValue = CurValue
             self.BaseAttrValue[AttrName] = BaseValue
+            self.BaseAttrPawn[AttrName] = Pawn
         end
 
-        local bBonusLost = Granted ~= 0 and CurValue ~= nil and BaseValue ~= nil and math.abs(CurValue - BaseValue) < 1e-4
+        -- 同一个 Pawn 上不判定「加成丢失」：GM/其他系统把值改回初始属于外部意图，
+        -- 补回会把改值顶掉。只有 Pawn 换代（死亡复活）才需要补回永久速度
+        local BasePawn = self.BaseAttrPawn[AttrName]
+        local bSamePawn = BasePawn ~= nil and BasePawn == Pawn
+        local bBonusLost = (not bSamePawn) and Granted ~= 0 and CurValue ~= nil and BaseValue ~= nil
+            and math.abs(CurValue - BaseValue) < 1e-4
         if bBonusLost then
             AddValue = Granted
         end
@@ -1184,6 +1190,8 @@ function YXRunningMachineComponent:RestoreSpeedScale(Pawn)
         if AddValue ~= 0 then
             UGCAttributeSystem.AddGameAttributeValue(Pawn, AttrName, AddValue)
             bRestored = true
+            -- 补回后把基准切到当前 Pawn，同一代角色后续不再重复判定
+            self.BaseAttrPawn[AttrName] = Pawn
             ugcprint("[YXRunningMachineComponent] 补回/补发AddSpeedScale: " .. tostring(AddValue) .. ", AttrName: " .. tostring(AttrName))
         end
         self.PendingSpeedScale[AttrName] = nil

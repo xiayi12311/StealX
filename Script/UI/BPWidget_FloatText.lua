@@ -8,11 +8,14 @@ BPWidget_FloatText.TextScale = 0.5
 -- 飘字上升高度（屏幕像素）：与横向扩散共用同一进度系数，轨迹是直线（V 形的一条臂）
 -- 如果 BP 里的动画本身已带上升位移，改成 0 避免位移叠加
 BPWidget_FloatText.RiseHeight = 150
--- 相机距离缩放：相机到飘字的距离 ≤ 该值(cm)时保持原始大小（不放大）；
--- 超过后按 RefCameraDistance / 实际距离 缩小，让飘字和角色的比例在不同镜头距离下保持一致
+-- 相机距离缩放：以 RefCameraDistance 为基准做反比缩放——拉远变小、拉近变大
+-- RefCameraDistance 建议设成「默认视角下的相机距离(cm)」，此时飘字正好是原始大小
 BPWidget_FloatText.RefCameraDistance = 400
--- 缩放下限：拉得再远也不会小于这个倍数（避免飘字小到看不清）
+-- 缩放夹取上下限：避免拉到极近时糊脸、拉到极远时小到看不清
 BPWidget_FloatText.MinDistanceScale = 0.5
+BPWidget_FloatText.MaxDistanceScale = 2
+-- 调试开关：首条飘字打印一次当前相机距离，用于校准 RefCameraDistance（校准完可置 false）
+BPWidget_FloatText.LogCameraDistanceOnce = true
 -- BP 动画缺失时的兜底时长（秒）
 BPWidget_FloatText.DefaultDuration = 1
 
@@ -113,8 +116,14 @@ function BPWidget_FloatText:UpdatePosition()
         self.bHiddenByCamera = false
         self:SetVisibility(ESlateVisibility.HitTestInvisible)
     end
-    -- 相机距离 → 缩放系数（只在拉远时缩小，近处不放大）
+    -- 相机距离 → 缩放系数（拉远变小、拉近变大）
     local DistanceScale = self:CalcDistanceScale(CameraDistance)
+    -- 调试：首条飘字打印一次当前相机距离，用来把 RefCameraDistance 校准成默认视角的距离（校准完可置 false）
+    if BPWidget_FloatText.LogCameraDistanceOnce and CameraDistance then
+        BPWidget_FloatText.LogCameraDistanceOnce = false
+        ugcprint(string.format("[BPWidget_FloatText] 当前相机距离 %.0fcm（RefCameraDistance=%s），默认视角下等于它即原始大小",
+            CameraDistance, tostring(self.RefCameraDistance)))
+    end
     self:SetRenderScale(Vector2D.New(self.TextScale * DistanceScale, self.TextScale * DistanceScale))
     -- 世界坐标 → 屏幕坐标（返回值已是控件坐标）
     local ScreenPosition = UGCWidgetUtility.ProjectWorldLocationToWidgetPosition(WorldLocation)
@@ -137,7 +146,7 @@ function BPWidget_FloatText:UpdatePosition()
         false)
 end
 
--- 相机距离 → 缩放系数：距离 ≤ RefCameraDistance 时返回 1（不放大），超过后按反比缩小并夹取下限
+-- 相机距离 → 缩放系数：以 RefCameraDistance 为基准反比缩放（拉远变小、拉近变大），并夹取上下限
 function BPWidget_FloatText:CalcDistanceScale(CameraDistance)
     if CameraDistance == nil or CameraDistance <= 0 then
         return 1
@@ -147,12 +156,13 @@ function BPWidget_FloatText:CalcDistanceScale(CameraDistance)
         return 1
     end
     local Scale = Ref / CameraDistance
-    if Scale > 1 then
-        return 1
-    end
     local MinScale = self.MinDistanceScale or 0.5
+    local MaxScale = self.MaxDistanceScale or 2
     if Scale < MinScale then
         return MinScale
+    end
+    if Scale > MaxScale then
+        return MaxScale
     end
     return Scale
 end
