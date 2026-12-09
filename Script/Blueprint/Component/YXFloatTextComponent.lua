@@ -5,24 +5,26 @@ local YXFloatTextComponent = {}
 -- 飘字 Widget 资源路径
 YXFloatTextComponent.WidgetClassPath = 'Asset/UI/BPWidget_FloatText.BPWidget_FloatText_C'
 
--- 锚点高度（相对角色脚部，cm）：
+-- 锚点高度（相对角色脚部，cm）：所有飘字都从这一点往外扩散，形成 V 形
 --   角色脚部
---      │  HeadHeight(100)
+--      │  HeadHeight(50，约胸口高度)
 --      ▼
---   角色头部
+--   角色胸口
 --      │  AboveHeadOffset
 --      ▼
---   飘字锚点（约头部位置）
+--   飘字锚点（V 形的顶点）
 YXFloatTextComponent.HeadHeight = 50
 YXFloatTextComponent.AboveHeadOffset = 0
 
--- 多条飘字同屏时的横向错开间距（屏幕像素）
-YXFloatTextComponent.OverlapSpacing = 60
+-- V 形扩散的横向展开量（屏幕像素）：每条飘字终点相对角色的横向偏移
+YXFloatTextComponent.SpreadSpacing = 45
 -- 同屏最大飘字数量（超出时强制结束最早的一条）
 YXFloatTextComponent.MaxVisibleCount = 6
--- 横向错开槽位偏移序列（乘 OverlapSpacing），长度需 >= MaxVisibleCount
+-- 扩散槽位序列（乘 SpreadSpacing；正数向右、负数向左、0 为垂直向上），长度需 >= MaxVisibleCount
 YXFloatTextComponent.SlotOffsetRanks = { 0, 1, -1, 2, -2, 3 }
 
+--- 引擎回调：初始化飘字列表与槽位表，并把自身登记到 Owner 上（PC.YXFloatTextComponent）
+--- 执行端：双端可用（DS 上不创建 Widget，仅客户端真正有表现）
 function YXFloatTextComponent:ReceiveBeginPlay()
     YXFloatTextComponent.SuperClass.ReceiveBeginPlay(self)
     -- 注意：实例级数据必须在这里初始化，不能放在类定义处（否则多个实例共享同一份数据会互相污染）
@@ -34,6 +36,8 @@ function YXFloatTextComponent:ReceiveBeginPlay()
     end
 end
 
+--- 引擎回调：销毁全部存活飘字并清空列表，避免组件结束时残留 Widget
+--- 执行端：双端可用
 function YXFloatTextComponent:ReceiveEndPlay()
     if self.ActiveFloatTexts then
         for _, Widget in pairs(self.ActiveFloatTexts) do
@@ -45,8 +49,10 @@ function YXFloatTextComponent:ReceiveEndPlay()
     YXFloatTextComponent.SuperClass.ReceiveEndPlay(self)
 end
 
--- 在拥有该组件的角色头顶弹出一条飘字（纯客户端 UI，DS 上自动跳过）
--- 用法示例：PC.YXFloatTextComponent:ShowFloatText("+0.05 速度")
+--- 在拥有该组件的角色头顶弹出一条飘字（纯客户端 UI，DS 上自动跳过）
+--- 用法示例：PC.YXFloatTextComponent:ShowFloatText("+0.05 速度")
+--- 执行端：仅客户端（没有本地玩家时直接返回）
+---@param InText string 飘字内容
 function YXFloatTextComponent:ShowFloatText(InText)
     -- 没有本地玩家（DS 服务器）时不创建
     if UGCGameSystem.GetLocalPlayerController() == nil then
@@ -82,15 +88,17 @@ function YXFloatTextComponent:ShowFloatText(InText)
             Widget:AddToViewport(1000)
             -- 槽位在回调里分配，同帧连发也能拿到不同槽位
             local SlotIndex = self:GetFreeSlotIndex()
-            local OverlapOffsetX = self.SlotOffsetRanks[SlotIndex] * self.OverlapSpacing
-            Widget:InitFloatText(AnchorActor, HeightOffset, OverlapOffsetX, InText,
+            local SpreadOffsetX = self.SlotOffsetRanks[SlotIndex] * self.SpreadSpacing
+            Widget:InitFloatText(AnchorActor, HeightOffset, SpreadOffsetX, InText,
                 function (InWidget) self:FinishFloatText(InWidget) end)
             table.insert(self.ActiveFloatTexts, Widget)
             self.WidgetSlots[Widget] = SlotIndex
         end)
 end
 
--- 获取锚点 Actor：Owner 是 PlayerController 时返回其 Pawn，否则返回 Owner 本身
+--- 获取锚点 Actor：Owner 是 PlayerController 时返回其 Pawn，否则返回 Owner 本身
+--- 执行端：仅客户端（飘字链路内部调用）
+---@return AActor|nil 锚点 Actor，取不到返回 nil
 function YXFloatTextComponent:GetAnchorActor()
     local Owner = self:GetOwner()
     if Owner == nil then
@@ -100,7 +108,9 @@ function YXFloatTextComponent:GetAnchorActor()
     return Pawn or Owner
 end
 
--- 找一个未被占用的横向错开槽位（1 ~ MaxVisibleCount）
+--- 找一个未被占用的横向错开槽位（1 ~ MaxVisibleCount）
+--- 执行端：仅客户端
+---@return number 槽位序号
 function YXFloatTextComponent:GetFreeSlotIndex()
     if self.WidgetSlots == nil then
         return 1
@@ -117,7 +127,9 @@ function YXFloatTextComponent:GetFreeSlotIndex()
     return 1  -- 理论上不会走到这里（同屏数量有上限）
 end
 
--- 飘字播放结束（Widget 回调）或被超限淘汰时调用，回收 Widget 并释放槽位
+--- 飘字播放结束（Widget 回调）或被超限淘汰时调用，回收 Widget 并释放槽位
+--- 执行端：仅客户端
+---@param Widget UUserWidget 要结束的飘字控件
 function YXFloatTextComponent:FinishFloatText(Widget)
     if Widget == nil or self.ActiveFloatTexts == nil then
         return
@@ -132,6 +144,9 @@ function YXFloatTextComponent:FinishFloatText(Widget)
     self:DestroyFloatTextWidget(Widget)
 end
 
+--- 停止并销毁单个飘字 Widget（先移出视口再销毁）
+--- 执行端：仅客户端
+---@param Widget UUserWidget 要销毁的飘字控件
 function YXFloatTextComponent:DestroyFloatTextWidget(Widget)
     if Widget == nil then
         return

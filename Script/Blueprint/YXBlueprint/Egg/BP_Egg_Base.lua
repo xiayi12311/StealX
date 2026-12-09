@@ -74,6 +74,8 @@ BP_Egg_Base.EggScale = 1
 -- 网格缓存：路径 -> UStaticMesh，同一路径只 LoadObject 一次
 BP_Egg_Base.MeshCache = {}
 
+--- 引擎回调：服务端读蛋表配置并置为 Free 状态；客户端补一次网格与缩放（初始复制不一定触发 OnRep）
+--- 执行端：双端可用
 function BP_Egg_Base:ReceiveBeginPlay()
     BP_Egg_Base.SuperClass.ReceiveBeginPlay(self)
     if UGCGameSystem.IsServer() then
@@ -90,27 +92,38 @@ function BP_Egg_Base:ReceiveBeginPlay()
     end
 end
 
+--- 引擎回调：每帧驱动客户端的孵化倒计时显示
+--- 执行端：双端可用（倒计时打印只在客户端生效）
+---@param DeltaTime number 帧间隔（秒）
 function BP_Egg_Base:ReceiveTick(DeltaTime)
     BP_Egg_Base.SuperClass.ReceiveTick(self, DeltaTime)
     self:TickIncubateScreen(DeltaTime)
 end
 
+--- 引擎回调：销毁前清掉孵化计时器，避免到点在失效对象上生成宠物
+--- 执行端：双端可用
 function BP_Egg_Base:ReceiveEndPlay()
     -- 蛋在孵化途中被销毁时，必须把计时器一并清掉，否则到点会在失效对象上生成宠物
     self:StopIncubateTimer()
     BP_Egg_Base.SuperClass.ReceiveEndPlay(self)
 end
 
+--- 声明需要网络复制的属性（服务端写、客户端收）
+--- 执行端：双端可用（引擎在类注册时调用）
+---@return string 复制属性名列表
 function BP_Egg_Base:GetReplicatedProperties()
     return "EggState", "IncubateTime", "HolderKey", "EggMeshPath", "EggScale"
 end
 
+--- 声明本类可用的服务端 RPC（当前没有）
+--- 执行端：双端可用（引擎在类注册时调用）
 function BP_Egg_Base:GetAvailableServerRPCs()
     return
 end
 
 -- ⭐ 表数据 ⭐
--- 按蛋Actor上配置的EggTypeID读取蛋表配置行
+--- 按蛋 Actor 上配置的 EggTypeID 读取蛋表配置行，并据此随机体重、设置外观
+--- 执行端：仅服务端
 function BP_Egg_Base:LoadConfig()
     local TableData = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(self.EggTablePath))
     if TableData == nil then
@@ -146,8 +159,10 @@ function BP_Egg_Base:LoadConfig()
     self:SetEggScale(self.Config.Scale)
 end
 
--- 运行时生成的蛋用：先写入蛋种 ID，再重新读一次表配置。
--- 蛋的 BeginPlay 早于外部对 EggTypeID 的赋值，光靠 BeginPlay 里的 LoadConfig 读不到配置。
+--- 运行时生成的蛋用：先写入蛋种 ID，再重新读一次表配置
+--- 蛋的 BeginPlay 早于外部对 EggTypeID 的赋值，光靠 BeginPlay 里的 LoadConfig 读不到配置
+--- 执行端：仅服务端
+---@param EggTypeID number 蛋种 ID（蛋表的 TypeID / ID）
 function BP_Egg_Base:InitEggType(EggTypeID)
     if not UGCGameSystem.IsServer() then
         return
@@ -159,14 +174,17 @@ function BP_Egg_Base:InitEggType(EggTypeID)
 end
 
 -- ⭐ 外观：按蛋表 MeshPath 换静态网格 ⭐
--- 换网格（SetStaticMesh）不参与网络复制，所以路径本身走复制属性 EggMeshPath：
--- 服务端写路径并先在本端换好，客户端收到后在 OnRep_EggMeshPath 里各自换一次。
--- 规范化资源路径：表里可以直接粘编辑器复制出来的引用文本，三种写法都支持
---   1) UGCGameSystem.GetUGCResourcesFullPath('Asset/Mesh/Aote/aoteman_0.aoteman_0')
---   2) '/Game/Arts_Timeliness/CG007_GZchick/Blueprints/eggstaticmesh.eggstaticmesh'
---   3) Asset/Mesh/Aote/aoteman_0.aoteman_0（项目习惯的相对路径）
--- 带引号的一律先取出引号内的路径本体（顺带兼容 Blueprint'/Game/...' 这类带类名前缀的复制引用），
--- 再按是否以 / 开头区分：/Game/... 是和平精英目录资源、原样使用；其余按本工程资源补前缀
+--- 换网格（SetStaticMesh）不参与网络复制，所以路径本身走复制属性 EggMeshPath：
+--- 服务端写路径并先在本端换好，客户端收到后在 OnRep_EggMeshPath 里各自换一次
+--- 规范化资源路径：表里可以直接粘编辑器复制出来的引用文本，三种写法都支持
+---   1) UGCGameSystem.GetUGCResourcesFullPath('Asset/Mesh/Aote/aoteman_0.aoteman_0')
+---   2) '/Game/Arts_Timeliness/CG007_GZchick/Blueprints/eggstaticmesh.eggstaticmesh'
+---   3) Asset/Mesh/Aote/aoteman_0.aoteman_0（项目习惯的相对路径）
+--- 带引号的一律先取出引号内的路径本体（顺带兼容 Blueprint'/Game/...' 这类带类名前缀的复制引用），
+--- 再按是否以 / 开头区分：/Game/... 是和平精英目录资源、原样使用；其余按本工程资源补前缀
+--- 执行端：双端可用（服务端写路径与客户端 OnRep 都走这里）
+---@param Path string|nil 表里填的原始路径
+---@return string|nil 规范化后的完整路径，空/无效返回 nil
 local function NormalizeAssetPath(Path)
     if Path == nil then
         return nil
@@ -192,7 +210,10 @@ local function NormalizeAssetPath(Path)
     return P
 end
 
--- 服务端：写入蛋的网格路径并立即在本端换好；表里没配则什么都不做（保持蓝图默认网格）
+--- 写入蛋的网格路径并立即在本端换好；表里没配则什么都不做（保持蓝图默认网格）
+--- 执行端：仅服务端
+---@param MeshPath string|nil 蛋表 MeshPath
+---@return boolean 换网格成功为 true
 function BP_Egg_Base:SetEggMeshPath(MeshPath)
     if not UGCGameSystem.IsServer() then
         return false
@@ -207,7 +228,10 @@ function BP_Egg_Base:SetEggMeshPath(MeshPath)
     return self:ApplyEggMesh(Path)
 end
 
--- 换网格（服务端/客户端都会调用）：同一路径只加载一次
+--- 换网格（服务端/客户端都会调用）：同一路径只加载一次，换完做枢轴校正
+--- 执行端：双端可用
+---@param MeshPath string|nil 网格资源路径
+---@return boolean 换网格成功为 true
 function BP_Egg_Base:ApplyEggMesh(MeshPath)
     if self.StaticMesh == nil then
         return false
@@ -233,9 +257,12 @@ function BP_Egg_Base:ApplyEggMesh(MeshPath)
     return true
 end
 
--- 把网格的「底部中心」对到 Actor 原点。
--- 蛋表里的模型来源不同，枢轴位置和基准点都不一样：不校正就会陷地/悬空、抱在头顶的位置也不对。
--- 只调网格组件的相对位置，Actor 位置公式（CarryOffsetZ / DropGroundOffsetZ）保持原有语义。
+--- 把网格的「底部中心」对到 Actor 原点
+--- 蛋表里的模型来源不同，枢轴位置和基准点都不一样：不校正就会陷地/悬空、抱在头顶的位置也不对
+--- 只调网格组件的相对位置，Actor 位置公式（CarryOffsetZ / DropGroundOffsetZ）保持原有语义
+--- 执行端：双端可用
+---@param Mesh UStaticMesh 已换上的静态网格
+---@return boolean 校正成功为 true
 function BP_Egg_Base:AlignMeshToPivot(Mesh)
     if self.StaticMesh == nil then
         return false
@@ -255,15 +282,19 @@ function BP_Egg_Base:AlignMeshToPivot(Mesh)
     return true
 end
 
--- 客户端：网格路径同步过来后换网格
+--- 网格路径同步过来后换网格
+--- 执行端：仅客户端（复制属性回调）
 function BP_Egg_Base:OnRep_EggMeshPath()
     self:ApplyEggMesh(self.EggMeshPath)
 end
 
 -- ⭐ 外观缩放：按蛋表 Scale 做 XYZ 统一缩放 ⭐
 
--- 服务端：写入蛋的缩放值并立即在本端生效；表里没配或填了 0/负数按 1 处理
--- （缩放 0 会让蛋隐形、碰撞也退化，不能照搬）
+--- 写入蛋的缩放值并立即在本端生效；表里没配或填了 0/负数按 1 处理
+--- （缩放 0 会让蛋隐形、碰撞也退化，不能照搬）
+--- 执行端：仅服务端
+---@param Scale number 蛋表 Scale
+---@return boolean 恒为 true
 function BP_Egg_Base:SetEggScale(Scale)
     if not UGCGameSystem.IsServer() then
         return false
@@ -283,9 +314,12 @@ function BP_Egg_Base:SetEggScale(Scale)
     return true
 end
 
--- 应用 XYZ 统一缩放（服务端/客户端都会调用）
--- 用 Actor 缩放而不是网格组件的相对缩放：Actor 缩放会连带缩放网格的相对偏移，
--- 这样 AlignMeshToPivot 的「底部对齐原点」在任意缩放下依然成立
+--- 应用 XYZ 统一缩放（服务端/客户端都会调用）
+--- 用 Actor 缩放而不是网格组件的相对缩放：Actor 缩放会连带缩放网格的相对偏移，
+--- 这样 AlignMeshToPivot 的「底部对齐原点」在任意缩放下依然成立
+--- 执行端：双端可用
+---@param Scale number 缩放值（非正按 1 处理）
+---@return boolean 恒为 true
 function BP_Egg_Base:ApplyEggScale(Scale)
     local S = tonumber(Scale)
     if S == nil or S <= 0 then
@@ -296,13 +330,17 @@ function BP_Egg_Base:ApplyEggScale(Scale)
     return true
 end
 
--- 客户端：缩放值同步过来后应用
+--- 缩放值同步过来后应用
+--- 执行端：仅客户端（复制属性回调）
 function BP_Egg_Base:OnRep_EggScale()
     self:ApplyEggScale(self.EggScale)
 end
 
--- 在基准体重上随机一个浮动系数：系数 = MinScale + (MaxScale - MinScale) * RandomFloat()^BiasExp
--- BiasExp > 1 时结果偏向MinScale，即偏小、大蛋稀有
+--- 在基准体重上随机一个浮动系数：系数 = MinScale + (MaxScale - MinScale) * RandomFloat()^BiasExp
+--- BiasExp > 1 时结果偏向 MinScale，即偏小、大蛋稀有
+--- 执行端：仅服务端（读表配置时调用）
+---@param BaseWeight number 表内基准体重
+---@return number 随机后的体重
 function BP_Egg_Base:RollWeight(BaseWeight)
     local MinScale = tonumber(self.RandMinScale) or 1
     local MaxScale = tonumber(self.RandMaxScale) or 1
@@ -321,7 +359,9 @@ function BP_Egg_Base:RollWeight(BaseWeight)
     return BaseWeight * Factor
 end
 
--- 取该蛋所属稀有度配置行
+--- 取该蛋所属稀有度配置行（按蛋配置里的 Rarity 匹配稀有度表）
+--- 执行端：双端可用（当前仅服务端读表时调用）
+---@return table|nil 稀有度配置行，取不到返回 nil
 function BP_Egg_Base:GetRarityRow()
     if self.Config == nil then
         return nil
@@ -342,6 +382,9 @@ function BP_Egg_Base:GetRarityRow()
 end
 
 -- ⭐ 状态 ⭐
+--- 切换蛋状态（Free / Held / Incubating），状态是同步属性，客户端会自动收到
+--- 执行端：仅服务端
+---@param NewState number 目标状态（STATE_FREE / STATE_HELD / STATE_INCUBATING）
 function BP_Egg_Base:SetState(NewState)
     if not UGCGameSystem.IsServer() then
         return
@@ -351,47 +394,67 @@ function BP_Egg_Base:SetState(NewState)
     ugcprint("[BP_Egg_Base] EggTypeID=" .. tostring(self.EggTypeID) .. " 状态切换为 " .. tostring(NewState))
 end
 
+--- 蛋是否处于 Free 状态（在地上，任何玩家可拾取）
+--- 执行端：双端可用
+---@return boolean 是 Free 为 true
 function BP_Egg_Base:IsFree()
     return self.EggState == self.STATE_FREE
 end
 
+--- 蛋是否处于 Held 状态（被玩家持有）
+--- 执行端：双端可用
+---@return boolean 是 Held 为 true
 function BP_Egg_Base:IsHeld()
     return self.EggState == self.STATE_HELD
 end
 
+--- 蛋是否处于 Incubating 状态（孵化中，放下后不可取回）
+--- 执行端：双端可用
+---@return boolean 孵化中为 true
 function BP_Egg_Base:IsIncubating()
     return self.EggState == self.STATE_INCUBATING
 end
 
 -- ⭐ 属性同步回调 ⭐
+--- 蛋状态同步到客户端后的回调（当前只打日志）
+--- 执行端：仅客户端（复制属性回调）
 function BP_Egg_Base:OnRep_EggState()
     ugcprint("[BP_Egg_Base] OnRep_EggState " .. tostring(self.EggState))
 end
 
--- 孵化总时长同步到客户端：作为客户端本地倒计时的起点
+--- 孵化总时长同步到客户端：作为客户端本地倒计时的起点
+--- 执行端：仅客户端（复制属性回调）
 function BP_Egg_Base:OnRep_IncubateTime()
     self.ClientIncubateRemain = tonumber(self.IncubateTime) or 0
 end
 
--- 持有者变更（客户端用于抑制描边，无需额外表现）
+--- 持有者变更回调（客户端用于抑制描边，无需额外表现）
+--- 执行端：仅客户端（复制属性回调）
 function BP_Egg_Base:OnRep_HolderKey()
 
 end
 
--- 是否被指定玩家持有
+--- 是否被指定玩家持有
+--- 执行端：双端可用
+---@param PlayerKey number 玩家 PlayerKey
+---@return boolean 被该玩家持有为 true
 function BP_Egg_Base:IsHeldByKey(PlayerKey)
     local Holder = tonumber(self.HolderKey) or 0
 
     return Holder ~= 0 and Holder == tonumber(PlayerKey)
 end
 
--- 是否已被某玩家占用（有持有者）；用于拾取判定的加固
+--- 是否已被某玩家占用（有持有者）；用于拾取判定的加固
+--- 执行端：双端可用
+---@return boolean 有持有者为 true
 function BP_Egg_Base:IsOccupied()
     return (tonumber(self.HolderKey) or 0) ~= 0
 end
 
 -- ⭐ 孵化剩余时间显示（仅客户端；UGCDebugSystem.PrintToScreen 只在客户端生效）⭐
--- 每帧打印一条（默认 Duration=0 只保持一帧），屏幕左上角始终显示当前剩余时间
+--- 每帧打印一条（默认 Duration=0 只保持一帧），屏幕左上角始终显示当前剩余时间
+--- 执行端：仅客户端（UGCDebugSystem.PrintToScreen 只在客户端生效）
+---@param DeltaTime number 帧间隔（秒）
 function BP_Egg_Base:TickIncubateScreen(DeltaTime)
     if UGCGameSystem.IsServer() then
         return
@@ -421,7 +484,10 @@ function BP_Egg_Base:TickIncubateScreen(DeltaTime)
 end
 
 -- ⭐ 拾取/放下（仅服务端） ⭐
--- 被玩家拾取：蛋附着到玩家身上（头顶携带），进入Held状态
+--- 被玩家拾取：蛋附着到玩家身上（头顶携带），进入 Held 状态
+--- 执行端：仅服务端
+---@param Pawn UGCPlayerPawn 拾取者
+---@return boolean 拾取成功为 true
 function BP_Egg_Base:PickUpByPawn(Pawn)
     if not UGCGameSystem.IsServer() then
         return false
@@ -456,8 +522,10 @@ function BP_Egg_Base:PickUpByPawn(Pawn)
     return true
 end
 
--- 放下蛋：脱离携带并贴到角色脚下的地面，回到 Free 状态
--- bSkipSettle = true 时不结算落点（孵化流程用：蛋要留在玩家脚下开始孵化，不能被传回生成点）
+--- 放下蛋：脱离携带并贴到角色脚下的地面，回到 Free 状态
+--- 执行端：仅服务端
+---@param Pawn UGCPlayerPawn 放下者（无效时只脱离携带，不改位置）
+---@param bSkipSettle boolean|nil 为 true 时不结算落点（孵化流程用，蛋留在玩家脚下）
 function BP_Egg_Base:DropByPawn(Pawn, bSkipSettle)
     if not UGCGameSystem.IsServer() then
         return
@@ -496,10 +564,12 @@ function BP_Egg_Base:DropByPawn(Pawn, bSkipSettle)
 end
 
 -- ⭐ 落点结算（唯一对外接口，仅服务端）⭐
--- 由「生成这颗蛋的点位」决定落点：
---   落点在 AreaID 对应的区域盒内 → 传回原生成点；否则留在原地。
--- 返回 true 表示已传回生成点；不是点位生成的蛋（没有 EggSpawnArea）直接返回 false，不改动位置。
--- 普通放下 / 死亡掉落都会自动走到这里；其他玩法需要重算时也可直接调。
+--- 由「生成这颗蛋的点位」决定落点：
+---   落点在 AreaID 对应的区域盒内 → 传回原生成点；否则留在原地
+--- 不是点位生成的蛋（没有 EggSpawnArea）直接返回 false，不改动位置
+--- 普通放下 / 死亡掉落都会自动走到这里；其他玩法需要重算时也可直接调
+--- 执行端：仅服务端
+---@return boolean 已传回生成点为 true
 function BP_Egg_Base:SettleDroppedEgg()
     if not UGCGameSystem.IsServer() then
         return false
@@ -513,9 +583,10 @@ function BP_Egg_Base:SettleDroppedEgg()
     return SpawnArea:ResolveDroppedEgg(self) == true
 end
 
--- 就地释放：脱离携带、清空持有者并回到Free状态（保持在当前位置）
--- 用于持有者异常离开（掉线/PC 销毁）且没有可用Pawn落脚的情形，避免蛋被“幽灵持有”而无人可拾
--- 落点同样按区域结算，按脱离附着时的当前坐标判（没有 Pawn 可落脚，不贴地面）
+--- 就地释放：脱离携带、清空持有者并回到 Free 状态（保持在当前位置）
+--- 用于持有者异常离开（掉线/PC 销毁）且没有可用 Pawn 落脚的情形，避免蛋被“幽灵持有”而无人可拾
+--- 落点同样按区域结算，按脱离附着时的当前坐标判（没有 Pawn 可落脚，不贴地面）
+--- 执行端：仅服务端
 function BP_Egg_Base:ReleaseInPlace()
     if not UGCGameSystem.IsServer() then
         return
@@ -538,8 +609,10 @@ function BP_Egg_Base:ReleaseInPlace()
 end
 
 -- ⭐ 孵化（仅服务端） ⭐
--- 由「在自家领地内放下蛋」触发（GM 指令为绕过领地限制的测试手段）
--- OwnerKey：孵化主人（领地主人）的玩家 Key，用于给孵化出的宠物记录归属
+--- 由「在自家领地内放下蛋」触发（GM 指令为绕过领地限制的测试手段）
+--- 开始孵化并起一个一次性计时器，到点生成宠物
+--- 执行端：仅服务端
+---@param OwnerKey number 孵化主人（领地主人）的玩家 Key，用于给宠物记录归属
 function BP_Egg_Base:StartIncubate(OwnerKey)
     if not UGCGameSystem.IsServer() then
         return
@@ -561,7 +634,8 @@ function BP_Egg_Base:StartIncubate(OwnerKey)
     end, false)
 end
 
--- 停止孵化计时器（蛋销毁、或重复开始孵化前调用）
+--- 停止孵化计时器（蛋销毁、或重复开始孵化前调用）
+--- 执行端：双端可用（计时器只在服务端创建，客户端调用为空操作）
 function BP_Egg_Base:StopIncubateTimer()
     if self.IncubateTimerHandle ~= nil then
         UGCTimerUtility.RemoveLuaTimer(self.IncubateTimerHandle)
@@ -569,7 +643,9 @@ function BP_Egg_Base:StopIncubateTimer()
     end
 end
 
--- 孵化时间 = 稀有度基础时间 × (随机体重 / 体重基准)
+--- 孵化时间 = 稀有度基础时间 × (随机体重 / 体重基准)
+--- 执行端：仅服务端
+---@return number 孵化总时长（秒）
 function BP_Egg_Base:CalcIncubateTime()
     local Weight = tonumber(self.Weight) or 1
     local RarityRow = self:GetRarityRow()
@@ -578,7 +654,9 @@ function BP_Egg_Base:CalcIncubateTime()
     return BaseTime * (Weight / (tonumber(self.WeightBase) or 1))
 end
 
--- 宠物体型 = 随机体重 × 稀有度体型系数
+--- 宠物体型 = 随机体重 × 稀有度体型系数
+--- 执行端：仅服务端
+---@return number 宠物的 XYZ 统一缩放
 function BP_Egg_Base:CalcPetScale()
     local Weight = tonumber(self.Weight) or 1
     local RarityRow = self:GetRarityRow()
@@ -587,6 +665,8 @@ function BP_Egg_Base:CalcPetScale()
     return Weight * Coef
 end
 
+--- 孵化到点：停计时器、生成宠物并销毁蛋（蛋已失效时只清理不生成）
+--- 执行端：仅服务端
 function BP_Egg_Base:FinishIncubate()
     if not UGCGameSystem.IsServer() then
         return
@@ -604,7 +684,8 @@ function BP_Egg_Base:FinishIncubate()
     UGCActorComponentUtility.DestroyActor(self)
 end
 
--- 生成宠物（占位BP，路径由蛋表PetClassPath指定，后补造型时改表即可）
+--- 生成宠物（占位 BP，路径由蛋表 PetClass 指定，后补造型时改表即可），并写入归属 OwnerKey
+--- 执行端：仅服务端
 function BP_Egg_Base:SpawnPet()
     if self.Config == nil then
         ugcprint("[BP_Egg_Base] 没有蛋配置，无法生成宠物 EggTypeID=" .. tostring(self.EggTypeID))

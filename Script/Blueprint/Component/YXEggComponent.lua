@@ -23,6 +23,8 @@ YXEggComponent.OutlineThickness = 3                          -- 描边粗细
 YXEggComponent.OutlineColor = {A = 1, B = 1, G = 1, R = 1}   -- 白色
 YXEggComponent.OutlineInterval = 0.2                         -- 检索最近蛋的间隔（秒）
 
+--- 引擎回调：客户端初始化描边状态并启动「最近可拾取蛋」的描边刷新定时器
+--- 执行端：双端可用（描边定时器仅在客户端创建）
 function YXEggComponent:ReceiveBeginPlay()
     YXEggComponent.SuperClass.ReceiveBeginPlay(self)
     if not UGCGameSystem.IsServer() then
@@ -34,6 +36,8 @@ function YXEggComponent:ReceiveBeginPlay()
     end
 end
 
+--- 引擎回调：服务端释放持有的蛋，双端清理描边与定时器
+--- 执行端：双端可用
 function YXEggComponent:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
         -- 玩家离开/掉线/PC 销毁时释放持有的蛋，避免蛋被“幽灵持有”而无人可拾
@@ -44,7 +48,8 @@ function YXEggComponent:ReceiveEndPlay()
     YXEggComponent.SuperClass.ReceiveEndPlay(self)
 end
 
--- 玩家离开时释放持有的蛋（仅服务端）
+--- 玩家离开时释放持有的蛋：角色仍可用则正常落地，已销毁则就地释放
+--- 执行端：仅服务端
 function YXEggComponent:ReleaseHeldEggOnLeave()
     local Egg = self:FindMyHeldEgg()
     if Egg == nil then
@@ -61,7 +66,8 @@ function YXEggComponent:ReleaseHeldEggOnLeave()
     ugcprint("[YXEggComponent] 玩家离开，已释放持有的蛋")
 end
 
--- 停止描边刷新定时器
+--- 停止描边刷新定时器
+--- 执行端：双端可用（定时器只在客户端创建，服务端调用为空操作）
 function YXEggComponent:CleanupOutline()
     if self.OutlineTimerHandle ~= nil then
         UGCTimerUtility.RemoveLuaTimer(self.OutlineTimerHandle)
@@ -70,10 +76,16 @@ function YXEggComponent:CleanupOutline()
 end
 
 -- ⭐ 玩家查询 ⭐
+--- 取本组件所属的 PlayerController（即组件 Owner）
+--- 执行端：双端可用
+---@return UGCPlayerController|nil Owner 不是 PC 时返回 nil
 function YXEggComponent:GetOwnerController()
     return self:GetOwner()
 end
 
+--- 取本组件所属玩家的当前 Pawn
+--- 执行端：双端可用
+---@return UGCPlayerPawn|nil 取不到返回 nil
 function YXEggComponent:GetOwnerPawn()
     local Controller = self:GetOwnerController()
     if Controller == nil then
@@ -83,9 +95,11 @@ function YXEggComponent:GetOwnerPawn()
     return UGCGameSystem.GetPlayerPawnByPlayerController(Controller)
 end
 
--- 本组件所属玩家的 PlayerKey（服务器&客户端可用；无效返回 nil）
--- 同一个 PC 的 Key 不会变，因此把最近一次解析到的 Key 记下来：
--- 玩家离开时 Pawn / PlayerState 可能已先销毁、取不到 Key，靠这个兜底才能找回要释放的蛋
+--- 本组件所属玩家的 PlayerKey（服务器&客户端可用；无效返回 nil）
+--- 同一个 PC 的 Key 不会变，因此把最近一次解析到的 Key 记下来：
+--- 玩家离开时 Pawn / PlayerState 可能已先销毁、取不到 Key，靠这个兜底才能找回要释放的蛋
+--- 执行端：双端可用
+---@return number|nil PlayerKey，取不到返回 nil
 function YXEggComponent:GetOwnerPlayerKey()
     local Controller = self:GetOwnerController()
     if Controller ~= nil then
@@ -100,8 +114,10 @@ function YXEggComponent:GetOwnerPlayerKey()
 end
 
 -- ⭐ 持有关系（唯一真相在蛋上）⭐
--- 本玩家当前持有的蛋：直接按蛋同步过来的 HolderKey 反查，组件不再缓存“手上有没有蛋”
--- （缓存会和蛋状态各说各话，出现“卡在已持有”或“幽灵持有”）
+--- 本玩家当前持有的蛋：直接按蛋同步过来的 HolderKey 反查，组件不再缓存“手上有没有蛋”
+--- （缓存会和蛋状态各说各话，出现“卡在已持有”或“幽灵持有”）
+--- 执行端：双端可用
+---@return BP_Egg_Base|nil 当前持有的蛋，没有返回 nil
 function YXEggComponent:FindMyHeldEgg()
     local MyKey = self:GetOwnerPlayerKey()
     if MyKey == nil then
@@ -119,7 +135,10 @@ function YXEggComponent:FindMyHeldEgg()
     return self:FindHeldEggByKey(MyKey)
 end
 
--- 查找被指定玩家持有的蛋
+--- 查找被指定玩家持有的蛋
+--- 执行端：双端可用
+---@param PlayerKey number 目标玩家的 PlayerKey
+---@return BP_Egg_Base|nil 该玩家持有的蛋，没有返回 nil
 function YXEggComponent:FindHeldEggByKey(PlayerKey)
     if PlayerKey == nil then
         return nil
@@ -140,7 +159,9 @@ function YXEggComponent:FindHeldEggByKey(PlayerKey)
 end
 
 -- ⭐ 节流（仅服务端）⭐
--- C2S 请求可被客户端刷包，服务端按 ActionInterval 限制同一玩家的操作频率
+--- C2S 请求可被客户端刷包，服务端按 ActionInterval 限制同一玩家的操作频率
+--- 执行端：仅服务端
+---@return boolean 通过节流（可以执行）为 true
 function YXEggComponent:PassActionInterval()
     local Now = UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())
     if Now == nil then
@@ -156,7 +177,9 @@ function YXEggComponent:PassActionInterval()
     return true
 end
 
--- 蛋蓝图类（缓存一次，避免每次查询都 LoadClass）
+--- 蛋蓝图类（缓存一次，避免每次查询都 LoadClass）
+--- 执行端：双端可用
+---@return UClass|nil 加载失败返回 nil
 function YXEggComponent:GetEggClass()
     if self.EggClass ~= nil then
         return self.EggClass
@@ -170,8 +193,10 @@ function YXEggComponent:GetEggClass()
     return self.EggClass
 end
 
--- 直接向场景查询所有蛋 Actor（不再依赖蛋主动注册到GameState）
--- 带短缓存：交互 UI(0.1s) 与描边(0.2s) 高频调用，合并成一次全场景检索
+--- 直接向场景查询所有蛋 Actor（不再依赖蛋主动注册到 GameState）
+--- 带短缓存：交互 UI(0.1s) 与描边(0.2s) 高频调用，合并成一次全场景检索
+--- 执行端：双端可用
+---@return table|nil 蛋 Actor 列表，类加载失败返回 nil
 function YXEggComponent:GetEggList()
     local Now = UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())
     if Now ~= nil and self.EggListCache ~= nil
@@ -190,7 +215,9 @@ function YXEggComponent:GetEggList()
     return EggList
 end
 
--- 查找距玩家最近、且可拾取（Free）的蛋；服务端拾取与客户端描边共用同一判定
+--- 查找距玩家最近、且可拾取（Free）的蛋；服务端拾取与客户端描边共用同一判定
+--- 执行端：双端可用
+---@return BP_Egg_Base|nil 最近的空闲蛋，范围内没有返回 nil
 function YXEggComponent:FindNearestFreeEgg()
     local Pawn = self:GetOwnerPawn()
     if Pawn == nil then
@@ -226,7 +253,9 @@ function YXEggComponent:FindNearestFreeEgg()
 end
 
 -- ⭐ 描边（仅客户端）：给最近可拾取的蛋加白色描边，让玩家知道会拾哪一个 ⭐
--- 描边只对本地玩家生效（客户端上存在所有玩家的 PC 副本，非本地的不处理）
+--- 刷新「最近可拾取蛋」的白色描边：只对本地玩家生效，已持有蛋时清掉描边
+--- 描边只对本地玩家生效（客户端上存在所有玩家的 PC 副本，非本地的不处理）
+--- 执行端：仅客户端（主机上 DrawOutline 不生效，直接跳过）
 function YXEggComponent:UpdateNearestEggOutline()
     -- 描边是纯客户端表现（DrawOutline 生效范围仅客户端）：主机上画不出来，跳过检索
     if UGCGameSystem.IsServer() then
@@ -255,7 +284,9 @@ function YXEggComponent:UpdateNearestEggOutline()
     end
 end
 
--- 本组件是否属于本机玩家（比较本地 PC 与本组件所属 PC）
+--- 本组件是否属于本机玩家（比较本地 PC 与本组件所属 PC）
+--- 执行端：仅客户端
+---@return boolean 属于本机玩家为 true
 function YXEggComponent:IsLocalPlayerComponent()
     local LocalController = UGCGameSystem.GetLocalPlayerController()
     if LocalController == nil then
@@ -265,7 +296,9 @@ function YXEggComponent:IsLocalPlayerComponent()
     return self:GetOwnerController() == LocalController
 end
 
--- 本地玩家当前是否已持有蛋（依据蛋同步过来的 HolderKey 判定）
+--- 本地玩家当前是否已持有蛋（依据蛋同步过来的 HolderKey 判定）
+--- 执行端：仅客户端
+---@return boolean 已持有为 true
 function YXEggComponent:IsLocalPlayerHoldingEgg()
     local MyKey = UGCGameSystem.GetLocalPlayerKey()
     if MyKey == nil then
@@ -275,8 +308,10 @@ function YXEggComponent:IsLocalPlayerHoldingEgg()
     return self:FindHeldEggByKey(MyKey) ~= nil
 end
 
--- 供交互UI查询（本机玩家组件的，主机也适用）的交互状态：
---   "Incubate"（已持有蛋且在自己领地内）/ "Drop"（已持有蛋）/ "Pick"（附近有可拾取蛋）/ "None"
+--- 供交互 UI 查询（本机玩家组件的，主机也适用）的交互状态
+--- 返回值："Incubate"（已持有蛋且在自己领地内）/ "Drop"（已持有蛋）/ "Pick"（附近有可拾取蛋）/ "None"
+--- 执行端：仅客户端（主机 Listen Server 同样适用）
+---@return string 交互状态枚举
 function YXEggComponent:GetInteractionState()
     -- 不能按 IsServer() 早退：主机（Listen Server）既是服务端又是本机玩家，
     -- 早退会让主机玩家永远拿不到状态、交互按钮不显示。只按「是否本机玩家组件」判断即可。
@@ -298,7 +333,8 @@ function YXEggComponent:GetInteractionState()
     return "None"
 end
 
--- 取消当前描边
+--- 取消当前描边（对已描边的蛋关掉描边并清空记录）
+--- 执行端：仅客户端
 function YXEggComponent:ClearOutline()
     local Egg = self.OutlinedEgg
     self.OutlinedEgg = nil
@@ -308,7 +344,9 @@ function YXEggComponent:ClearOutline()
 end
 
 -- ⭐ 死亡掉落（仅服务端）：玩家死亡时，把携带中的蛋放在玩家死亡的位置 ⭐
--- 由 UGCPlayerPawn:ChangeState 在进入死亡状态时调用（早于角色被销毁）
+--- 玩家死亡时把携带中的蛋放到死亡位置（早于角色被销毁，由 UGCPlayerPawn:ChangeState 调用）
+--- 执行端：仅服务端
+---@param DeathPawn UGCPlayerPawn 死亡的 Pawn（无效时蛋就地释放）
 function YXEggComponent:DropEggOnDeath(DeathPawn)
     if not UGCGameSystem.IsServer() then
         return
@@ -331,6 +369,8 @@ function YXEggComponent:DropEggOnDeath(DeathPawn)
 end
 
 -- ⭐ 拾取（仅服务端）：拾取附近最近的、未被持有的蛋 ⭐
+--- 拾取附近最近的、未被持有的蛋（服务端入口，交互按钮「拾取」触发）
+--- 执行端：仅服务端
 function YXEggComponent:TryPickEgg()
     ugcprint("[YXEggComponent] TryPickEgg")
     if not UGCGameSystem.IsServer() then
@@ -361,7 +401,10 @@ function YXEggComponent:TryPickEgg()
     end
 end
 
--- 服务端：落点是否在本玩家自己的领地范围内
+--- 落点是否在本玩家自己的领地范围内
+--- 执行端：仅服务端
+---@param Location Vector 待判定的世界坐标
+---@return boolean 在自家领地内为 true
 function YXEggComponent:IsDropInMyTerritory(Location)
     local Controller = self:GetOwnerController()
     if Controller == nil or Controller.YXTerritoryComponent == nil then
@@ -370,7 +413,9 @@ function YXEggComponent:IsDropInMyTerritory(Location)
     return Controller.YXTerritoryComponent:IsPositionInMyTerritory(Location)
 end
 
--- 客户端：本机玩家当前是否处于「自己的领地」范围内（交互按钮据此切换成“孵化”）
+--- 本机玩家当前是否处于「自己的领地」范围内（交互按钮据此切换成“孵化”）
+--- 执行端：仅客户端（主机 Listen Server 同样适用）
+---@return boolean 在自家领地内为 true
 function YXEggComponent:IsLocalPlayerInOwnTerritory()
     -- 同样不能按 IsServer() 早退：主机玩家也需要在自家领地内看到「孵化」按钮
     local Controller = self:GetOwnerController()
@@ -392,6 +437,8 @@ function YXEggComponent:IsLocalPlayerInOwnTerritory()
 end
 
 -- ⭐ 放下（仅服务端）：把当前携带的蛋放回地面（回到 Free，任何玩家可再拾取）⭐
+--- 把当前携带的蛋放回地面（回到 Free，任何玩家可再拾取）
+--- 执行端：仅服务端
 function YXEggComponent:TryDropEgg()
     if not UGCGameSystem.IsServer() then
         return
@@ -416,7 +463,8 @@ function YXEggComponent:TryDropEgg()
 end
 
 -- ⭐ 在自家领地内孵化（仅服务端，交互按钮「孵化」触发）⭐
--- 把当前携带的蛋放到脚下并开始孵化；落点必须在玩家自己的领地范围内，否则拒绝（蛋仍拿在手上）
+--- 把当前携带的蛋放到脚下并开始孵化；落点必须在玩家自己的领地范围内，否则拒绝（蛋仍拿在手上）
+--- 执行端：仅服务端（交互按钮「孵化」触发）
 function YXEggComponent:TryIncubateEggInTerritory()
     if not UGCGameSystem.IsServer() then
         return
@@ -452,7 +500,8 @@ function YXEggComponent:TryIncubateEggInTerritory()
 end
 
 -- ⭐ 触发孵化（仅服务端，GM 驱测用）⭐
--- 把当前携带的蛋放到脚下并开始孵化；此为 GM 测试手段，会绕过「必须在自家领地内」的限制
+--- 把当前携带的蛋放到脚下并开始孵化；此为 GM 测试手段，会绕过「必须在自家领地内」的限制
+--- 执行端：仅服务端
 function YXEggComponent:TryIncubateEgg()
     if not UGCGameSystem.IsServer() then
         return

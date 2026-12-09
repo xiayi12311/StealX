@@ -5,9 +5,14 @@
 local BPWidget_FloatText = { bInitDoOnce = false }
 -- 飘字整体缩放（1=原始大小，1.5=放大50%，0.8=缩小20%）
 BPWidget_FloatText.TextScale = 0.5
--- 飘字上升高度（屏幕像素），由 Lua 计算后叠加到屏幕坐标上。
+-- 飘字上升高度（屏幕像素）：与横向扩散共用同一进度系数，轨迹是直线（V 形的一条臂）
 -- 如果 BP 里的动画本身已带上升位移，改成 0 避免位移叠加
-BPWidget_FloatText.RiseHeight = 80
+BPWidget_FloatText.RiseHeight = 150
+-- 相机距离缩放：相机到飘字的距离 ≤ 该值(cm)时保持原始大小（不放大）；
+-- 超过后按 RefCameraDistance / 实际距离 缩小，让飘字和角色的比例在不同镜头距离下保持一致
+BPWidget_FloatText.RefCameraDistance = 400
+-- 缩放下限：拉得再远也不会小于这个倍数（避免飘字小到看不清）
+BPWidget_FloatText.MinDistanceScale = 0.5
 -- BP 动画缺失时的兜底时长（秒）
 BPWidget_FloatText.DefaultDuration = 1
 
@@ -22,7 +27,7 @@ function BPWidget_FloatText:Construct()
     self.Elapsed = 0
     self.Duration = self.DefaultDuration
     self.HeightOffset = 0
-    self.OverlapOffsetX = 0
+    self.SpreadOffsetX = 0
     self.FloatOwner = nil
     self.FinishedCallback = nil
 end
@@ -47,11 +52,11 @@ function BPWidget_FloatText:Destruct()
 end
 
 -- 由 YXFloatTextComponent 调用：绑定锚点并开始播放
--- InOwner: 锚点Actor；InHeightOffset: 锚点头顶高度(cm)；InOverlapOffsetX: 多条飘字横向错开偏移(屏幕像素)
-function BPWidget_FloatText:InitFloatText(InOwner, InHeightOffset, InOverlapOffsetX, InText, InFinishedCallback)
+-- InOwner: 锚点Actor；InHeightOffset: 锚点高度(cm)；InSpreadOffsetX: V 形扩散的横向终点偏移(屏幕像素，0=垂直向上)
+function BPWidget_FloatText:InitFloatText(InOwner, InHeightOffset, InSpreadOffsetX, InText, InFinishedCallback)
     self.FloatOwner = InOwner
     self.HeightOffset = InHeightOffset or 100
-    self.OverlapOffsetX = InOverlapOffsetX or 0
+    self.SpreadOffsetX = InSpreadOffsetX or 0
     self.FinishedCallback = InFinishedCallback
     self.Elapsed = 0
     -- 飘字不接收点击，避免挡住操作
@@ -80,11 +85,12 @@ function BPWidget_FloatText:SetText(InText)
 end
 
 -- 每帧执行：
---   Owner世界坐标 + 头顶高度偏移
+--   Owner世界坐标 + 锚点高度偏移
 --        ↓
 --   ProjectWorldLocationToWidgetPosition（世界坐标 → 屏幕控件坐标）
 --        ↓
---   ScreenPosition + 横向错开偏移 + 当前动画上升偏移
+--   ScreenPosition + (横向扩散, 上升) × 进度系数
+--        （两者共用一个系数 → 轨迹是直线，从角色身上往外散开成 V 形）
 --        ↓
 --   SetPositionInViewport
 function BPWidget_FloatText:UpdatePosition()
@@ -92,11 +98,12 @@ function BPWidget_FloatText:UpdatePosition()
     if Owner == nil or (Owner.IsValid and not Owner:IsValid()) then
         return
     end
-    -- 锚点世界坐标：角色位置 + 头顶高度
+    -- 锚点世界坐标：角色位置 + 锚点高度
     local WorldLocation = Owner:K2_GetActorLocation()
     WorldLocation.Z = WorldLocation.Z + self.HeightOffset
-    -- 转到镜头后方时不显示（避免投影出镜像坐标乱飞）
-    if self:IsBehindCamera(WorldLocation) then
+    -- 转到镜头后方时不显示（避免投影出镜像坐标乱飞）；顺带取到相机距离用于缩放
+    local bBehindCamera, CameraDistance = self:IsBehindCamera(WorldLocation)
+    if bBehindCamera then
         if not self.bHiddenByCamera then
             self.bHiddenByCamera = true
             self:SetVisibility(ESlateVisibility.Collapsed)
@@ -106,28 +113,56 @@ function BPWidget_FloatText:UpdatePosition()
         self.bHiddenByCamera = false
         self:SetVisibility(ESlateVisibility.HitTestInvisible)
     end
+    -- 相机距离 → 缩放系数（只在拉远时缩小，近处不放大）
+    local DistanceScale = self:CalcDistanceScale(CameraDistance)
+    self:SetRenderScale(Vector2D.New(self.TextScale * DistanceScale, self.TextScale * DistanceScale))
     -- 世界坐标 → 屏幕坐标（返回值已是控件坐标）
     local ScreenPosition = UGCWidgetUtility.ProjectWorldLocationToWidgetPosition(WorldLocation)
     if ScreenPosition == nil then
         return
     end
-    -- 当前动画进度 → 上升偏移（ease-out：先快后慢）
+    -- 当前动画进度 → 扩散系数（ease-out：先快后慢）
     local Progress = self.Elapsed / self.Duration
     if self.NewAnimation_1 then
         Progress = self:GetAnimationCurrentTime(self.NewAnimation_1) / self.Duration
     end
     Progress = math.min(math.max(Progress, 0), 1)
     local EaseOut = 1 - (1 - Progress) * (1 - Progress)
+    -- 进度为 0 时所有飘字重合在角色身上（横向、上升都为 0），随后一起向外移动：
+    -- 横向与纵向共用同一个系数，所以每条飘字的轨迹是直线，整体呈 V 形散开
+    -- 偏移量同乘 DistanceScale：拉远时飘字既变小、移动距离也同比变短，视觉比例保持一致
     self:SetPositionInViewport(
-        Vector2D.New(ScreenPosition.X + self.OverlapOffsetX, ScreenPosition.Y - self.RiseHeight * EaseOut),
+        Vector2D.New(ScreenPosition.X + self.SpreadOffsetX * EaseOut * DistanceScale,
+            ScreenPosition.Y - self.RiseHeight * EaseOut * DistanceScale),
         false)
 end
 
+-- 相机距离 → 缩放系数：距离 ≤ RefCameraDistance 时返回 1（不放大），超过后按反比缩小并夹取下限
+function BPWidget_FloatText:CalcDistanceScale(CameraDistance)
+    if CameraDistance == nil or CameraDistance <= 0 then
+        return 1
+    end
+    local Ref = self.RefCameraDistance
+    if Ref == nil or Ref <= 0 then
+        return 1
+    end
+    local Scale = Ref / CameraDistance
+    if Scale > 1 then
+        return 1
+    end
+    local MinScale = self.MinDistanceScale or 0.5
+    if Scale < MinScale then
+        return MinScale
+    end
+    return Scale
+end
+
 -- 判断世界坐标是否在镜头朝向的后方（用控制朝向做点积，纯Lua计算，无额外API依赖）
+-- 返回值：是否在镜头后方, 相机到该点的距离(cm)
 function BPWidget_FloatText:IsBehindCamera(WorldLocation)
     local LocalPC = UGCGameSystem.GetLocalPlayerController()
     if LocalPC == nil then
-        return false
+        return false, nil
     end
     local CameraManager = LocalPC.PlayerCameraManager
     local CameraLocation = CameraManager and CameraManager:GetCameraLocation() or LocalPC:K2_GetActorLocation()
@@ -142,7 +177,8 @@ function BPWidget_FloatText:IsBehindCamera(WorldLocation)
     local FwdX = math.cos(PitchRad) * math.cos(YawRad)
     local FwdY = math.cos(PitchRad) * math.sin(YawRad)
     local FwdZ = math.sin(PitchRad)
-    return DirX * FwdX + DirY * FwdY + DirZ * FwdZ <= 0
+    local Distance = math.sqrt(DirX * DirX + DirY * DirY + DirZ * DirZ)
+    return DirX * FwdX + DirY * FwdY + DirZ * FwdZ <= 0, Distance
 end
 
 -- 播放结束，通知组件回收

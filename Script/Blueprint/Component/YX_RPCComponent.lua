@@ -5,6 +5,10 @@ local YX_RPCComponent = {}
 -- 调试打印开关
 local bNetDebug = true
 
+-- 动作压制的轮询间隔（秒）：服务端的状态禁用同步到客户端有延迟，
+-- 锁移动期间本地再压一道，保证按下蹲/开火会被立刻打断
+local ActionGuardInterval = 0.1
+
 local function NetLog(Msg)
     if bNetDebug then
         ugcprint("[YXNet] " .. tostring(Msg))
@@ -30,6 +34,7 @@ end
 --]]
 
 function YX_RPCComponent:ReceiveEndPlay()
+    self:StopActionGuard()
     YX_RPCComponent.SuperClass.ReceiveEndPlay(self)
 end
 
@@ -243,18 +248,66 @@ function YX_RPCComponent:S2C_RunningState(bRunning)
     PlayerState.RunningMachineStateDelegate:Broadcast(bRunning)
 end
 
--- S2C：锁定/解锁本机玩家的移动输入（跑步机吸附后锁定）
+-- S2C：锁定/解锁本机玩家的控制（移动输入 + 本地动作压制，跑步机吸附后锁定）
 -- SetIgnoreMoveInput 只对本端生效，服务端锁不住客户端的输入，必须由客户端自己锁
-function YX_RPCComponent:S2C_SetMoveLock(bLock)
+function YX_RPCComponent:S2C_SetControlLock(bLock)
     if UGCGameSystem.IsServer() then return end -- 仅客户端执行
     local PC = UGCGameSystem.GetLocalPlayerController()
     if PC == nil then
         return
     end
     if bLock then
+        -- 锁输入只屏蔽操作，不会让已经跑起来的角色停下：先清零速度（惯性），
+        -- 否则传送吸附完成后角色仍带着入射速度继续冲，表现为「吸附后偏出中心」。
+        -- 玩家位置由客户端驱动，清速度必须在这个客户端做，服务端清会被移动预测覆盖
+        local Pawn = UGCGameSystem.GetLocalPlayerPawn()
+        if Pawn ~= nil and UE.IsValid(Pawn) then
+            local Movement = Pawn.STCharacterMovement
+            if Movement ~= nil and UE.IsValid(Movement) then
+                Movement:StopMovementImmediately()
+            end
+        end
         PC:SetIgnoreMoveInput(true)
+        self:StartActionGuard()
     else
         PC:ResetIgnoreMoveInput()
+        self:StopActionGuard()
+    end
+end
+
+-- 本机动作压制：锁移动期间不允许蹲下 / 开火
+-- 服务端已经用 PawnState 禁用做了权威限制，这里是本地兜底：
+-- 状态禁用要等同步到客户端才生效，这之前按下的蹲/开火在本地先打断掉
+function YX_RPCComponent:StartActionGuard()
+    self:StopActionGuard()
+    self.ActionGuardTimer = UGCTimerUtility.CreateLuaTimer(ActionGuardInterval, function()
+        self:OnActionGuardTick()
+    end, true)
+end
+
+function YX_RPCComponent:StopActionGuard()
+    if self.ActionGuardTimer ~= nil then
+        UGCTimerUtility.RemoveLuaTimer(self.ActionGuardTimer)
+        self.ActionGuardTimer = nil
+    end
+end
+
+function YX_RPCComponent:OnActionGuardTick()
+    local Pawn = UGCGameSystem.GetLocalPlayerPawn()
+    if Pawn == nil or not UE.IsValid(Pawn) then
+        self:StopActionGuard()
+        return
+    end
+
+    -- 蹲下：直接站起来（NavAgentProps.bCanCrouch 在 Lua 层写不了，只能事后纠正）
+    if Pawn.bIsCrouched then
+        Pawn:UnCrouch()
+    end
+
+    -- 开火：当前武器强制停火（StopFire 只在客户端生效）
+    local Weapon = UGCWeaponManagerSystem.GetCurrentWeapon(Pawn)
+    if Weapon ~= nil and UE.IsValid(Weapon) then
+        UGCGunSystem.StopFire(Weapon)
     end
 end
 

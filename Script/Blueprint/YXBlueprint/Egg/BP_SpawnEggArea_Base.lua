@@ -28,7 +28,10 @@ BP_SpawnEggArea_Base.EggTableCache = nil
 BP_SpawnEggArea_Base.EggTableLoaded = false
 
 -- ⭐ 表数据 ⭐
--- 蛋表（按行取用；注意字段 ID 在结构体里已改名为 TypeID，读的时候两种都兼容）
+--- 蛋表（按行取用；注意字段 ID 在结构体里已改名为 TypeID，读的时候两种都兼容）
+--- 表数据进程内只读，加载一次后缓存
+--- 执行端：双端可用
+---@return table|nil 蛋表数据，加载失败返回 nil
 function BP_SpawnEggArea_Base:GetEggTable()
     if BP_SpawnEggArea_Base.EggTableLoaded then
         return BP_SpawnEggArea_Base.EggTableCache
@@ -43,7 +46,9 @@ function BP_SpawnEggArea_Base:GetEggTable()
     return BP_SpawnEggArea_Base.EggTableCache
 end
 
--- 取该点位 AreaID 对应的候选行：AreaID 相等且 DropWeight > 0
+--- 取该点位 AreaID 对应的候选行：AreaID 相等且 DropWeight > 0
+--- 执行端：仅服务端（生成链路内部调用）
+---@return table|nil 候选行列表，无匹配返回 nil
 function BP_SpawnEggArea_Base:GetCandidateRows()
     local AreaID = tonumber(self.AreaID) or 0
     if AreaID <= 0 then
@@ -81,7 +86,10 @@ function BP_SpawnEggArea_Base:GetCandidateRows()
     return Candidates
 end
 
--- 在候选行里按 DropWeight 加权随机挑一行（权重越大越容易出）
+--- 在候选行里按 DropWeight 加权随机挑一行（权重越大越容易出）
+--- 执行端：仅服务端
+---@param Candidates table 候选行列表（由 GetCandidateRows 提供）
+---@return table 选中的蛋表行
 function BP_SpawnEggArea_Base:PickRowByWeight(Candidates)
     local Total = 0
     for _, Row in ipairs(Candidates) do
@@ -105,7 +113,9 @@ function BP_SpawnEggArea_Base:PickRowByWeight(Candidates)
     return Candidates[#Candidates]
 end
 
--- 蛋蓝图类（缓存一次，避免每次生成都 LoadClass）
+--- 蛋蓝图类（缓存一次，避免每次生成都 LoadClass）
+--- 执行端：双端可用
+---@return UClass|nil 加载失败返回 nil
 function BP_SpawnEggArea_Base:GetEggClass()
     if self.EggClass ~= nil then
         return self.EggClass
@@ -119,16 +129,21 @@ function BP_SpawnEggArea_Base:GetEggClass()
     return self.EggClass
 end
 
--- 行里的蛋种 ID：结构体字段已由 ID 改名为 TypeID，两个名字都读，谁有值用谁
+--- 行里的蛋种 ID：结构体字段已由 ID 改名为 TypeID，两个名字都读，谁有值用谁
+--- 执行端：双端可用（静态函数）
+---@param Row table 蛋表行
+---@return number 蛋种 ID，读不到返回 0
 function BP_SpawnEggArea_Base.GetRowTypeID(Row)
     return tonumber(Row.TypeID) or tonumber(Row.ID) or 0
 end
 
 -- ⭐ 刷新清理 ⭐
--- 清掉本点位上一轮生成的蛋，让「再生成一次」是刷新而不是叠加。
--- 只销毁还在点位上的蛋（Free 状态）；已被玩家拾取 / 正在孵化的蛋不销毁——
--- 蛋的状态就是唯一真相，删掉会让玩家手里的蛋凭空消失。这类蛋顺带放弃跟踪。
--- 只跟踪本源自己生成的蛋，关卡里手摆的蛋不受影响。
+--- 清掉本点位上一轮生成的蛋，让「再生成一次」是刷新而不是叠加
+--- 只销毁还在点位上的蛋（Free 状态）；已被玩家拾取 / 正在孵化的蛋不销毁——
+--- 蛋的状态就是唯一真相，删掉会让玩家手里的蛋凭空消失。这类蛋顺带放弃跟踪
+--- 只跟踪本源自己生成的蛋，关卡里手摆的蛋不受影响
+--- 执行端：仅服务端
+---@return number 实际清理掉的蛋数量
 function BP_SpawnEggArea_Base:ClearSpawnedEggs()
     local EggList = self.SpawnedEggs
     self.SpawnedEggs = {}
@@ -152,8 +167,10 @@ function BP_SpawnEggArea_Base:ClearSpawnedEggs()
 end
 
 -- ⭐ 生成（仅服务端）⭐
--- 按点位 AreaID 加权随机选一个蛋种，在点位位置生成一个蛋；返回生成的蛋（失败返回 nil）
--- 刷新语义：生成成功后清掉本点位上一轮留下的蛋（详见 ClearSpawnedEggs）
+--- 按点位 AreaID 加权随机选一个蛋种，在点位位置生成一个蛋
+--- 刷新语义：生成成功后清掉本点位上一轮留下的蛋（详见 ClearSpawnedEggs）
+--- 执行端：仅服务端
+---@return BP_Egg_Base|nil 生成的蛋，失败返回 nil
 function BP_SpawnEggArea_Base:SpawnEggByAreaID()
     if not UGCGameSystem.IsServer() then
         return nil
@@ -209,9 +226,12 @@ function BP_SpawnEggArea_Base:SpawnEggByAreaID()
 end
 
 -- ⭐ 落点结算（对外接口，仅服务端）⭐
--- 蛋被放下后由 BP_Egg_Base:SettleDroppedEgg() 调过来：
---   落点在「AreaID 与本点位相同」的区域盒内 → 传回原生成点，返回 true；
---   区域外 / 点位没配 AreaID / 找不到对应区域 → 不动，返回 false（蛋留在原地）。
+--- 蛋被放下后由 BP_Egg_Base:SettleDroppedEgg() 调过来：
+---   落点在「AreaID 与本点位相同」的区域盒内 → 传回原生成点，返回 true；
+---   区域外 / 点位没配 AreaID / 找不到对应区域 → 不动，返回 false（蛋留在原地）
+--- 执行端：仅服务端
+---@param Egg BP_Egg_Base 被放下的蛋
+---@return boolean 已传回生成点为 true
 function BP_SpawnEggArea_Base:ResolveDroppedEgg(Egg)
     if not UGCGameSystem.IsServer() then
         return false
@@ -240,7 +260,9 @@ function BP_SpawnEggArea_Base:ResolveDroppedEgg(Egg)
     return true
 end
 
--- 区域蓝图类（首次用到才加载；加载失败不缓存，下次重试）
+--- 区域蓝图类（首次用到才加载；加载失败不缓存，下次重试）
+--- 执行端：仅服务端
+---@return UClass|nil 加载失败返回 nil
 function BP_SpawnEggArea_Base:GetAreaClass()
     if self.AreaClass ~= nil then
         return self.AreaClass
@@ -254,8 +276,11 @@ function BP_SpawnEggArea_Base:GetAreaClass()
     return self.AreaClass
 end
 
--- 落点是否落在「AreaID 与本点位相同」的区域盒内。
--- 命中过的区域 Actor 缓存下来，之后只做盒判定，不再全场景扫。
+--- 落点是否落在「AreaID 与本点位相同」的区域盒内
+--- 命中过的区域 Actor 缓存下来，之后只做盒判定，不再全场景扫
+--- 执行端：仅服务端
+---@param Location Vector 待判定的世界坐标
+---@return boolean 在对应区域盒内为 true
 function BP_SpawnEggArea_Base:IsLocationInMyArea(Location)
     local AreaID = tonumber(self.AreaID) or 0
     if AreaID <= 0 then
