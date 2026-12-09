@@ -1,4 +1,8 @@
 ---@class SdfCrowbar_C:BP_UGC_MeleeWeap_Crowbar_C
+---@field SdfDigAbilityLevel int32
+---@field SdfDigConfigRow FString
+---@field SdfVoxelDamageTable UDataTable
+---@field SdfBrushMultiplierTable UDataTable
 --Edit Below--
 local SdfCrowbar = {}
 

@@ -67,16 +67,32 @@ local bindings = {
 }
 
 -- 仅供本模块使用
-function Mesh.SubmitSection(component, geometry, binding, section)
+function Mesh.SubmitSection(component, geometry, binding, section, bCreateCollision, profile)
     local method = component[binding.method]
     assert(method ~= nil, binding.method .. " is unavailable in the Lua runtime")
+    local prepareStartedAt = profile and profile.clock()
     local vertices, normals, uv = geometry.vertices, geometry.normals, geometry.uv
     if binding.bNativeVectors then
         vertices = Mesh.MakeNativeVectors(vertices, false)
         normals = Mesh.MakeNativeVectors(normals, false)
         uv = Mesh.MakeNativeVectors(uv, true)
     end
-    method(component, section, vertices, geometry.indices, normals, uv, {}, {}, true)
+    local startedAt = profile and profile.clock()
+    if profile then
+        profile.values.mesh_prepare = (profile.values.mesh_prepare or 0) + startedAt - prepareStartedAt
+    end
+    method(component, section, vertices, geometry.indices, normals, uv, {}, {}, bCreateCollision)
+    if profile then
+        local elapsed = profile.clock() - startedAt
+        local phase = bCreateCollision and "mesh_create_with_collision" or "mesh_create_visual"
+        profile.values[phase] = (profile.values[phase] or 0) + elapsed
+        local chunk = profile.currentMeshChunk
+        if chunk then
+            local sections = chunk.sections
+            sections[#sections + 1] = {index=section, bCollision=bCreateCollision, create=elapsed,
+                prepare=startedAt - prepareStartedAt, triangles=#geometry.indices / 3, vertices=#geometry.vertices}
+        end
+    end
 
     local bCountAvailable, count = pcall(function()
         return component:GetNumSections()
@@ -86,23 +102,34 @@ function Mesh.SubmitSection(component, geometry, binding, section)
     end
 end
 
-function Mesh.Submit(state, geometry, section)
+function Mesh.ClearSection(component, section, bCollision, profile)
+    local chunk = profile and profile.currentMeshChunk
+    local startedAt = chunk and profile.clock()
+    component:ClearMeshSection(section)
+    if chunk then
+        local sections = chunk.sections
+        sections[#sections + 1] = {index=section, bCollision=bCollision, clear=profile.clock() - startedAt}
+    end
+end
+
+function Mesh.Submit(state, geometry, section, profile)
     section = section or 0
     local component = state.component
     assert(component, "ProceduralMeshComponent is required")
 
     if #geometry.indices == 0 then
-        component:ClearMeshSection(section)
+        Mesh.ClearSection(component, section, not state.bDisableCollision, profile)
         return { quads = 0, triangles = 0, vertices = 0 }
     end
 
     local binding = state.meshBinding
+    local bCreateCollision = not state.bDisableCollision
     if binding then
-        Mesh.SubmitSection(component, geometry, binding, section)
+        Mesh.SubmitSection(component, geometry, binding, section, bCreateCollision, profile)
     else
         local errors = {}
         for _, candidate in ipairs(bindings) do
-            local bOk, err = pcall(Mesh.SubmitSection, component, geometry, candidate, section)
+            local bOk, err = pcall(Mesh.SubmitSection, component, geometry, candidate, section, bCreateCollision, profile)
             if bOk then
                 binding = candidate
                 state.meshBinding = candidate

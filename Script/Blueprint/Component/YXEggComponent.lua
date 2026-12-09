@@ -372,10 +372,10 @@ end
 --- 拾取附近最近的、未被持有的蛋（服务端入口，交互按钮「拾取」触发）
 --- 执行端：仅服务端
 function YXEggComponent:TryPickEgg()
-    ugcprint("[YXEggComponent] TryPickEgg")
     if not UGCGameSystem.IsServer() then
         return
     end
+    ugcprint("[YXEggComponent] TryPickEgg")
     if not self:PassActionInterval() then
         ugcprint("[YXEggComponent] 操作过于频繁，忽略本次拾取")
         return
@@ -397,6 +397,8 @@ function YXEggComponent:TryPickEgg()
     end
 
     if Nearest:PickUpByPawn(Pawn) then
+        local controller = self:GetOwnerController()
+        if UE.IsValid(controller) then controller:AdvanceSdfGuardianArrow() end
         ugcprint("[YXEggComponent] 拾取蛋成功")
     end
 end

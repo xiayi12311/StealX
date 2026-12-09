@@ -73,11 +73,11 @@ function BP_SdfBrush:UpdateSdfBrushPose(hitPoint, hitNormal)
     if UE.IsValid(arrow) then arrow:SetVisibility(bHasDirection, false, false) end
 end
 
-function BP_SdfBrush:ApplyToTerrain(terrain, hitPoint, hitNormal, multiplier, swing)
+function BP_SdfBrush:ApplyToTerrain(terrain, hitPoint, hitNormal, multiplier, swing, vertexDamage, profile)
     if not UGCGameSystem.IsServer() or not self:HasAuthority() then return false end
     if not UE.IsValid(terrain) or not hitPoint then return false end
     self:UpdateSdfBrushPose(hitPoint, hitNormal)
-    return terrain:SubtractBrush(self:GetBrushShapes(multiplier or 1), hitPoint, hitNormal, swing)
+    return terrain:SubtractBrush(self:GetBrushShapes(multiplier or 1), hitPoint, hitNormal, swing, vertexDamage, profile)
 end
 
 return BP_SdfBrush

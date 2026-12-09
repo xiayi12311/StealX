@@ -54,6 +54,12 @@
 ---@field InteractionRadiusCm float
 ---@field InteractionHeightCm float
 ---@field ReturnRopeClass UClass
+---@field bEnableVertexHealth bool
+---@field VertexMaxHealth int32
+---@field WoundedTexture UTexture2D
+---@field bEnableSdfTiming bool
+---@field bEnableSdfInterpolation bool
+---@field bEnableSdfCollisionUnion bool
 --Edit Below--
 local BP_SdfTerrain = {}
 
@@ -61,6 +67,7 @@ local Runtime = UGCGameSystem.UGCRequire("Script.Common.SdfTerrainRuntime")
 local Rope = UGCGameSystem.UGCRequire("Script.Common.SdfRope")
 local hitQueueInterval = 0.01
 local workFrameInterval = 0.001
+local historyRequestInterval = 0.25
 
 function BP_SdfTerrain:ReceiveBeginPlay()
     local parent = BP_SdfTerrain.SuperClass
@@ -115,6 +122,7 @@ function BP_SdfTerrain:OnSdfPawnEntered(box, pawn, otherComponent, bodyIndex, bF
     local feet = position.Z-otherComponent:GetScaledCapsuleHalfHeight()
     if feet < top-math.max(10,math.abs(velocity.Z)*0.12) or feet > top+10 then return end
     local ropeContact = Vector.New(contact.X,contact.Y,top)
+    controller:BeginSdfGuardianArrow(pawn)
     -- 触发点落在已有绳的触发盒内就直接复用，绳索保留到区域刷新才销毁。
     if Rope.FindReusable(self,ropeContact,transform,extent) then
         print(string.format("[SdfRopeSpawn] player=%d result=reused",owner))
@@ -131,41 +139,88 @@ end
 function BP_SdfTerrain:OnRep_SdfEditSnapshot()
     local snapshot = self.SdfEditSnapshot
     self.PendingSdfSnapshot = snapshot
-    if not snapshot or snapshot == "" then return end
+    if self.bEnableSdfTiming ~= true or not snapshot or snapshot == "" then return end
 
-    local lastIndex = 0
-    for _ in string.gmatch(snapshot, "[^;]+") do lastIndex = lastIndex + 1 end
-    local firstIndex = (self.SdfLoggedSnapshotIndex or 0) + 1
+    local receivedAt = Runtime.TimingNow(self)
+    local lastIndex, firstIndex = string.match(snapshot, "^D|(%d+)|(%d+)|")
+    if not lastIndex then return end
+    lastIndex = tonumber(lastIndex)
+    firstIndex = math.max(tonumber(firstIndex), (self.SdfLoggedSnapshotIndex or 0) + 1)
     if lastIndex < firstIndex then return end
     self.SdfLoggedSnapshotIndex = lastIndex
+    local state = self.SdfRuntime
+    if state then state.snapshotReceipt = {payload=snapshot, time=receivedAt, firstSeq=firstIndex} end
     Runtime.LogSync(self, "client_snapshot_receive", firstIndex, lastIndex)
 end
 
 function BP_SdfTerrain:OnRep_SdfPendingEdit()
     local pending = self.SdfPendingEdit
     self.PendingSdfEdit = pending
-    local index = pending and tonumber(string.match(pending, "^(%d+)|"))
-    if index then Runtime.LogSync(self, "client_early_receive", index, index) end
+    if self.bEnableSdfTiming ~= true or not pending then return end
+
+    local first, records = string.match(pending, "^(%d+)|(.+)$")
+    if not first then return end
+    first = tonumber(first)
+    local last = first - 1
+    for _ in string.gmatch(records, "[^;]+") do last = last + 1 end
+    local state = self.SdfRuntime
+    if state then state.pendingReceipt = {payload=pending, time=Runtime.TimingNow(self)} end
+    Runtime.LogSync(self, "client_early_receive", first, last)
 end
 
 function BP_SdfTerrain:PublishSdfChanges(state)
     if not UGCGameSystem.IsServer() or not self:HasAuthority() then return end
     local bChanged = false
-    if self.bEnableClientPrediction ~= false and state.pendingEdit and self.SdfPendingEdit ~= state.pendingEdit then
-        self.SdfPendingEdit = state.pendingEdit
-        UnrealNetwork.RepLazyProperty(self, "SdfPendingEdit")
-        bChanged = true
+    local earlyFirst, earlyLast
+    local latest = state.acceptedHitCount
+    if self.bEnableClientPrediction ~= false and latest > (state.publishedEarly or 0) and state.pendingHits[latest] then
+        local packet
+        packet, earlyFirst = Runtime.BuildSyncTail(state.pendingHits, latest, true)
+        state.publishedEarly = latest
+        if packet then
+            self.SdfPendingEdit = packet
+            earlyLast = latest
+            UnrealNetwork.RepLazyProperty(self, "SdfPendingEdit")
+            bChanged = true
+        end
     end
     local lastIndex = #state.edits
-    local firstIndex = (state.published or 0) + 1
-    if state.published ~= lastIndex then
-        self.SdfEditSnapshot = table.concat(state.edits, ";")
+    local firstIndex
+    if (state.published or 0) ~= lastIndex then
+        self.SdfEditSnapshot, firstIndex = Runtime.BuildSyncTail(state.edits, lastIndex, false)
         UnrealNetwork.RepLazyProperty(self, "SdfEditSnapshot")
         state.published = lastIndex
         bChanged = true
     end
     if bChanged then self:ForceNetUpdate() end
-    if lastIndex >= firstIndex then Runtime.LogSync(self, "server_snapshot_send", firstIndex, lastIndex) end
+    if earlyFirst then Runtime.LogSync(self, "server_early_publish", earlyFirst, earlyLast) end
+    if firstIndex and state.bEnableSdfTiming then
+        Runtime.LogSync(self, "server_snapshot_send", math.min(firstIndex,lastIndex), lastIndex)
+        print(string.format("[SdfSyncWindow] head=%d first=%d bytes=%d",lastIndex,firstIndex,#self.SdfEditSnapshot))
+    end
+end
+
+function BP_SdfTerrain:GetSdfHistoryPage(first, offset)
+    if not UGCGameSystem.IsServer() or not self:HasAuthority() or not self.SdfRuntime then return end
+    return Runtime.BuildHistoryPage(self.SdfRuntime, first, offset)
+end
+
+function BP_SdfTerrain:ReceiveSdfHistoryPage(packet)
+    if UGCGameSystem.IsServer() then return end
+    if self.SdfRuntime then Runtime.BufferSnapshot(self.SdfRuntime, packet) end
+end
+
+-- 缺号时只请求权威前缀的下一页，重连会从当前客户端尚未确认的序号开始。
+function BP_SdfTerrain:RequestSdfHistory(state)
+    if UGCGameSystem.IsServer() then return end
+    local index, offset = Runtime.GetHistoryGap(state)
+    if not index then return end
+    local now = UGCGameSystem.GetTimeSeconds(self)
+    if now < (state.nextHistoryRequestAt or 0) then return end
+    local controller = UGCGameSystem.GetLocalPlayerController()
+    if not UE.IsValid(controller) then return end
+    state.nextHistoryRequestAt = now + historyRequestInterval
+    UnrealNetwork.CallUnrealRPC(controller, controller, "RPC_RequestSdfHistory", self, index, offset)
 end
 
 function BP_SdfTerrain:UpdateSdfTerrain()
@@ -180,12 +235,13 @@ function BP_SdfTerrain:UpdateSdfTerrain()
         if self.bEnableClientPrediction ~= false then
             Runtime.ApplyPendingEdit(state, self.PendingSdfEdit or self.SdfPendingEdit)
         end
+        self:RequestSdfHistory(state)
     end
     if state.schedule then
         self:WakeSdfWork(state)
     else
         Runtime.FlushGeometry(state)
-        if not bIsServer and state.applied > previousApplied then
+        if state.bEnableSdfTiming and not bIsServer and state.applied > previousApplied then
             Runtime.LogSync(self, "client_rebuild_complete", previousApplied + 1, state.applied)
         end
     end
@@ -194,6 +250,9 @@ end
 
 function BP_SdfTerrain:WakeSdfWork(state)
     if self.SdfWorkTimer or not state.bReady or not Runtime.HasScheduledWork(state) then return end
+    local schedule = state.schedule
+    local profile = schedule.jobs[schedule.first].profile
+    local startedAt = profile and profile.clock()
     -- Re-arm a positive one-shot after each slice, so the timer manager cannot catch up by running several slices together.
     self.SdfWorkTimer, self.SdfWorkTimerDelegate = UGCGameSystem.SetTimer(self, function()
         if self.SdfRuntime ~= state then return end
@@ -202,6 +261,11 @@ function BP_SdfTerrain:WakeSdfWork(state)
         self:PublishSdfChanges(state)
         self:WakeSdfWork(state)
     end, workFrameInterval, false)
+    if profile then
+        local values, counts = profile.values, profile.counts
+        values.timer_arm = (values.timer_arm or 0) + profile.clock() - startedAt
+        counts.timerArms = (counts.timerArms or 0) + 1
+    end
 end
 
 function BP_SdfTerrain:BroadcastSdfDigEffect(effect)
@@ -236,22 +300,21 @@ function BP_SdfTerrain:SubtractSphere(worldPoint, radius, hitPoint, hitNormal)
     return self:SubtractBrush({{center=worldPoint, radius=radius}}, hitPoint, hitNormal)
 end
 
-function BP_SdfTerrain:SubtractBrush(shapes, hitPoint, hitNormal, swing)
+function BP_SdfTerrain:SubtractBrush(shapes, hitPoint, hitNormal, swing, vertexDamage, profile)
     if not UGCGameSystem.IsServer() or not self:HasAuthority() then return false end
     local state = self.SdfRuntime
     if not state then return false end
-    local bAccepted, result = Runtime.Subtract(state, shapes, hitPoint, hitNormal, swing)
-    if bAccepted and state.schedule then self:WakeSdfWork(state) end
-    return bAccepted, result
+    return Runtime.Subtract(state, shapes, hitPoint, hitNormal, swing, vertexDamage, profile)
 end
 
 -- 取得笔刷并应用一次已确认的地形命中。
-function BP_SdfTerrain:ApplySdfTerrainHit(point, normal, swing)
+function BP_SdfTerrain:ApplySdfTerrainHit(point, normal, swing, vertexDamage, brushMultiplier, profile)
     if not UGCGameSystem.IsServer() or not self:HasAuthority() then return false end
     local state = self.SdfRuntime
     local brush = Runtime.GetBrush(state)
     if UE.IsValid(brush) and brush.ApplyToTerrain then
-        return brush:ApplyToTerrain(self, point, normal, state.brushRadiusMultiplier, swing)
+        local multiplier = brushMultiplier or state.brushRadiusMultiplier
+        return brush:ApplyToTerrain(self, point, normal, multiplier, swing, vertexDamage, profile)
     end
     if not state.bBrushReported then
         print("[SdfTerrain] BP_SdfBrush is missing or not bound to its Lua script")
@@ -280,13 +343,37 @@ function BP_SdfTerrain:ProcessSdfHit(queue)
         queue.first = index + 1
         self:ScheduleSdfHit(queue)
     end
-    local bAccepted, result = self:ApplySdfTerrainHit(Vector.New(hit.X, hit.Y, hit.Z), hit.normal, hit.swing)
-    if not bAccepted and hit.swing then
-        print(string.format("[SdfMelee] swing=%s result=%s",hit.swing,result or "queued_hit_rejected"))
-    end
+    local state = self.SdfRuntime
+    Runtime.RunPreparedHit(state, hit.operation, hit.worldRadius)
+    self:PublishSdfChanges(state)
+    self:WakeSdfWork(state)
 end
 
-function BP_SdfTerrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, normal, swing)
+-- 确认命中后先发布，再按配置让权威 SDF 工作入队。
+function BP_SdfTerrain:QueuePreparedSdfHit(operation, worldRadius)
+    if not UGCGameSystem.IsServer() then return false end
+    local state = self.SdfRuntime
+    self:PublishSdfChanges(state)
+    local queue = self.SdfHitQueue
+    local profile = operation.profile
+    if profile then profile.hitWaitStartedAt = profile.clock() end
+    if not queue and (self.bDisableHitQueue or not operation.swing) then
+        Runtime.RunPreparedHit(state, operation, worldRadius)
+        self:PublishSdfChanges(state)
+        self:WakeSdfWork(state)
+        return true
+    end
+    if not queue then
+        queue = {first=1, last=0}
+        self.SdfHitQueue = queue
+    end
+    queue.last = queue.last + 1
+    queue[queue.last] = {operation=operation, worldRadius=worldRadius}
+    if not self.SdfHitTimer then self:ScheduleSdfHit(queue) end
+    return true, "queued"
+end
+
+function BP_SdfTerrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, normal, swing, digSettings, profile)
     if not UGCGameSystem.IsServer() or not self:HasAuthority() then return false end
     if not self.SdfRuntime or not Runtime.IsChunkActor(self.SdfRuntime, chunkActor) then return false,"hit_other_actor" end
     local shovelClasses = self.AllowedShovelClasses
@@ -307,21 +394,17 @@ function BP_SdfTerrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, no
     if not bRegistered then return false,"weapon_unregistered" end
     if not Runtime.IsValidShovelContact(point, normal) then return false,"invalid_contact" end
 
-    local queue = self.SdfHitQueue
-    if self.bDisableHitQueue and not queue then
-        return self:ApplySdfTerrainHit(point, normal, swing)
+    -- 队列只保存本次参数，装备和属性的后续变化留给下一次命中。
+    digSettings = digSettings or Runtime.ResolveWeaponDigSettings(shovel, 1)
+    local state = self.SdfRuntime
+    local vertexDamage = state.vertexMaxHealth and digSettings.vertexDamage
+    local brushMultiplier = state.brushRadiusMultiplier * digSettings.brushMultiplier
+    profile = state.bEnableSdfTiming and (profile or Runtime.NewTiming(self, "authority")) or nil
+    if profile then
+        profile.swing = swing
+        profile.hitQueuedAt = profile.clock()
     end
-    if not queue then
-        queue = {first=1, last=0}
-        self.SdfHitQueue = queue
-    end
-    queue.last = queue.last + 1
-    queue[queue.last] = {
-        X=point.X, Y=point.Y, Z=point.Z,
-        normal={X=normal.X, Y=normal.Y, Z=normal.Z}, swing=swing,
-    }
-    if not self.SdfHitTimer then self:ScheduleSdfHit(queue) end
-    return true,"queued"
+    return self:ApplySdfTerrainHit(point, normal, swing, vertexDamage, brushMultiplier, profile)
 end
 
 function BP_SdfTerrain:ReceiveEndPlay()

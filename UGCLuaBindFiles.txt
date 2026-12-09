@@ -48,6 +48,9 @@ Script/UI/BPWidget_InGame.lua
 Script/UI/BPWidget_IteractionButtons.lua
 Script/UI/BPWidget_PopupTips.lua
 Script/UI/BPWidget_ViewZooming.lua
+Script/UI/EnemyArrow/BP_EnemyArrowComponent.lua
+Script/UI/EnemyArrow/WBP_HTEnemyArrow.lua
+Script/UI/RopeGuardianArrow.lua
 Script/UI/YX_GMUI.lua
 [AssetRoots]
 ../../../ShadowTrackerExtra/UGCProjects/StealX/Asset|/StealX/Asset

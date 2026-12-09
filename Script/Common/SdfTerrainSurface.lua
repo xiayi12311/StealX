@@ -23,7 +23,13 @@ for index, corner in ipairs(corners) do
     cornerOffsets[index] = corner[1] + nodeSide * (corner[2] + nodeSide * corner[3])
     cornerBits[index] = 2 ^ (index - 1)
 end
-local cellCases = {}
+local cellCases, alternatingFaces = {}, {}
+local cubeFaces = {
+    {1,2,3,4}, {5,6,7,8}, {1,2,6,5}, {4,3,7,8}, {1,4,8,5}, {2,3,7,6},
+}
+local updateRowsPerStep = 2
+local assemblyCellsPerStep = 16
+local emitSampleInterval = 8
 
 function Surface.FindNeighbors()
     local neighbors = {}
@@ -66,7 +72,7 @@ end
 local neighbors = Surface.FindNeighbors()
 
 function Surface.NewGeometry()
-    return {vertices = {}, normals = {}, indices = {}, uv = {}, faces = {}, visitedCells = 0}
+    return {vertices = {}, normals = {}, indices = {}, uv = {}, faces = {}, projectionAxes = {}, visitedCells = 0}
 end
 
 function Surface.AppendVertex(field, geometry, x, y, z, normal, face)
@@ -96,7 +102,7 @@ function Surface.PlaneVertex(field, geometry, face, i, j)
     return Surface.AppendVertex(field, geometry, x, y, z, faceNormals[face], face)
 end
 
-function Surface.BuildInitialChunk(field, base, last)
+function Surface.BuildInitialChunk(field, base, last, bSubdivide)
     local geometry = Surface.NewGeometry()
     for face = 1, 6 do
         if Grid.FaceInChunk(field, face, base, last) then
@@ -104,13 +110,19 @@ function Surface.BuildInitialChunk(field, base, last)
             local u, v = axis % 3 + 1, (axis + 1) % 3 + 1
             local u0, v0 = math.max(base[u], field.solidMin[u]), math.max(base[v], field.solidMin[v])
             local u1, v1 = math.min(last[u], field.solidMax[u]), math.min(last[v], field.solidMax[v])
-            local a = Surface.PlaneVertex(field, geometry, face, u0, v0)
-            local b = Surface.PlaneVertex(field, geometry, face, u1, v0)
-            local c = Surface.PlaneVertex(field, geometry, face, u1, v1)
-            local d = Surface.PlaneVertex(field, geometry, face, u0, v1)
-            if face % 2 ~= 0 then b, d = d, b end
-            Surface.AppendTriangle(geometry, a, b, c)
-            Surface.AppendTriangle(geometry, a, c, d)
+            local du = bSubdivide and 1 or u1 - u0
+            local dv = bSubdivide and 1 or v1 - v0
+            for j = v0, v1 - 1, dv do
+                for i = u0, u1 - 1, du do
+                    local a = Surface.PlaneVertex(field, geometry, face, i, j)
+                    local b = Surface.PlaneVertex(field, geometry, face, i + du, j)
+                    local c = Surface.PlaneVertex(field, geometry, face, i + du, j + dv)
+                    local d = Surface.PlaneVertex(field, geometry, face, i, j + dv)
+                    if face % 2 ~= 0 then b, d = d, b end
+                    Surface.AppendTriangle(geometry, a, b, c)
+                    Surface.AppendTriangle(geometry, a, c, d)
+                end
+            end
         end
     end
     return geometry
@@ -161,7 +173,12 @@ function Surface.ResolveEdge(state, a, b)
         local x2, y2, z2 = Grid.Position(field, bx, by, bz)
         local gx, gy, gz = Surface.GradientAt(state, i, ax, ay, az)
         local gx2, gy2, gz2 = Surface.GradientAt(state, j, bx, by, bz)
-        local t = da / (da - db)
+        local t = 0.5
+        if endpoint then
+            t = endpoint == i and 0 or 1
+        elseif field.bEnableInterpolation then
+            t = da / (da - db)
+        end
         local dx, dy, dz = x2 - x, y2 - y, z2 - z
         local nx, ny, nz = gx + (gx2 - gx) * t, gy + (gy2 - gy) * t, gz + (gz2 - gz) * t
         local squared = nx * nx + ny * ny + nz * nz
@@ -171,10 +188,20 @@ function Surface.ResolveEdge(state, a, b)
             squared = nx * nx + ny * ny + nz * nz
         end
         local invLength = 1 / math.sqrt(squared)
-        if db == 0 then x, y, z = x2, y2, z2 else x, y, z = x + dx * t, y + dy * t, z + dz * t end
+        if db == 0 then
+            x, y, z = x2, y2, z2
+        elseif not field.bEnableInterpolation and not endpoint then
+            x, y, z = Grid.Position(field, (ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5)
+        else
+            x, y, z = x + dx * t, y + dy * t, z + dz * t
+        end
         vertex = Surface.AppendVertex(field, state.geometry, x, y, z,
             {X=nx * invLength, Y=ny * invLength, Z=nz * invLength})
-        if endpoint then state.endpoints[endpoint] = vertex end
+        if endpoint then
+            state.endpoints[endpoint] = vertex
+            local counts = state.counts
+            if counts then counts.zeroEndpointVertices = (counts.zeroEndpointVertices or 0) + 1 end
+        end
         if state.geometry.keys then
             state.geometry.keys[vertex] = endpoint and edgeKeyCount + endpoint or key
         end
@@ -222,13 +249,17 @@ function Surface.IsZeroThickness(state, tetrahedron, opposite, a, b, c)
     local values, node = state.values, state.node
     if values[node + cornerOffsets[a]] ~= 0 or values[node + cornerOffsets[b]] ~= 0
         or values[node + cornerOffsets[c]] ~= 0 then return false end
+    local diagnostics = state.counts
+    if diagnostics then diagnostics.zeroThicknessCandidates = (diagnostics.zeroThicknessCandidates or 0) + 1 end
     local neighbor = neighbors[tetrahedron][opposite]
     local offsets, point = neighbor.offset, neighbor.node
     local bx, by, bz = state.base[1] + state.cell[1], state.base[2] + state.cell[2], state.base[3] + state.cell[3]
     local x, y, z = bx + offsets[1], by + offsets[2], bz + offsets[3]
     local field, counts = state.field, state.field.counts
-    return x >= 0 and x < counts[1] and y >= 0 and y < counts[2] and z >= 0 and z < counts[3]
+    local bRejected = x >= 0 and x < counts[1] and y >= 0 and y < counts[2] and z >= 0 and z < counts[3]
         and Grid.Sample(field, bx + point[1], by + point[2], bz + point[3]) > 0
+    if bRejected and diagnostics then diagnostics.zeroThicknessRejected = (diagnostics.zeroThicknessRejected or 0) + 1 end
+    return bRejected
 end
 
 -- Tetrahedron topology and outward winding depend only on the eight sample signs.
@@ -259,12 +290,13 @@ function Surface.BuildCellCase(mask)
     return result
 end
 
-function Surface.EmitTet(state, case)
+function Surface.EmitTet(state, case, edge, add)
     local inside, outside = case.inside, case.outside
     local nInside, nOutside = #inside, #outside
-    if nOutside == 1 and Surface.IsZeroThickness(state, case.id, case.opposite, inside[1], inside[2], inside[3]) then return end
+    if not state.bTemplate and nOutside == 1
+        and Surface.IsZeroThickness(state, case.id, case.opposite, inside[1], inside[2], inside[3]) then return end
     local ox, oy, oz = case.ox, case.oy, case.oz
-    local edge, add = Surface.ResolveEdge, Surface.AddTriangle
+    edge, add = edge or Surface.ResolveEdge, add or Surface.AddTriangle
     if nInside == 1 then
         add(state, edge(state, inside[1], outside[1]), edge(state, inside[1], outside[2]),
             edge(state, inside[1], outside[3]), ox, oy, oz)
@@ -279,20 +311,133 @@ function Surface.EmitTet(state, case)
     end
 end
 
-function Surface.EmitCell(state, mask, node, x, y, z)
-    local case = cellCases[mask]
-    if not case then
-        case = Surface.BuildCellCase(mask)
-        cellCases[mask] = case
+-- 仅供模块初始化，使用同一套四面体拓扑生成单位格的中点模板。
+function Surface.BuildFixedCase(case, normalIds)
+    local template = {bTemplate=true, edges={}, triangles={}}
+    local function resolveEdge(state, a, b)
+        if a > b then a, b = b, a end
+        local key = (a - 1) * 8 + b
+        local vertex = state.edges[key]
+        if not vertex then
+            local p, q = corners[a], corners[b]
+            vertex = {X=(p[1]+q[1])*0.5, Y=(p[2]+q[2])*0.5, Z=(p[3]+q[3])*0.5,
+                a=cornerOffsets[a], b=cornerOffsets[b]}
+            state.edges[key] = vertex
+        end
+        return vertex
     end
-    state.node = node
-    state.cell[1], state.cell[2], state.cell[3] = x, y, z
-    for _, tetrahedron in ipairs(case) do Surface.EmitTet(state, tetrahedron) end
+    local function addTriangle(state, a, b, c, ox, oy, oz)
+        local ux, uy, uz = b.X-a.X, b.Y-a.Y, b.Z-a.Z
+        local vx, vy, vz = c.X-a.X, c.Y-a.Y, c.Z-a.Z
+        local nx, ny, nz = uy*vz-uz*vy, uz*vx-ux*vz, ux*vy-uy*vx
+        if nx*ox + ny*oy + nz*oz < 0 then
+            b, c, nx, ny, nz = c, b, -nx, -ny, -nz
+        end
+        local inverse = 1 / math.sqrt(nx*nx + ny*ny + nz*nz)
+        local normal = {X=nx*inverse, Y=ny*inverse, Z=nz*inverse}
+        local absoluteX, absoluteY, absoluteZ = math.abs(nx), math.abs(ny), math.abs(nz)
+        local axis = absoluteZ >= absoluteX and absoluteZ >= absoluteY and 3 or (absoluteX >= absoluteY and 1 or 2)
+        local normalKey = string.format("%.8g,%.8g,%.8g", normal.X + 0, normal.Y + 0, normal.Z + 0)
+        local normalId = normalIds[normalKey]
+        if not normalId then
+            normalIds.count = normalIds.count + 1
+            normalId = normalIds.count
+            normalIds[normalKey] = normalId
+        end
+        state.triangles[#state.triangles + 1] = {a=a,b=b,c=c,normal=normal,normalId=normalId,axis=axis}
+    end
+    for _, tetrahedron in ipairs(case) do Surface.EmitTet(template, tetrahedron, resolveEdge, addTriangle) end
+    return template.triangles
 end
 
-function Surface.CreateBuildState(field, base, last, geometry)
+local fixedCases = {}
+do
+    local normalIds = {count=0}
+    for mask = 0, 255 do
+        local case = Surface.BuildCellCase(mask)
+        cellCases[mask] = case
+        fixedCases[mask] = Surface.BuildFixedCase(case, normalIds)
+        local signs, count = {}, 0
+        for index = 1, 8 do signs[index] = math.floor(mask / cornerBits[index]) % 2 end
+        for _, face in ipairs(cubeFaces) do
+            local a, b, c, d = signs[face[1]], signs[face[2]], signs[face[3]], signs[face[4]]
+            if a == c and b == d and a ~= b then count = count + 1 end
+        end
+        alternatingFaces[mask] = count
+    end
+end
+
+-- 仅供本模块放置模板顶点，按共享格边和面法线去重。
+function Surface.FixedVertex(state, point, triangle)
+    local a, b = state.node + point.a, state.node + point.b
+    local key = (math.min(a, b) - 1) * nodeCount + math.max(a, b) + vertexKeyStride * (6 + triangle.normalId)
+    local vertex = state.edges[key]
+    if not vertex then
+        local base, cell = state.base, state.cell
+        local x, y, z = Grid.Position(state.field, base[1] + cell[1] + point.X,
+            base[2] + cell[2] + point.Y, base[3] + cell[3] + point.Z)
+        vertex = Surface.AppendVertex(state.field, state.geometry, x, y, z, triangle.normal)
+        state.edges[key] = vertex
+        if state.geometry.keys then state.geometry.keys[vertex] = key end
+    end
+    return vertex
+end
+
+-- 仅供本模块生成单格表面，零值格点沿用跨格退化检查。
+function Surface.EmitCell(state, mask, node, x, y, z, bHasZero)
+    state.node = node
+    state.cell[1], state.cell[2], state.cell[3] = x, y, z
+    local bInterpolate = state.field.bEnableInterpolation
+    local bUseFixed = not bInterpolate and not bHasZero
+    local counts, profile = state.counts, state.profile
+    local samples
+    if counts then
+        local faceCount = alternatingFaces[mask]
+        counts.mixedCells = (counts.mixedCells or 0) + 1
+        if bHasZero then
+            counts.zeroCells = (counts.zeroCells or 0) + 1
+            if not bInterpolate then counts.zeroFallbackCells = (counts.zeroFallbackCells or 0) + 1 end
+        end
+        -- 棋盘面仅用于诊断。共用的四面体对角线已经选定连接方式。
+        if faceCount > 0 then
+            counts.alternatingCells = (counts.alternatingCells or 0) + 1
+            counts.alternatingFaces = (counts.alternatingFaces or 0) + faceCount
+        end
+        if bUseFixed then counts.fixedCells = (counts.fixedCells or 0) + 1 end
+        local pathTimings = profile.surfaceCellTimings
+        if pathTimings and not bInterpolate then
+            local seen = bUseFixed and counts.fixedCells or counts.zeroFallbackCells
+            -- 两条路径独立采样，切削序号轮换抽样起点。
+            if (seen + (profile.lastSeq or 0)) % emitSampleInterval == 0 then
+                samples = bUseFixed and pathTimings.fixed or pathTimings.zeroFallback
+            end
+        end
+    end
+
+    local startedAt = samples and profile.clock()
+    if bUseFixed then
+        local geometry = state.geometry
+        for _, triangle in ipairs(fixedCases[mask]) do
+            geometry.projectionAxes[#geometry.indices + 1] = triangle.axis
+            Surface.AppendTriangle(geometry, Surface.FixedVertex(state, triangle.a, triangle),
+                Surface.FixedVertex(state, triangle.b, triangle), Surface.FixedVertex(state, triangle.c, triangle))
+        end
+    else
+        for _, tetrahedron in ipairs(cellCases[mask]) do Surface.EmitTet(state, tetrahedron) end
+    end
+    if samples then samples[#samples + 1] = profile.clock() - startedAt end
+end
+
+function Surface.CreateBuildState(field, base, last, geometry, profile)
     local state = {geometry=geometry, field=field, base=base, last=last, values={}, edges={}, endpoints={},
+        profile=profile, counts=profile and profile.counts,
         gradientX={}, gradientY={}, gradientZ={}, planes={}, flat={}, cell={}, planeTolerance=field.spacing * 1e-5}
+    local exposed = field.exposed
+    if not (exposed[1] or exposed[2] or exposed[3] or exposed[4]) then
+        state.topCell = exposed[6] and field.solidMax[3] - base[3] or nil
+        state.bottomCell = exposed[5] and field.solidMin[3] - base[3] - 1 or nil
+        state.planeVertices = {}
+    end
     local axisNames = {"X", "Y", "Z"}
     for face = 1, 6 do
         if field.exposed[face] then
@@ -305,11 +450,11 @@ function Surface.CreateBuildState(field, base, last, geometry)
     return state
 end
 
-function Surface.BuildChunk(field, chunk)
+function Surface.BuildChunk(field, chunk, profile)
     local base, last = Grid.ChunkBounds(field, chunk)
     if not field.edited[chunk.key] then return Surface.BuildInitialChunk(field, base, last) end
     local geometry = Surface.NewGeometry()
-    local state = Surface.CreateBuildState(field, base, last, geometry)
+    local state = Surface.CreateBuildState(field, base, last, geometry, profile)
     local values, signs = state.values, {}
     local sizeX, sizeY, sizeZ = last[1] - base[1], last[2] - base[2], last[3] - base[3]
     local sample = Grid.Sample
@@ -334,12 +479,14 @@ function Surface.BuildChunk(field, chunk)
             local row = Surface.NodeIndex(0, y, z)
             for x = 0, sizeX - 1 do
                 local node = row + x
-                local mask = 0
+                local mask, bHasZero = 0, false
                 for index = 1, 8 do
-                    mask = mask + signs[node + cornerOffsets[index]] * cornerBits[index]
+                    local sampleIndex = node + cornerOffsets[index]
+                    mask = mask + signs[sampleIndex] * cornerBits[index]
+                    bHasZero = bHasZero or values[sampleIndex] == 0
                 end
                 if mask ~= 0 and mask ~= 255 then
-                    Surface.EmitCell(state, mask, node, x, y, z)
+                    Surface.EmitCell(state, mask, node, x, y, z, bHasZero)
                 end
             end
         end
@@ -347,18 +494,15 @@ function Surface.BuildChunk(field, chunk)
     return geometry
 end
 
--- Merge dirty spans in chunk-local rows. Cell bounds are half-open.
+-- Mark exact cells in a chunk-local row. Cell bounds are half-open.
 function Surface.MarkCellRow(rows, base, last, firstX, lastX, y, z)
     local left, right = math.max(firstX, base[1]), math.min(lastX, last[1] - 1)
     if left > right or y < base[2] or y >= last[2] or z < base[3] or z >= last[3] then return end
     local row = Surface.NodeIndex(0, y - base[2], z - base[3])
     left, right = left - base[1], right - base[1]
-    local span = rows[row]
-    if span then
-        span[1], span[2] = math.min(span[1], left), math.max(span[2], right)
-    else
-        rows[row] = {left, right}
-    end
+    local cells = rows[row]
+    if not cells then cells = {}; rows[row] = cells end
+    for x = left, right do cells[x] = true end
 end
 
 function Surface.MarkInitialCells(field, base, last, rows)
@@ -401,10 +545,10 @@ function Surface.MarkChangedCells(base, last, rows, changedRows)
     end
 end
 
-function Surface.RebuildCell(state, node, x, y, z, records)
-    local values, field, base = state.values, state.field, state.base
-    local mask = 0
-    local worldX, worldY, worldZ = base[1] + x, base[2] + y, base[3] + z
+-- 仅供模块提取表面。插值和零值回退仍然读取当前的标量值。
+function Surface.LoadCellSamples(state, node, worldX, worldY, worldZ, bClassify)
+    local values, field = state.values, state.field
+    local mask, bHasZero = 0, false
     for index, corner in ipairs(corners) do
         local sampleIndex = node + cornerOffsets[index]
         local value = values[sampleIndex]
@@ -412,13 +556,107 @@ function Surface.RebuildCell(state, node, x, y, z, records)
             value = Grid.Sample(field, worldX + corner[1], worldY + corner[2], worldZ + corner[3])
             values[sampleIndex] = value
         end
-        if value <= 0 then mask = mask + cornerBits[index] end
+        if bClassify then
+            if value <= 0 then mask = mask + cornerBits[index] end
+            bHasZero = bHasZero or value == 0
+        end
     end
-    if mask == 0 or mask == 255 then return nil end
+    return mask, bHasZero
+end
+
+-- 仅供模块共用平面角点。键和通用路径吸附后得到的键一致。
+function Surface.PlaneCellVertex(state, face, x, y, z)
+    local node = Surface.NodeIndex(x, y, z)
+    local record = state.planeVertices[node]
+    if not record then
+        local field, base = state.field, state.base
+        local wx, wy, wz = Grid.Position(field, base[1] + x, base[2] + y, base[3] + z)
+        local normal = faceNormals[face]
+        record = {key=edgeKeyCount + node + vertexKeyStride * face, position={X=wx,Y=wy,Z=wz},
+            normal=normal, uv={X=wx/100,Y=wy/100}, face=face}
+        state.planeVertices[node] = record
+    end
+    return record
+end
+
+-- 仅供模块生成水平面的两片三角形，保持与六四面体的对角线一致。
+function Surface.PlaneCell(state, face, x, y, z)
+    local plane = face == 6 and z or z + 1
+    local a = Surface.PlaneCellVertex(state, face, x, y, plane)
+    local b = Surface.PlaneCellVertex(state, face, x + 1, y, plane)
+    local c = Surface.PlaneCellVertex(state, face, x + 1, y + 1, plane)
+    local d = Surface.PlaneCellVertex(state, face, x, y + 1, plane)
+    if face == 6 then return {a, c, b, a, d, c} end
+    return {a, b, c, a, c, d}
+end
+
+-- 仅供模块识别仍有实体支撑的原始水平面。外侧初始为正，减法只会增大 SDF。
+function Surface.HasUncutPlane(state, node, x, y, z, face)
+    local bTop = face == 6
+    local planeNode = bTop and node or node + nodeSlab
+    local inward = bTop and -1 or 1
+    local planeZ = bTop and z or z + 1
+    local field, values = state.field, state.values
+    for dy = 0, 1 do
+        for dx = 0, 1 do
+            local key = planeNode + dx + dy * nodeSide
+            local value = values[key]
+            if value == nil then
+                value = Grid.Sample(field, x + dx, y + dy, planeZ)
+                values[key] = value
+            end
+            if value ~= 0 then return false end
+        end
+    end
+    for dy = 0, 1 do
+        for dx = 0, 1 do
+            local key = planeNode + dx + dy * nodeSide + inward * nodeSlab
+            local value = values[key]
+            if value == nil then
+                value = Grid.Sample(field, x + dx, y + dy, planeZ + inward)
+                values[key] = value
+            end
+            if value > 0 then return false end
+        end
+    end
+    return true
+end
+
+function Surface.RebuildCell(state, node, x, y, z, records)
+    local field, base = state.field, state.base
+    local worldX, worldY, worldZ = base[1] + x, base[2] + y, base[3] + z
+    local face = z == state.topCell and 6 or (z == state.bottomCell and 5 or nil)
+    if face and Surface.HasUncutPlane(state, node, worldX, worldY, worldZ, face) then
+        local counts = state.counts
+        if counts then
+            counts.mixedCells = (counts.mixedCells or 0) + 1
+            counts.zeroCells = (counts.zeroCells or 0) + 1
+            counts.flatPlaneCells = (counts.flatPlaneCells or 0) + 1
+            state.profile.rebuiltTriangles = (state.profile.rebuiltTriangles or 0) + 2
+        end
+        return Surface.PlaneCell(state, face, x, y, z)
+    end
+    local masks = field.cellMasks
+    local key = worldX + field.counts[1] * (worldY + field.counts[2] * worldZ)
+    local code = masks and masks[key]
+    local mask, bHasZero
+    if code then
+        bHasZero, mask = code >= 256, code % 256
+        local diagnostics = state.counts
+        if diagnostics then diagnostics.maskCacheHits = (diagnostics.maskCacheHits or 0) + 1 end
+        if mask == 0 or mask == 255 then return nil end
+        if bHasZero or field.bEnableInterpolation then
+            Surface.LoadCellSamples(state, node, worldX, worldY, worldZ, false)
+        end
+    else
+        mask, bHasZero = Surface.LoadCellSamples(state, node, worldX, worldY, worldZ, true)
+        if masks then masks[key] = mask + (bHasZero and 256 or 0) end
+        if mask == 0 or mask == 255 then return nil end
+    end
 
     local geometry = state.geometry
     local first = #geometry.indices + 1
-    Surface.EmitCell(state, mask, node, x, y, z)
+    Surface.EmitCell(state, mask, node, x, y, z, bHasZero)
     if first > #geometry.indices then return nil end
     local cell = {}
     for i = first, #geometry.indices do
@@ -430,17 +668,23 @@ function Surface.RebuildCell(state, node, x, y, z, records)
             records[vertex] = record
         end
         cell[#cell + 1] = record
+        local axis = geometry.projectionAxes[i]
+        if axis then
+            cell.projectionAxes = cell.projectionAxes or {}
+            cell.projectionAxes[#cell] = axis
+        end
     end
     return cell
 end
 
-function Surface.AssembleChunk(cells, visitedCells)
-    local geometry = Surface.NewGeometry()
-    local ordered, indices = {}, {}
-    for node in pairs(cells) do ordered[#ordered + 1] = node end
-    table.sort(ordered)
-    for _, node in ipairs(ordered) do
-        for _, vertex in ipairs(cells[node]) do
+-- 仅供模块按稳定的格子次序分批组装区块，保留跨批次的顶点索引。
+function Surface.AssembleChunkBatch(update)
+    local geometry, cells, ordered, indices = update.geometry, update.cells, update.ordered, update.indices
+    local last = math.min(#ordered, update.nextCell + assemblyCellsPerStep - 1)
+    for i = update.nextCell, last do
+        local cell = cells[ordered[i]]
+        for i, vertex in ipairs(cell) do
+            if cell.projectionAxes then geometry.projectionAxes[#geometry.indices + 1] = cell.projectionAxes[i] end
             local index = indices[vertex.key]
             if index == nil then
                 index = #geometry.vertices
@@ -453,55 +697,46 @@ function Surface.AssembleChunk(cells, visitedCells)
             geometry.indices[#geometry.indices + 1] = index
         end
     end
-    geometry.visitedCells = visitedCells
-    return geometry
+    update.nextCell = last + 1
+    return update.nextCell > #ordered
 end
 
--- The untouched top plane has the same two triangles as the tetrahedron path.
--- Seed those cells directly on the first edit to an otherwise flat chunk.
-function Surface.SeedFlatTop(field, base, last, rows, cells)
-    local plane = field.solidMax[3]
-    if plane < base[3] or plane >= last[3] then return end
-
-    local geometry, records = Surface.NewGeometry(), {}
-    local z = plane - base[3]
-    local function vertex(x, y)
-        local node = Surface.NodeIndex(x, y, z)
-        local record = records[node]
-        if not record then
-            local wx, wy, wz = Grid.Position(field, base[1] + x, base[2] + y, plane)
-            local index = Surface.AppendVertex(field, geometry, wx, wy, wz, faceNormals[6], 6)
-            record = {key=edgeKeyCount + node + vertexKeyStride * 6, position=geometry.vertices[index],
-                normal=geometry.normals[index], uv=geometry.uv[index], face=6}
-            records[node] = record
-        end
-        return record
-    end
-
+-- 仅供模块在首次挖掘时填充脏区之外的原始水平面。
+function Surface.SeedFlatFace(state, face, z, rows, cells)
+    local base, last = state.base, state.last
+    if not z or z < 0 or z >= last[3] - base[3] then return 0 end
+    local seeded = 0
     for y = 0, last[2] - base[2] - 1 do
         local row = Surface.NodeIndex(0, y, z)
-        local dirty = rows[row]
+        local affected = rows[row]
         for x = 0, last[1] - base[1] - 1 do
-            if not dirty or x < dirty[1] or x > dirty[2] then
-                local a, b = vertex(x, y), vertex(x + 1, y)
-                local c, d = vertex(x + 1, y + 1), vertex(x, y + 1)
-                cells[row + x] = {a, c, b, a, d, c}
+            if not affected or not affected[x] then
+                cells[row + x] = Surface.PlaneCell(state, face, x, y, z)
+                seeded = seeded + 1
             end
         end
     end
+    return seeded
 end
 
-function Surface.UpdateChunk(field, chunk, changedRows, cache)
+function Surface.BeginChunkUpdate(field, chunk, changedRows, cache, profile)
+    local clock, phases
+    if profile then clock, phases = profile.clock, profile.values end
+    local startedAt = clock and clock()
     if not changedRows or chunk.bWasEdited == nil then
         cache[chunk.key] = nil
-        return Surface.BuildChunk(field, chunk)
+        local geometry = Surface.BuildChunk(field, chunk, profile)
+        if clock then phases.extract_cells = (phases.extract_cells or 0) + clock() - startedAt end
+        return {geometry=geometry, bDone=true}
     end
 
     local base, last = Grid.ChunkBounds(field, chunk)
     local rows, cells, previous = {}, {}, cache[chunk.key]
-    local exposed = field.exposed
-    local bSeedFlatTop = not previous and not chunk.bWasEdited and exposed[6]
-        and not (exposed[1] or exposed[2] or exposed[3] or exposed[4] or exposed[5])
+    local scratch = Surface.NewGeometry()
+    scratch.keys = {}
+    local state = Surface.CreateBuildState(field, base, last, scratch, profile)
+    state.bSparseSamples = true
+    local bSeedPlanes = not previous and not chunk.bWasEdited and (state.topCell ~= nil or state.bottomCell ~= nil)
     if previous then
         for node, cell in pairs(previous) do cells[node] = cell end
     elseif chunk.bWasEdited then
@@ -511,32 +746,84 @@ function Surface.UpdateChunk(field, chunk, changedRows, cache)
                 Surface.MarkCellRow(rows, base, last, base[1], last[1] - 1, y, z)
             end
         end
-    elseif not bSeedFlatTop then
+    elseif not bSeedPlanes then
         Surface.MarkInitialCells(field, base, last, rows)
     end
     Surface.MarkChangedCells(base, last, rows, changedRows)
-    if bSeedFlatTop then Surface.SeedFlatTop(field, base, last, rows, cells) end
-
-    local scratch = Surface.NewGeometry()
-    scratch.keys = {}
-    local state = Surface.CreateBuildState(field, base, last, scratch)
-    state.bSparseSamples = true
-    local visited, records = 0, {}
-    for z = 0, last[3] - base[3] - 1 do
-        for y = 0, last[2] - base[2] - 1 do
-            local row = 1 + y * nodeSide + z * nodeSlab
-            local span = rows[row]
-            if span then
-                for x = span[1], span[2] do
-                    local node = row + x
-                    cells[node] = Surface.RebuildCell(state, node, x, y, z, records)
-                end
-                visited = visited + span[2] - span[1] + 1
-            end
+    if bSeedPlanes then
+        local top = Surface.SeedFlatFace(state, 6, state.topCell, rows, cells)
+        local bottom = Surface.SeedFlatFace(state, 5, state.bottomCell, rows, cells)
+        if profile then
+            local counts = profile.counts
+            counts.seededTopCells = (counts.seededTopCells or 0) + top
+            counts.seededBottomCells = (counts.seededBottomCells or 0) + bottom
         end
     end
-    local geometry = Surface.AssembleChunk(cells, visited)
-    cache[chunk.key] = cells
+    local rowKeys = {}
+    for row in pairs(rows) do rowKeys[#rowKeys + 1] = row end
+    table.sort(rowKeys)
+    if clock then phases.extract_cache_prep = (phases.extract_cache_prep or 0) + clock() - startedAt end
+    return {key=chunk.key, cache=cache, state=state, cells=cells, rows=rows, rowKeys=rowKeys, records={},
+        nextRow=1, sizeX=last[1] - base[1], visited=0, surfaced=0, profile=profile}
+end
+
+-- 每次推进少量格子行或组装单元。未完成的数据由调度任务持有。
+function Surface.StepChunkUpdate(update)
+    if update.bDone then return update.geometry end
+    local profile = update.profile
+    local startedAt = profile and profile.clock()
+    local rows, rowKeys, cells = update.rows, update.rowKeys, update.cells
+    if update.nextRow <= #rowKeys then
+        local last = math.min(#rowKeys, update.nextRow + updateRowsPerStep - 1)
+        for index = update.nextRow, last do
+            local row = rowKeys[index]
+            local z, y = math.floor((row - 1) / nodeSlab), math.floor((row - 1) % nodeSlab / nodeSide)
+            local affected = rows[row]
+            for x = 0, update.sizeX - 1 do
+                if affected[x] then
+                    local node = row + x
+                    cells[node] = Surface.RebuildCell(update.state, node, x, y, z, update.records)
+                    update.visited = update.visited + 1
+                    if profile and cells[node] then update.surfaced = update.surfaced + 1 end
+                end
+            end
+        end
+        update.nextRow = last + 1
+        if profile then
+            local phases = profile.values
+            phases.extract_cells = (phases.extract_cells or 0) + profile.clock() - startedAt
+        end
+        return
+    end
+
+    if not update.ordered then
+        local ordered = {}
+        for node in pairs(cells) do ordered[#ordered + 1] = node end
+        table.sort(ordered)
+        update.ordered, update.indices, update.nextCell = ordered, {}, 1
+        update.geometry = Surface.NewGeometry()
+        update.geometry.visitedCells = update.visited
+    end
+    local bDone = Surface.AssembleChunkBatch(update)
+    if profile then
+        local phases = profile.values
+        phases.extract_assembly = (phases.extract_assembly or 0) + profile.clock() - startedAt
+    end
+    if bDone then
+        if profile then
+            profile.surfaceCells = (profile.surfaceCells or 0) + update.surfaced
+            profile.rebuiltTriangles = (profile.rebuiltTriangles or 0) + #update.state.geometry.indices / 3
+        end
+        update.cache[update.key] = cells
+        update.bDone = true
+        return update.geometry
+    end
+end
+
+function Surface.UpdateChunk(field, chunk, changedRows, cache, profile)
+    local update = Surface.BeginChunkUpdate(field, chunk, changedRows, cache, profile)
+    local geometry
+    repeat geometry = Surface.StepChunkUpdate(update) until geometry
     return geometry
 end
 

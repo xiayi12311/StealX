@@ -11,6 +11,11 @@ function Grid.IsFinite(value)
     return type(value) == "number" and value == value and math.abs(value) < math.huge
 end
 
+-- 顶点血量与武器等级使用蓝图 int32 的正整数范围。
+function Grid.PositiveInt(value)
+    if Grid.IsFinite(value) and value >= 1 and value <= 2147483647 and value % 1 == 0 then return value end
+end
+
 function Grid.Clamp(value, minimum, maximum)
     return math.max(minimum, math.min(maximum, value))
 end
@@ -19,14 +24,15 @@ function Grid.Dimension(value)
     return Grid.IsFinite(value) and Grid.Clamp(math.floor(value), 1, 256) or Grid.DefaultCellCount
 end
 
-function Grid.Create(countX, countY, countZ, cellSize, faces)
+function Grid.Create(countX, countY, countZ, cellSize, faces, bEnableInterpolation)
     local size = Grid.IsFinite(cellSize) and Grid.Clamp(cellSize, 1, 1000) or Grid.DefaultCellSizeCm
     local mask = Grid.IsFinite(faces) and math.floor(faces) or Grid.DefaultFaces
     local solid = {Grid.Dimension(countX), Grid.Dimension(countY), Grid.Dimension(countZ)}
     local field = {
         spacing = size, band = 3 * size, exposed = {}, solid = solid,
+        bEnableInterpolation = bEnableInterpolation == true,
         solidMin = {}, solidMax = {}, counts = {}, chunks = {}, pageCounts = {},
-        origin = {}, pages = {}, edited = {}, pageCount = 0,
+        origin = {}, pages = {}, edited = {}, cellMasks = {}, pageCount = 0,
     }
     for face, bit in ipairs(faceBits) do
         field.exposed[face] = math.floor(mask / bit) % 2 == 1
@@ -95,7 +101,26 @@ function Grid.Gradient(field, x, y, z)
         sample(field, x, y, z + 1) - sample(field, x, y, z - 1)
 end
 
-function Grid.WriteSample(field, x, y, z, value)
+-- 每个采样点最多影响八个格子。仅符号或零值状态改变时丢弃对应掩码。
+function Grid.InvalidateCellMasks(field, x, y, z, previous, value)
+    local masks = field.cellMasks
+    if not masks or ((previous <= 0) == (value <= 0) and (previous == 0) == (value == 0)) then return end
+    local counts = field.counts
+    local sizeX, sizeY = counts[1], counts[2]
+    for cz = math.max(0, z - 1), math.min(z, counts[3] - 1) do
+        for cy = math.max(0, y - 1), math.min(y, counts[2] - 1) do
+            local row = sizeX * (cy + sizeY * cz)
+            for cx = math.max(0, x - 1), math.min(x, sizeX - 1) do
+                masks[row + cx] = nil
+            end
+        end
+    end
+end
+
+function Grid.WriteSample(field, x, y, z, value, previous)
+    if field.cellMasks then
+        Grid.InvalidateCellMasks(field, x, y, z, previous or Grid.Sample(field, x, y, z), value)
+    end
     local key = Grid.PageKey(field, x, y, z)
     local page = field.pages[key]
     if not page then
@@ -145,19 +170,52 @@ end
 function Grid.MarkDirty(field, dirty, seen, x, y, z)
     local floor, min, max, side = math.floor, math.min, math.max, Grid.ChunkSide
     local counts = field.counts
-    -- One cell of extra overlap on each side feeds the central-difference normals.
+    local coreX0, coreX1 = floor(max(0, x - 1) / side), floor(min(counts[1] - 1, x) / side)
+    local coreY0, coreY1 = floor(max(0, y - 1) / side), floor(min(counts[2] - 1, y) / side)
+    local coreZ0, coreZ1 = floor(max(0, z - 1) / side), floor(min(counts[3] - 1, z) / side)
+    local haloX0, haloX1 = floor(max(0, x - 2) / side), floor(min(counts[1] - 1, x + 1) / side)
+    -- 与表面脏行使用相同的单轴扩张，跳过只与扩张盒的角或棱相交的区块。
     for cz = floor(max(0, z - 2) / side), floor(min(counts[3] - 1, z + 1) / side) do
+        local bCoreZ = cz >= coreZ0 and cz <= coreZ1
         for cy = floor(max(0, y - 2) / side), floor(min(counts[2] - 1, y + 1) / side) do
-            for cx = floor(max(0, x - 2) / side), floor(min(counts[1] - 1, x + 1) / side) do
-                local key = Grid.ChunkKey(field, cx, cy, cz)
-                if not seen[key] then
-                    dirty[#dirty + 1] = {cx, cy, cz, key = key, bWasEdited = field.edited[key] == true}
-                    seen[key] = true
-                    field.edited[key] = true
+            local bCoreY = cy >= coreY0 and cy <= coreY1
+            if bCoreZ or bCoreY then
+                local bCoreYZ = bCoreZ and bCoreY
+                for cx = bCoreYZ and haloX0 or coreX0, bCoreYZ and haloX1 or coreX1 do
+                    local key = Grid.ChunkKey(field, cx, cy, cz)
+                    if not seen[key] then
+                        dirty[#dirty + 1] = {cx, cy, cz, key = key, bWasEdited = field.edited[key] == true}
+                        seen[key] = true
+                        field.edited[key] = true
+                    end
                 end
             end
         end
     end
+end
+
+-- 只标记共享外表面顶点周围的区块，保持几何脏标记不变。
+function Grid.MarkWoundChunks(field, edit, x, y, z)
+    local floor, max, min, side = math.floor, math.max, math.min, Grid.ChunkSide
+    local counts = field.counts
+    for cz = floor(max(0, z - 1) / side), floor(min(counts[3] - 1, z) / side) do
+        for cy = floor(max(0, y - 1) / side), floor(min(counts[2] - 1, y) / side) do
+            for cx = floor(max(0, x - 1) / side), floor(min(counts[1] - 1, x) / side) do
+                local key = Grid.ChunkKey(field, cx, cy, cz)
+                if not edit.woundChunks[key] then
+                    edit.woundChunks[key] = {cx, cy, cz, key=key, bVisualOnly=true}
+                end
+            end
+        end
+    end
+end
+
+function Grid.IsWoundedSurfaceVertex(field, point)
+    local origin, spacing, counts = field.origin, field.spacing, field.counts
+    local x = math.floor((point.X - origin[1]) / spacing + 0.5)
+    local y = math.floor((point.Y - origin[2]) / spacing + 0.5)
+    local z = math.floor((point.Z - origin[3]) / spacing + 0.5)
+    return field.vertexHealth[x + (counts[1] + 1) * (y + (counts[2] + 1) * z)] ~= nil
 end
 
 function Grid.IsFiniteVector(value)
@@ -182,12 +240,28 @@ function Grid.IsProtected(boxes, x, y, z)
     return false
 end
 
+-- 仅供本模块使用。同一击的多个形状共享扣血结果。
+function Grid.ApplyVertexDamage(healthHit, edit, key)
+    local remaining = healthHit.afterHit[key]
+    if remaining ~= nil then return remaining == 0, false end
+
+    local previous = healthHit.remaining[key]
+    if edit.undo then edit.undo.health[key] = previous or 0 end
+    remaining = math.max(0, (previous or healthHit.maxHealth) - healthHit.damage)
+    healthHit.afterHit[key] = remaining
+    healthHit.remaining[key] = remaining > 0 and remaining or nil
+    edit.damagedSamples = edit.damagedSamples + 1
+    return remaining == 0, previous == nil and remaining > 0
+end
+
 -- 按单个笔刷形状更新受影响且未受保护的采样点。
-function Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples, protection)
+function Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples, protection, healthHit, classChanges)
     local center, radius = shape.center, shape.radius
     if not Grid.IsFiniteVector(center) then return end
 
     local band, spacing, origin = field.band, field.spacing, field.origin
+    local padding = healthHit and 0 or band
+    local minimumValue = -padding
     local bounds, boxX, boxY, boxZ, halfX, halfY, halfZ, inverseLengthSquared
     local reachSquared
     if shape.boxAxes then
@@ -195,13 +269,13 @@ function Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples, prote
         boxX, boxY, boxZ = Grid.GetBoxAxis(halfAxes[1]), Grid.GetBoxAxis(halfAxes[2]), Grid.GetBoxAxis(halfAxes[3])
         if not (boxX and boxY and boxZ) then return end
         bounds = {
-            band + math.abs(halfAxes[1].X) + math.abs(halfAxes[2].X) + math.abs(halfAxes[3].X),
-            band + math.abs(halfAxes[1].Y) + math.abs(halfAxes[2].Y) + math.abs(halfAxes[3].Y),
-            band + math.abs(halfAxes[1].Z) + math.abs(halfAxes[2].Z) + math.abs(halfAxes[3].Z),
+            padding + math.abs(halfAxes[1].X) + math.abs(halfAxes[2].X) + math.abs(halfAxes[3].X),
+            padding + math.abs(halfAxes[1].Y) + math.abs(halfAxes[2].Y) + math.abs(halfAxes[3].Y),
+            padding + math.abs(halfAxes[1].Z) + math.abs(halfAxes[2].Z) + math.abs(halfAxes[3].Z),
         }
     else
         if not Grid.IsFinite(radius) or radius <= 0 then return end
-        local reach = radius + band
+        local reach = radius + padding
         reachSquared = reach * reach
         if not Grid.IsFinite(reachSquared) then return end
         halfX, halfY, halfZ = 0, 0, 0
@@ -259,23 +333,44 @@ function Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples, prote
                     local distanceSquared = px * px + py * py + pz * pz
                     if distanceSquared < reachSquared then value = radius - math.sqrt(distanceSquared) end
                 end
-                if value then value = math.min(band, value) end
-                local bWouldChange = value and value > -band and value > Grid.Sample(field, x, y, z)
-                if bWouldChange and boxes and Grid.IsProtected(boxes, x, y, z) then
-                    edit.protectedWrites = edit.protectedWrites + 1
-                elseif bWouldChange then
-                    Grid.WriteSample(field, x, y, z, value)
-                    local sampleKey = seenSamples and x + spanX * (y + spanY * z)
-                    if not sampleKey or not seenSamples[sampleKey] then
-                        if sampleKey then seenSamples[sampleKey] = true end
-                        edit.changedSamples = edit.changedSamples + 1
-                        if span and span.lastX == x - 1 then
-                            span.lastX = x
-                        else
-                            span = {firstX=x, lastX=x, y=y, z=z}
-                            edit.changedRows[#edit.changedRows + 1] = span
+                if value and value > minimumValue then
+                    value = math.min(band, value)
+                    local previous = Grid.Sample(field, x, y, z)
+                    local key = (seenSamples or healthHit or classChanges) and x + spanX * (y + spanY * z)
+                    -- 已在这次命中归零的顶点可以继续取组合笔刷中更大的切削值。
+                    local bWouldCut = value > previous
+                        and (not healthHit or previous <= 0 or healthHit.afterHit[key] == 0)
+                    if bWouldCut and boxes and Grid.IsProtected(boxes, x, y, z) then
+                        edit.protectedWrites = edit.protectedWrites + 1
+                    elseif bWouldCut then
+                        local bCut, bNewWound = true, false
+                        if healthHit then bCut, bNewWound = Grid.ApplyVertexDamage(healthHit, edit, key) end
+                        if edit.woundChunks and previous == 0 and bNewWound then
+                            Grid.MarkWoundChunks(field, edit, x, y, z)
                         end
-                        Grid.MarkDirty(field, edit.chunks, seenChunks, x, y, z)
+                        if bCut then
+                            if edit.undo then
+                                local samples = edit.undo.samples
+                                samples[#samples + 1] = {x,y,z,previous}
+                            end
+                            Grid.WriteSample(field, x, y, z, value, previous)
+                            if classChanges and not classChanges[key]
+                                and ((previous <= 0) ~= (value <= 0) or (previous == 0) ~= (value == 0)) then
+                                classChanges[key] = true
+                                edit.classChangedSamples = edit.classChangedSamples + 1
+                            end
+                            if not seenSamples or not seenSamples[key] then
+                                if seenSamples then seenSamples[key] = true end
+                                edit.changedSamples = edit.changedSamples + 1
+                                if span and span.lastX == x - 1 then
+                                    span.lastX = x
+                                else
+                                    span = {firstX=x, lastX=x, y=y, z=z}
+                                    edit.changedRows[#edit.changedRows + 1] = span
+                                end
+                                Grid.MarkDirty(field, edit.chunks, seenChunks, x, y, z)
+                            end
+                        end
                     end
                 end
             end
@@ -283,13 +378,45 @@ function Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples, prote
     end
 end
 
-function Grid.SubtractBrush(field, shapes, protection)
-    local edit = {changedSamples = 0, protectedWrites = 0, chunks = {}, changedRows = {}, protected = {}}
+function Grid.SubtractBrush(field, shapes, protection, vertexDamage, vertexMaxHealth, bTrackWounds, bJournal, bTrackClasses)
+    local edit = {changedSamples=0, damagedSamples=0, protectedWrites=0, chunks={}, changedRows={}, protected={}}
+    if bJournal then edit.undo = {samples={},health={}} end
+    if vertexDamage and bTrackWounds then edit.woundChunks = {} end
     local seenChunks, seenSamples = {}, #shapes > 1 and {} or nil
+    local healthHit
+    if vertexDamage then
+        -- 默认血量隐含存储，只保留尚未归零的受伤顶点。
+        field.vertexHealth = field.vertexHealth or {}
+        healthHit = {remaining=field.vertexHealth, afterHit={}, damage=vertexDamage, maxHealth=vertexMaxHealth}
+    end
+    local classChanges = bTrackClasses and {}
+    if classChanges then edit.classChangedSamples = 0 end
     for _, shape in ipairs(shapes) do
-        Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples, protection)
+        Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples, protection, healthHit, classChanges)
     end
     return edit
+end
+
+-- 按相反顺序恢复一次客户端预测，复合笔刷可能多次写入同一采样点。
+function Grid.UndoEdit(field, edit)
+    local undo = edit.undo
+    if not undo then return end
+    for i = #undo.samples, 1, -1 do
+        local sample = undo.samples[i]
+        local x, y, z, previous = sample[1], sample[2], sample[3], sample[4]
+        local key, offset = Grid.PageKey(field, x, y, z), Grid.PageOffset(x, y, z)
+        local page = field.pages[key]
+        if previous == Grid.InitialDistance(field, x, y, z) then
+            if page then
+                if page[offset] ~= nil then Grid.InvalidateCellMasks(field, x, y, z, page[offset], previous) end
+                page[offset] = nil
+                if not next(page) then field.pages[key], field.pageCount = nil, field.pageCount - 1 end
+            end
+        else
+            Grid.WriteSample(field, x, y, z, previous)
+        end
+    end
+    for key, previous in pairs(undo.health) do field.vertexHealth[key] = previous > 0 and previous or nil end
 end
 
 function Grid.SubtractSphere(field, center, radius)

@@ -8,6 +8,7 @@
 local UGCPlayerController = {}
 local Delegate = require("common.Delegate")
 local Rope = UGCGameSystem.UGCRequire("Script.Common.SdfRope")
+local RopeGuardianArrow = UGCGameSystem.UGCRequire("Script.UI.RopeGuardianArrow")
 local arrivalCheckInterval = 0.1
 local ropeRiseSpeed = 300
 local ropeRiseMargin = 2
@@ -18,6 +19,14 @@ UGCPlayerController.LeaveRunningMachineDelegate = Delegate.New()
 
 function UGCPlayerController:ReceiveBeginPlay()
     UGCPlayerController.SuperClass.ReceiveBeginPlay(self)
+    if UGCGameSystem.IsServer() then
+        self.SdfGuardianArrowState = 0
+    else
+        RopeGuardianArrow.Apply(self, self.SdfGuardianArrowState)
+        local arrowChanged = Delegate.New()
+        arrowChanged:Add(RopeGuardianArrow.Apply, self)
+        self.GuardianArrowChanged = arrowChanged
+    end
     UGCTimerUtility.CreateLuaTimer(3,
         function ()
         if UGCGameSystem.IsEnableGM(self) then
@@ -34,15 +43,60 @@ end
 function UGCPlayerController:ReceiveEndPlay()
     self:ClearSdfRopeArrival()
     self:ClearSdfRopeRise()
+    if not UGCGameSystem.IsServer() then
+        if self.GuardianArrowChanged then self.GuardianArrowChanged:Remove(RopeGuardianArrow.Apply, self) end
+        self.GuardianArrowChanged = nil
+        RopeGuardianArrow.Clear(self)
+    end
+    self.GuardianArrowPawn = nil
     UGCPlayerController.SuperClass.ReceiveEndPlay(self)
 end
 
 function UGCPlayerController:GetReplicatedProperties()
-    return
+    return "SdfGuardianArrowState"
+end
+
+function UGCPlayerController:OnRep_SdfGuardianArrowState()
+    if UGCGameSystem.IsServer() then return end
+    if self.GuardianArrowChanged then self.GuardianArrowChanged:Broadcast(self.SdfGuardianArrowState) end
+end
+
+-- 服务端记录一次有效的下落入场，序号区分同一玩家的多次入洞。
+function UGCPlayerController:BeginSdfGuardianArrow(pawn)
+    if not UGCGameSystem.IsServer() then return end
+    self.GuardianArrowPawn = pawn
+    self.GuardianArrowSerial = (self.GuardianArrowSerial or 0) + 1
+    self.SdfGuardianArrowState = self.GuardianArrowSerial * 2
+end
+
+-- 拾取成功后只推进当前入洞提示一次。
+function UGCPlayerController:AdvanceSdfGuardianArrow()
+    if not UGCGameSystem.IsServer() then return end
+    local state, pawn = self.SdfGuardianArrowState, self.GuardianArrowPawn
+    if not state or state < 2 or state % 2 ~= 0 or not UE.IsValid(pawn)
+        or pawn ~= UGCGameSystem.GetPlayerPawnByPlayerController(self) then return end
+    self.SdfGuardianArrowState = state + 1
 end
 
 function UGCPlayerController:GetAvailableServerRPCs()
-    return "GM_Function", "RPC_SdfRopeHold"
+    return "GM_Function", "RPC_SdfRopeHold", "RPC_RequestSdfHistory"
+end
+
+-- C2S 客户端只请求缺失的权威历史，服务端校验地形并限制每玩家的补齐速率。
+function UGCPlayerController:RPC_RequestSdfHistory(terrain, first, offset)
+    if not UGCGameSystem.IsServer() then return end
+    if not UE.IsValid(terrain) or not terrain.GetSdfHistoryPage then return end
+    local now = UGCGameSystem.GetTimeSeconds(self)
+    if now < (self.SdfHistoryResponseAt or 0) then return end
+    self.SdfHistoryResponseAt = now + 0.1
+    local packet = terrain:GetSdfHistoryPage(first, offset)
+    if packet then UnrealNetwork.CallUnrealRPC(self,self,"RPC_ReceiveSdfHistoryPage",terrain,packet) end
+end
+
+-- S2C 只把收到的页缓存到指定地形。地形在自己的更新循环内按序回放。
+function UGCPlayerController:RPC_ReceiveSdfHistoryPage(terrain, packet)
+    if UGCGameSystem.IsServer() then return end
+    if UE.IsValid(terrain) and terrain.ReceiveSdfHistoryPage then terrain:ReceiveSdfHistoryPage(packet) end
 end
 
 -- 仅供返程交互使用，记录开始、结束或失败的原因。
@@ -172,6 +226,7 @@ function UGCPlayerController:CompleteSdfRopeArrival(arrival,reason)
     local sound = UE.IsValid(actor) and actor.ReturnSound
     local soundPath = UE.IsValid(sound) and UGCObjectUtility.GetObjectPathName(sound)
     self:ReportSdfRopeHold(arrival.serial,reason)
+    self.SdfGuardianArrowState, self.GuardianArrowPawn = 0, nil
     if soundPath then UnrealNetwork.CallUnrealRPC(self,self,"RPC_PlaySdfRopeReturnSound",soundPath) end
 end
 

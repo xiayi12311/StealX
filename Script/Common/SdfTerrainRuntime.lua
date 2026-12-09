@@ -9,7 +9,12 @@ local chunksPerTick = 12
 local defaultMaterialPath = "/Engine/EngineMaterials/WorldGridMaterial.WorldGridMaterial"
 local texturedMaterialPath = "/Engine/EngineMaterials/EmissiveTexturedMaterial.EmissiveTexturedMaterial"
 local defaultTextureTileCells = 10
+local woundSection = 7
+local timingClockLibrary
+local monitoredServerTerrains = 0
+local lastConfiguredAbilityLevel = 5
 local faceTexture = {
+    [woundSection] = "WoundedTexture",
     [0] = "InteriorTexture",
     "SurfaceMinXTexture", "SurfaceMaxXTexture", "SurfaceMinYTexture",
     "SurfaceMaxYTexture", "SurfaceBottomTexture", "SurfaceTopTexture",
@@ -22,6 +27,9 @@ local surfaceFields = {
 local modeTime, modeFrames = 1, 2
 local defaultBrushRadiusCm = 70
 local frameEstimateStepMs = 2.5
+local defaultVertexDamage = 1
+local syncPacketLimit = 800
+local syncBodyLimit = syncPacketLimit - 64
 
 -- 仅供本模块使用
 function Runtime.CreateSchedule(actor)
@@ -58,9 +66,14 @@ function Runtime.Create(actor)
     local chunkClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(chunkPath))
     local componentClass = UGCObjectUtility.FindClass("ProceduralMeshComponent")
     assert(UE.IsValid(chunkClass) and UE.IsValid(componentClass), "SDF terrain mesh classes unavailable")
-    local grid = Grid.Create(actor.CellsX, actor.CellsY, actor.CellsZ, actor.CellSizeCm, Runtime.GetSurfaceMask(actor))
+    local grid = Grid.Create(actor.CellsX, actor.CellsY, actor.CellsZ, actor.CellSizeCm,
+        Runtime.GetSurfaceMask(actor), actor.bEnableSdfInterpolation)
     local bIsServer = UGCGameSystem.IsServer()
     local bRenderMeshes = not bIsServer
+    local bVertexHealthEnabled = actor.bEnableVertexHealth == true
+    local bDrawWounds = bRenderMeshes and bVertexHealthEnabled and UE.IsValid(actor.WoundedTexture)
+    local vertexMaxHealth = bIsServer and bVertexHealthEnabled
+        and (Grid.PositiveInt(actor.VertexMaxHealth) or 1) or nil
     local brushRadiusMultiplier = actor.BrushRadiusMultiplier
     if not Grid.IsFinite(brushRadiusMultiplier) or brushRadiusMultiplier < 1 then brushRadiusMultiplier = 1 end
     local textureTile
@@ -71,12 +84,18 @@ function Runtime.Create(actor)
         local x, y, z = Grid.Position(grid, grid.solidMin[1], grid.solidMin[2], grid.solidMin[3])
         textureTile = {cells=cells, inverseSize=1 / (grid.spacing * cells), x=x, y=y, z=z}
     end
-    return {actor=actor, grid=grid, chunkClass=chunkClass, componentClass=componentClass,
+    local state = {actor=actor, grid=grid, chunkClass=chunkClass, componentClass=componentClass, bEnableSdfTiming=false,
         targets={}, chunkActors={}, initial=Grid.InitialSurfaceChunks(grid), nextInitial=1,
-        bIsServer=bIsServer, ropeProtection={}, collisionDirty={},
-        scale=scale.X, edits={}, applied=0, pendingGeometry={}, pendingChunks={}, surfaceCache={},
+        bIsServer=bIsServer, bUnifiedCollision=actor.bEnableSdfCollisionUnion ~= false,
+        ropeProtection={}, collisionDirty={},
+        scale=scale.X, edits={}, applied=0, fieldApplied=0, pendingGeometry={}, pendingChunks={}, surfaceCache={},
+        pendingHits={}, acceptedHitCount=0, cutCount=0, confirmedHitCount=0, predictions={},
+        confirmedRecords={}, authorityInbox={}, authorityHead=0,
+        vertexMaxHealth=vertexMaxHealth, bDrawWounds=bDrawWounds, pendingInitialWounds=bDrawWounds and {},
         materials={}, bRenderMeshes=bRenderMeshes, textureTile=textureTile, schedule=Runtime.CreateSchedule(actor),
         brushRadiusMultiplier=brushRadiusMultiplier}
+    Runtime.SetTimingEnabled(state, actor.bEnableSdfTiming == true)
+    return state
 end
 
 -- 仅供本模块使用
@@ -128,18 +147,34 @@ function Runtime.ProjectTexture(tile, point, axis)
 end
 
 -- 仅供本模块使用
-function Runtime.SubmitRenderedSections(state, target, geometry)
+function Runtime.SubmitRenderedSections(state, target, geometry, profile)
+    local startedAt = profile and profile.clock()
     local sections = {}
-    local faces = geometry.faces
-    for i = 1, #geometry.indices, 3 do
-        local face = faces[geometry.indices[i] + 1]
-        local section = sections[face]
+    local faces, indices = geometry.faces, geometry.indices
+    local health = state.bDrawWounds and target.bDisableCollision and state.grid.vertexHealth
+    local wounded = health and next(health) and {}
+    for i = 1, #indices, 3 do
+        local face = faces[indices[i] + 1]
+        local sectionIndex = face
+        if wounded and face ~= 0 then
+            for j = i, i + 2 do
+                local vertex = indices[j] + 1
+                if wounded[vertex] == nil then
+                    wounded[vertex] = Grid.IsWoundedSurfaceVertex(state.grid, geometry.vertices[vertex])
+                end
+                if wounded[vertex] then
+                    sectionIndex = woundSection
+                    break
+                end
+            end
+        end
+        local section = sections[sectionIndex]
         if not section then
             section = Mesh.NewGeometry()
             section.vertexMaps = {}
-            sections[face] = section
+            sections[sectionIndex] = section
         end
-        local axis = Runtime.ProjectionAxis(geometry, i, face)
+        local axis = geometry.projectionAxes and geometry.projectionAxes[i] or Runtime.ProjectionAxis(geometry, i, face)
         local vertexMap = section.vertexMaps[axis]
         if not vertexMap then
             vertexMap = {}
@@ -160,23 +195,60 @@ function Runtime.SubmitRenderedSections(state, target, geometry)
         end
     end
 
+    if profile then
+        local seconds = profile.clock() - startedAt
+        profile.values.render_section_prep = (profile.values.render_section_prep or 0) + seconds
+        local chunk = profile.currentMeshChunk
+        if chunk then chunk.renderPrepare = (chunk.renderPrepare or 0) + seconds end
+    end
     local active = target.sections
-    for face = 0, 6 do
+    for face = 0, woundSection do
         local section = sections[face]
         if section then
-            Mesh.Submit(target, section, face)
+            Mesh.Submit(target, section, face, profile)
             if not active[face] then
                 target.component:SetMaterial(face, Runtime.GetSectionMaterial(state, face))
             end
             active[face] = true
         elseif active[face] then
-            target.component:ClearMeshSection(face)
+            Mesh.ClearSection(target.component, face, not target.bDisableCollision, profile)
             active[face] = nil
         end
     end
 end
 
-function Runtime.Submit(state, chunk, geometry)
+-- 只细分首次受伤的平面显示网格，碰撞仍用原几何。
+function Runtime.SubmitWoundGeometry(state, chunk, render, profile)
+    if render.bNeedsGrid then
+        local base, last = Grid.ChunkBounds(state.grid, chunk)
+        render.geometry = Surface.BuildInitialChunk(state.grid, base, last, true)
+        render.bNeedsGrid = false
+    end
+    Runtime.SubmitRenderedSections(state, render, render.geometry, profile)
+end
+
+-- 仅供本模块将完整边界提交成一个碰撞网格，按位置合并材质或法线分开的顶点。
+function Runtime.SubmitCollision(target, geometry, profile)
+    local collision = Mesh.NewGeometry()
+    local byPosition, vertexMap = {}, {}
+    for index, point in ipairs(geometry.vertices) do
+        local byY = byPosition[point.X]
+        if not byY then byY = {}; byPosition[point.X] = byY end
+        local byZ = byY[point.Y]
+        if not byZ then byZ = {}; byY[point.Y] = byZ end
+        local unique = byZ[point.Z]
+        if unique == nil then
+            unique = #collision.vertices
+            collision.vertices[unique + 1] = point
+            byZ[point.Z] = unique
+        end
+        vertexMap[index] = unique
+    end
+    for i, index in ipairs(geometry.indices) do collision.indices[i] = vertexMap[index + 1] end
+    Mesh.Submit(target, collision, nil, profile)
+end
+
+function Runtime.Submit(state, chunk, geometry, profile)
     local target = state.targets[chunk.key]
     if not target then
         if #geometry.indices == 0 then return end
@@ -184,34 +256,90 @@ function Runtime.Submit(state, chunk, geometry)
         local actor = UGCActorComponentUtility.SpawnActor(root, state.chunkClass, root:K2_GetActorLocation(),
             root:K2_GetActorRotation(), root:GetActorScale3D(), root)
         assert(UE.IsValid(actor), "could not spawn SDF terrain chunk")
-        local components = UGCActorComponentUtility.GetComponentsByClass(actor, state.componentClass) or {}
-        local component = components[1]
+        local component = actor.ChunkMesh
+        local renderComponent = state.bRenderMeshes and (state.bUnifiedCollision or state.bDrawWounds) and actor.WoundRenderMesh
+        if not UE.IsValid(component) then
+            local components = UGCActorComponentUtility.GetComponentsByClass(actor, state.componentClass) or {}
+            for _, candidate in ipairs(components) do
+                if UGCObjectUtility.GetObjectName(candidate) == "ChunkMesh" then
+                    component = candidate
+                    break
+                end
+            end
+        end
         if not UE.IsValid(component) then
             actor:K2_DestroyActor()
             error("SDF terrain chunk needs a ProceduralMeshComponent")
         end
         component:SetReceivesDecals(false)
         target = {actor=actor, component=component, meshBinding=state.meshBinding, sections={}}
+        if renderComponent and UE.IsValid(renderComponent) then
+            renderComponent:SetCollisionEnabled(0)
+            renderComponent:SetReceivesDecals(false)
+            component:SetVisibility(false, false, false)
+            target.render = {component=renderComponent, meshBinding=state.meshBinding, sections={}, bDisableCollision=true}
+        end
         state.targets[chunk.key] = target
         state.chunkActors[UGCObjectUtility.GetObjectName(actor)] = true
     end
-    if state.bRenderMeshes then
-        Runtime.SubmitRenderedSections(state, target, geometry)
+    if target.render then
+        if state.bUnifiedCollision then
+            Runtime.SubmitCollision(target, geometry, profile)
+        else
+            Mesh.Submit(target, geometry, nil, profile)
+        end
+        if state.bDrawWounds then
+            target.render.geometry = geometry
+            target.render.bNeedsGrid = not state.grid.edited[chunk.key]
+        end
+        if state.pendingInitialWounds and state.pendingInitialWounds[chunk.key] then
+            Runtime.SubmitWoundGeometry(state, chunk, target.render, profile)
+        else
+            Runtime.SubmitRenderedSections(state, target.render, geometry, profile)
+        end
+    elseif state.bRenderMeshes then
+        Runtime.SubmitRenderedSections(state, target, geometry, profile)
+    elseif state.bUnifiedCollision then
+        Runtime.SubmitCollision(target, geometry, profile)
     else
-        Mesh.Submit(target, geometry)
+        Mesh.Submit(target, geometry, nil, profile)
     end
+    if state.pendingInitialWounds then state.pendingInitialWounds[chunk.key] = nil end
     state.meshBinding = target.meshBinding
 end
 
 -- 仅供本模块使用
-function Runtime.SubmitPendingChunk(state, chunk)
+function Runtime.SubmitPendingChunk(state, chunk, profile)
+    local startedAt = profile and profile.clock()
     local key = chunk.key
-    Runtime.Submit(state, chunk, state.pendingGeometry[key])
+    if profile then profile.currentMeshChunk = {key=key, sections={}} end
+    if chunk.bVisualOnly then
+        local target = state.targets[key]
+        local render = target and target.render
+        if render then Runtime.SubmitWoundGeometry(state, chunk, render, profile) end
+    else
+        Runtime.Submit(state, chunk, state.pendingGeometry[key], profile)
+    end
     state.pendingChunks[key], state.pendingGeometry[key], state.collisionDirty[key] = nil, nil, nil
+    if profile then
+        local detail, elapsed = profile.currentMeshChunk, profile.clock() - startedAt
+        profile.currentMeshChunk = nil
+        detail.total = elapsed
+        profile.meshChunks[#profile.meshChunks + 1] = detail
+        profile.values.submission = (profile.values.submission or 0) + elapsed
+        profile.chunks = profile.chunks + 1
+    end
 end
 
-function Runtime.FlushGeometry(state)
-    for _, chunk in pairs(state.pendingChunks) do Runtime.SubmitPendingChunk(state, chunk) end
+function Runtime.FlushGeometry(state, profile)
+    local immediate = state.immediateTiming
+    profile = profile or immediate
+    for _, chunk in pairs(state.pendingChunks) do Runtime.SubmitPendingChunk(state, chunk, profile) end
+    if immediate then
+        Runtime.CountWorkFrame(immediate, immediate.firstWorkAt)
+        Runtime.ReportTiming(state, immediate, 1)
+        state.immediateTiming = nil
+    end
 end
 
 function Runtime.BuildInitial(state)
@@ -269,47 +397,125 @@ function Runtime.IsOuterSurfaceHit(state, hitPoint, hitNormal)
     return false
 end
 
-function Runtime.BuildPendingChunk(state, chunk, changedRows)
+-- 仅供本模块使用。构建待提交的区块几何或残血表面。
+function Runtime.BuildPendingChunk(state, chunk, changedRows, profile, job)
+    if chunk.bVisualOnly then
+        if not state.pendingChunks[chunk.key] then
+            if state.targets[chunk.key] then
+                state.pendingChunks[chunk.key] = chunk
+            elseif state.pendingInitialWounds then
+                state.pendingInitialWounds[chunk.key] = true
+            end
+        end
+        return 0
+    end
     local cache = state.surfaceCache
     if not cache then
         cache = {}
         state.surfaceCache = cache
     end
-    local geometry = Surface.UpdateChunk(state.grid, chunk, changedRows, cache)
+    local geometry
+    if not job then
+        geometry = Surface.UpdateChunk(state.grid, chunk, changedRows, cache, profile)
+    elseif not job.chunkUpdate then
+        job.chunkUpdate = Surface.BeginChunkUpdate(state.grid, chunk, changedRows, cache, profile)
+        return
+    else
+        geometry = Surface.StepChunkUpdate(job.chunkUpdate)
+        if not geometry then return end
+        job.chunkUpdate = nil
+    end
+    local triangles = #geometry.indices / 3
+    if profile then
+        profile.triangles = profile.triangles + triangles
+        profile.visitedCells = (profile.visitedCells or 0) + geometry.visitedCells
+    end
     state.pendingChunks[chunk.key] = chunk
     state.pendingGeometry[chunk.key] = geometry
-    return #geometry.indices / 3
+    return triangles
 end
 
--- Capture protection when the authority changes the SDF. Replay uses the captured boxes.
-function Runtime.ApplyGridEdit(state, operation)
+function Runtime.ResolveWeaponAbilityLevel(weapon, maxAbilityLevel)
+    local abilityLevel = Grid.PositiveInt(weapon.SdfDigAbilityLevel) or 1
+    local maxLevel = Grid.PositiveInt(maxAbilityLevel)
+    return maxLevel and math.min(abilityLevel, maxLevel) or abilityLevel
+end
+
+-- 仅供本模块读取配置行，缺档时沿用最近的较低有效等级。
+function Runtime.ReadAbilityLevelValue(dataTable, rowName, abilityLevel, validate)
+    if not UE.IsValid(dataTable) then return end
+    local row = UGCGameSystem.GetDataTableDataByRowName(dataTable, rowName)
+    if not row then return end
+    for level = abilityLevel, 1, -1 do
+        local value = validate(row["Lv" .. level])
+        if value then return value end
+    end
+end
+
+-- 仅供本模块校验表中的额外笔刷放大倍率。
+function Runtime.ValidBrushMultiplier(value)
+    if Grid.IsFinite(value) and value >= 1 then return value end
+end
+
+function Runtime.ResolveWeaponDigSettings(weapon, abilityLevel)
+    if not UGCGameSystem.IsServer() then return end
+    abilityLevel = math.min(Grid.PositiveInt(abilityLevel) or 1, lastConfiguredAbilityLevel)
+    local rowName = weapon.SdfDigConfigRow
+    local damage, multiplier
+    if type(rowName) == "string" and rowName ~= "" then
+        damage = Runtime.ReadAbilityLevelValue(weapon.SdfVoxelDamageTable, rowName, abilityLevel, Grid.PositiveInt)
+        multiplier = Runtime.ReadAbilityLevelValue(weapon.SdfBrushMultiplierTable, rowName, abilityLevel, Runtime.ValidBrushMultiplier)
+    end
+
+    return {vertexDamage=damage or defaultVertexDamage, brushMultiplier=multiplier or 1}
+end
+
+-- 记录权威端本次使用的保护范围，供客户端按相同条件回放。
+function Runtime.ApplyGridEdit(state, operation, profile)
     local protection = operation.protection
     if state.bIsServer then protection = state.ropeProtection end
-    local edit = Grid.SubtractBrush(state.grid, operation.shapes, protection)
+    local startedAt = profile and profile.clock()
+    local prediction = operation.prediction
+    local edit = Grid.SubtractBrush(state.grid, operation.shapes, protection,
+        operation.vertexDamage, operation.vertexMaxHealth, state.bDrawWounds, prediction and not prediction.bConfirmed,
+        profile ~= nil)
+    if prediction and not prediction.bConfirmed then prediction.edit = edit end
+    if not state.bIsServer and operation.hitId then
+        state.fieldApplied = operation.hitId
+        if state.confirmedRecords then state.confirmedRecords[operation.hitId] = nil end
+    end
+    if profile then
+        profile.values.sdf = (profile.values.sdf or 0) + profile.clock() - startedAt
+        profile.samples = profile.samples + edit.changedSamples
+        local counts = profile.counts
+        counts.classChangedSamples = (counts.classChangedSamples or 0) + edit.classChangedSamples
+        profile.damaged = profile.damaged + edit.damagedSamples
+        profile.protected = profile.protected + edit.protectedWrites
+    end
     if state.bIsServer then
-        operation.protection = {}
-        for box in pairs(edit.protected) do
-            operation.protection[#operation.protection + 1] = box
-        end
+        -- 导出实际执行这一刻的保护范围，供客户端比较预测与权威操作。
+        operation.protection = protection
         for _, chunk in ipairs(edit.chunks) do state.collisionDirty[chunk.key] = true end
-        if operation.swing then
+        if state.bEnableSdfTiming and operation.swing then
             local result = edit.changedSamples > 0 and "samples_changed"
+                or (edit.damagedSamples > 0 and "health_damaged")
                 or (edit.protectedWrites > 0 and "protected" or "no_sample_change")
-            print(string.format("[SdfMelee] swing=%s result=%s samples=%d protected_writes=%d",
-                operation.swing,result,edit.changedSamples,edit.protectedWrites))
+            print(string.format("[SdfMelee] swing=%s result=%s samples=%d protected_writes=%d damaged_samples=%d",
+                operation.swing,result,edit.changedSamples,edit.protectedWrites,edit.damagedSamples))
         end
     end
     return edit
 end
 
 function Runtime.Apply(state, operation)
-    local edit = Runtime.ApplyGridEdit(state, operation)
-    if operation.hitEffect and edit.changedSamples > 0 then state.actor:BroadcastSdfDigEffect(operation.hitEffect) end
+    local profile = operation.profile
+    local edit = Runtime.ApplyGridEdit(state, operation, profile)
+    Runtime.FinalizeHitField(state, operation, edit)
     local triangleCount = 0
     for _, chunk in ipairs(edit.chunks) do
-        triangleCount = triangleCount + Runtime.BuildPendingChunk(state, chunk, edit.changedRows)
+        triangleCount = triangleCount + Runtime.BuildPendingChunk(state, chunk, edit.changedRows, profile)
     end
-    return edit.changedSamples, #edit.chunks, triangleCount
+    return edit.changedSamples, #edit.chunks, triangleCount, edit.damagedSamples
 end
 
 -- 仅供本模块使用
@@ -318,11 +524,59 @@ function Runtime.AppendDirty(edit, dirty, seen, changedRows)
         changedRows[#changedRows + 1] = row
     end
     for _, chunk in ipairs(edit.chunks) do
-        if not seen[chunk.key] then
-            seen[chunk.key] = true
+        local previous = seen[chunk.key]
+        if not previous then
+            seen[chunk.key] = chunk
             dirty[#dirty + 1] = chunk
+        elseif previous.bVisualOnly then
+            previous.bVisualOnly = nil
+            previous.bWasEdited = chunk.bWasEdited
         end
     end
+    if edit.woundChunks then
+        for key, chunk in pairs(edit.woundChunks) do
+            if not seen[key] then
+                seen[key] = chunk
+                dirty[#dirty + 1] = chunk
+            end
+        end
+    end
+end
+
+-- 常规同步只带近期连续记录。正式包保留最新序号，超长单条走补齐分页。
+function Runtime.BuildSyncTail(records, last, bPending)
+    local first, bytes = last + 1, 0
+    while first > 1 do
+        local record = records[first - 1]
+        if not record then break end
+        local nextBytes = bytes + #record + (bytes > 0 and 1 or 0)
+        if nextBytes > syncBodyLimit then break end
+        first, bytes = first - 1, nextBytes
+    end
+    if bPending and first > last then return nil end
+    local body = table.concat(records, ";", first, last)
+    if bPending then return tostring(first) .. "|" .. body, first end
+    return string.format("D|%d|%d|%s", last, first, body), first
+end
+
+-- 补齐响应走指定客户端。超长单条按字节分段，等完整后再按命中顺序应用。
+function Runtime.BuildHistoryPage(state, first, offset)
+    if not UGCGameSystem.IsServer() then return end
+    if not Grid.IsFinite(first) or first < 1 or first % 1 ~= 0 or first > #state.edits then return end
+    local records = state.edits
+    local record = records[first]
+    if not Grid.IsFinite(offset) or offset < 0 or offset % 1 ~= 0 or offset >= #record then return end
+    local head = #records
+    if offset > 0 or #record > syncBodyLimit then
+        local header = string.format("P|%d|%d|%d|%d|", head, first, offset, #record)
+        return header .. string.sub(record, offset + 1, offset + syncPacketLimit - #header)
+    end
+    local last, bytes = first, #record
+    while last < head and bytes + 1 + #records[last + 1] <= syncBodyLimit do
+        last = last + 1
+        bytes = bytes + 1 + #records[last]
+    end
+    return string.format("D|%d|%d|%s", head, first, table.concat(records, ";", first, last))
 end
 
 -- Legacy spheres keep their four-number record. Extra axes describe capsules and boxes.
@@ -338,21 +592,29 @@ function Runtime.EncodeEdit(operation)
         records[#records + 1] = record
     end
     local boxes = {}
-    for _, box in ipairs(operation.protection or {}) do boxes[#boxes + 1] = table.concat(box, ",") end
+    for _, box in pairs(operation.protection or {}) do boxes[#boxes + 1] = table.concat(box, ",") end
     table.sort(boxes)
-    local geometry = table.concat(records, "/")
-    if #boxes == 0 then return geometry end
-    return geometry .. "!" .. table.concat(boxes, "/")
+    local record = table.concat(records, "/")
+    if #boxes > 0 then record = record .. "!" .. table.concat(boxes, "/") end
+    if operation.vertexDamage then
+        record = record .. string.format("~%d,%d", operation.vertexDamage, operation.vertexMaxHealth)
+    end
+    local contact = operation.hitEffect
+    if contact then
+        record = record .. string.format("@%.17g,%.17g,%.17g,%.17g,%.17g,%.17g",
+            contact.x, contact.y, contact.z, contact.nx, contact.ny, contact.nz)
+    end
+    return record
 end
 
 -- 仅供本模块使用
-function Runtime.EnqueueWork(state, operations, worldRadius, snapshotCount)
+function Runtime.EnqueueWork(state, operations, worldRadius, snapshotCount, profile)
     local schedule = state.schedule
     schedule.last = schedule.last + 1
     schedule.jobs[schedule.last] = {
-        operations=operations, worldRadius=worldRadius, snapshotCount=snapshotCount,
+        operations=operations, worldRadius=worldRadius, snapshotCount=snapshotCount, profile=profile,
         nextOperation=1, nextTask=1, dirty={}, seen={}, rows={},
-        samples=0, triangles=0, frames=0, slices=0, estimatedTaskSeconds=0,
+        samples=0, triangles=0, frames=0,
     }
 end
 
@@ -360,23 +622,127 @@ function Runtime.HasScheduledWork(state)
     return state.schedule ~= nil and state.schedule.first <= state.schedule.last
 end
 
--- Wall clock used by the scheduler on both the server and client.
-function Runtime.WorkClock(state)
-    local schedule = state.schedule
-    local clock = schedule.clock
-    if not clock then
-        clock = GameplayStatics or UE.UGameplayStatics or UE.GameplayStatics
-        if not clock then
-            clock = UGCObjectUtility.GetClassDefaultObject(UGCObjectUtility.FindClass("GameplayStatics"))
+-- 本地实时钟同时给调度预算和诊断使用，双端跨度各自计算。
+function Runtime.TimingNow(actor)
+    if not timingClockLibrary then
+        timingClockLibrary = GameplayStatics or UE.UGameplayStatics or UE.GameplayStatics
+        if not timingClockLibrary then
+            timingClockLibrary = UGCObjectUtility.GetClassDefaultObject(UGCObjectUtility.FindClass("GameplayStatics"))
         end
-        schedule.clock = clock
     end
-    local seconds, fraction = clock.GetAccurateRealTime(state.actor, 0, 0)
+    local seconds, fraction = timingClockLibrary.GetAccurateRealTime(actor, 0, 0)
     return seconds + fraction
+end
+
+function Runtime.WorkClock(state)
+    return Runtime.TimingNow(state.actor)
+end
+
+function Runtime.SetTimingEnabled(state, bEnabled)
+    if state.bEnableSdfTiming == bEnabled then return end
+    if state.bIsServer then
+        monitoredServerTerrains = monitoredServerTerrains + (bEnabled and 1 or -1)
+    end
+    state.bEnableSdfTiming = bEnabled
+end
+
+function Runtime.HasMonitoredTerrain()
+    return monitoredServerTerrains > 0
+end
+
+function Runtime.NewTiming(actor, source)
+    return {source=source, values={}, counts={}, clock=function() return Runtime.TimingNow(actor) end,
+        surfaceCellTimings={fixed={}, zeroFallback={}}, meshChunks={},
+        samples=0, damaged=0, protected=0, chunks=0, triangles=0, work=0, peak=0}
+end
+
+-- 仅供本模块使用。累加当前工作帧耗时并更新最长工作帧。
+function Runtime.CountWorkFrame(profile, startedAt)
+    profile.lastWorkAt = profile.clock()
+    local seconds = profile.lastWorkAt - startedAt
+    profile.work = profile.work + seconds
+    profile.peak = math.max(profile.peak, seconds)
+end
+
+-- 仅供本模块汇总当前切削的抽样耗时。
+function Runtime.FormatSurfaceCellTiming(name, samples)
+    local count = #samples
+    if count == 0 then return name .. "_samples=0" end
+    local total = 0
+    for _, seconds in ipairs(samples) do total = total + seconds end
+    table.sort(samples)
+    local p95 = samples[math.ceil(count * 0.95)]
+    return string.format("%s_samples=%d %s_mean_us=%.3f %s_p95_us=%.3f",
+        name, count, name, total * 1000000 / count, name, p95 * 1000000)
+end
+
+-- 仅供本模块输出网格段耗时。创建记录依次包含段、用途、操作、原生耗时、参数准备耗时、三角数和顶点数。
+function Runtime.ReportMeshSections(terrainName, side, profile)
+    for _, chunk in ipairs(profile.meshChunks) do
+        local sections = {}
+        for _, section in ipairs(chunk.sections) do
+            local kind = section.bCollision and "collision" or "visual"
+            if section.clear then
+                sections[#sections + 1] = string.format("%d/%s/clear/%.3f", section.index, kind, section.clear * 1000)
+            else
+                sections[#sections + 1] = string.format("%d/%s/create/%.3f/%.3f/%d/%d", section.index, kind,
+                    section.create * 1000, section.prepare * 1000, section.triangles, section.vertices)
+            end
+        end
+        print(string.format("[SdfMeshSections] terrain=%s side=%s seq=%d chunk=%d total_ms=%.3f render_prepare_ms=%.3f sections=%s",
+            terrainName, side, profile.lastSeq or 0, chunk.key, chunk.total * 1000,
+            (chunk.renderPrepare or 0) * 1000, table.concat(sections, ",")))
+    end
+end
+
+-- 仅供本模块汇总，不把计时数据写入切削同步记录。
+function Runtime.ReportTiming(state, profile, frames)
+    local finishedAt = profile.lastWorkAt
+    local values = profile.values
+    local firstWorkAt = profile.firstWorkAt or profile.queuedAt
+    if profile.queuedAt then values.work_queue_wait = firstWorkAt - profile.queuedAt end
+    if profile.receivedAt then values.receive_to_work_queue = profile.queuedAt - profile.receivedAt end
+    if profile.hitDequeuedAt then
+        values.hit_queue_wait = profile.hitDequeuedAt - (profile.hitWaitStartedAt or profile.hitDequeuedAt)
+    end
+    values.frame_wait = math.max(0, finishedAt - firstWorkAt - profile.work)
+    values.extract = (values.extract_cache_prep or 0) + (values.extract_cells or 0) + (values.extract_assembly or 0)
+    values.work_total = profile.work
+    values.peak_work_frame = profile.peak
+    values.total = finishedAt - (profile.hitQueuedAt or profile.receivedAt or profile.queuedAt)
+    local keys, phases = {}, {}
+    for key in pairs(values) do keys[#keys + 1] = key end
+    table.sort(keys)
+    for _, key in ipairs(keys) do phases[#phases + 1] = string.format("%s_ms=%.3f", key, values[key] * 1000) end
+    local counts = profile.counts
+    local terrainName = UGCObjectUtility.GetObjectName(state.actor)
+    local side = state.bIsServer and "server" or "client"
+    Runtime.ReportMeshSections(terrainName, side, profile)
+    local paths = profile.surfaceCellTimings
+    if #paths.fixed > 0 or #paths.zeroFallback > 0 then
+        print(string.format("[SdfSurfaceCellTiming] terrain=%s side=%s source=%s first_seq=%d seq=%d %s %s",
+            terrainName, side, profile.source, profile.firstSeq or 0, profile.lastSeq or 0,
+            Runtime.FormatSurfaceCellTiming("zero_fallback", paths.zeroFallback),
+            Runtime.FormatSurfaceCellTiming("fixed", paths.fixed)))
+    end
+    print(string.format(
+        "[SdfSurfaceTiming] terrain=%s side=%s source=%s seq=%d fixed_cells=%d mixed_cells=%d zero_cells=%d zero_fallback_cells=%d zero_endpoint_vertices=%d zero_thickness_candidates=%d zero_thickness_rejected=%d alternating_cells=%d alternating_faces=%d mask_cache_hits=%d timer_arms=%d budget_yields=%d over_budget_frames=%d class_changed_samples=%d flat_plane_cells=%d seeded_top_cells=%d seeded_bottom_cells=%d",
+        terrainName, side, profile.source, profile.lastSeq or 0,
+        counts.fixedCells or 0, counts.mixedCells or 0, counts.zeroCells or 0, counts.zeroFallbackCells or 0,
+        counts.zeroEndpointVertices or 0, counts.zeroThicknessCandidates or 0, counts.zeroThicknessRejected or 0,
+        counts.alternatingCells or 0, counts.alternatingFaces or 0, counts.maskCacheHits or 0,
+        counts.timerArms or 0, counts.budgetYields or 0, counts.overBudgetFrames or 0,
+        counts.classChangedSamples or 0, counts.flatPlaneCells or 0, counts.seededTopCells or 0, counts.seededBottomCells or 0))
+    print(string.format(
+        "[SdfTimingDetail] terrain=%s side=%s source=%s swing=%s first_seq=%d seq=%d frames=%d samples=%d damaged_samples=%d protected_writes=%d chunks=%d triangles=%d visited_cells=%d surface_cells=%d rebuilt_triangles=%d %s",
+        terrainName, side, profile.source, profile.swing or "-", profile.firstSeq or 0, profile.lastSeq or 0, frames,
+        profile.samples, profile.damaged, profile.protected, profile.chunks, profile.triangles,
+        profile.visitedCells or 0, profile.surfaceCells or 0, profile.rebuiltTriangles or 0, table.concat(phases, " ")))
 end
 
 -- The log prefix provides the local clock; the synchronized world clock is an estimate across endpoints.
 function Runtime.LogSync(actor, event, firstIndex, lastIndex)
+    if actor.bEnableSdfTiming ~= true then return end
     local gameState = UGCGameSystem.GetGameState()
     local serverWorldMs = UE.IsValid(gameState) and gameState:GetServerWorldTimeSeconds() * 1000 or -1
     print(string.format("[SdfTiming] terrain=%s event=%s seq=%d first_seq=%d server_world_ms=%.3f",
@@ -388,7 +754,7 @@ function Runtime.CalibrateFrameSchedule(state)
     local schedule, grid = state.schedule, state.grid
     local radiusCm = defaultBrushRadiusCm * state.brushRadiusMultiplier
     local scratch = Grid.Create(grid.solid[1], grid.solid[2], grid.solid[3], grid.spacing,
-        Runtime.GetSurfaceMask(state.actor))
+        Runtime.GetSurfaceMask(state.actor), grid.bEnableInterpolation)
     local coords, direction = {}, {0, 0, 1}
     for axis = 1, 3 do
         coords[axis] = scratch.solidMin[axis] + math.floor(scratch.solid[axis] / 2)
@@ -435,8 +801,10 @@ function Runtime.CalibrateFrameSchedule(state)
     local rawSliceMs = totalSeconds * 1000 / schedule.frameCount
     local sliceMs = math.max(frameEstimateStepMs, math.ceil(rawSliceMs / frameEstimateStepMs) * frameEstimateStepMs)
     schedule.frameEstimateSeconds = sliceMs / 1000
-    print(string.format("[SdfTerrain] frame calibration frames=%d radius_cm=%.3f chunks=%d estimated_total_ms=%.3f estimated_frame_ms=%.3f",
-        schedule.frameCount, radiusCm, #edit.chunks, totalSeconds * 1000, sliceMs))
+    if state.bEnableSdfTiming then
+        print(string.format("[SdfTerrain] frame calibration frames=%d radius_cm=%.3f chunks=%d estimated_total_ms=%.3f estimated_frame_ms=%.3f",
+            schedule.frameCount, radiusCm, #edit.chunks, totalSeconds * 1000, sliceMs))
+    end
 end
 
 -- 仅供本模块使用
@@ -447,12 +815,11 @@ function Runtime.CompleteWork(state, job)
         state.applied = job.snapshotCount
         Runtime.LogSync(state.actor, "client_rebuild_complete", firstIndex, job.snapshotCount)
     else
-        if job.editRecord then
-            state.edits[#state.edits + 1] = job.editRecord
-            state.pendingEdit = nil
+        Runtime.CommitHit(state, job.operations[1])
+        if state.bEnableSdfTiming then
+            print(string.format("[SdfTerrain] cut samples=%d chunks=%d triangles=%d radius_cm=%.3f work_frames=%d mode=%d",
+                job.samples, #job.dirty, job.triangles, job.worldRadius, job.frames, schedule.mode))
         end
-        print(string.format("[SdfTerrain] cut samples=%d chunks=%d triangles=%d radius_cm=%.3f work_frames=%d mode=%d",
-            job.samples, #job.dirty, job.triangles, job.worldRadius, job.frames, schedule.mode))
     end
     schedule.jobs[schedule.first] = nil
     schedule.first = schedule.first + 1
@@ -461,61 +828,80 @@ end
 
 function Runtime.AdvanceScheduledWork(state)
     local schedule = state.schedule
-    local job = schedule.jobs[schedule.first]
+    local index = schedule.first
+    local job = schedule.jobs[index]
     if not job then return end
 
+    local profile = job.profile
+    local startedAt = profile and profile.clock()
+    if profile and not profile.firstWorkAt then profile.firstWorkAt = startedAt end
+    local deadline = Runtime.ProcessScheduledWork(state, job, profile, startedAt or Runtime.WorkClock(state))
+    if profile then
+        Runtime.CountWorkFrame(profile, startedAt)
+        local counts = profile.counts
+        if profile.lastWorkAt > deadline then counts.overBudgetFrames = (counts.overBudgetFrames or 0) + 1 end
+        if schedule.jobs[index] == job then
+            counts.budgetYields = (counts.budgetYields or 0) + 1
+        else
+            Runtime.ReportTiming(state, profile, job.frames)
+        end
+    end
+end
+
+-- 仅供本模块推进游戏线程上的工作，诊断开关不参与预算判定。
+function Runtime.ProcessScheduledWork(state, job, profile, startedAt)
+    local schedule = state.schedule
     job.frames = job.frames + 1
-    local deadline
-    if schedule.mode == modeTime then deadline = Runtime.WorkClock(state) + schedule.budgetSeconds end
+    local bFrameMode = schedule.mode == modeFrames
+    local budget = bFrameMode and schedule.frameEstimateSeconds or schedule.budgetSeconds
+    local deadline = startedAt + (job.rebuildBudget or budget)
     local bWorked = false
     while job.nextOperation <= #job.operations do
-        if bWorked and (not deadline or Runtime.WorkClock(state) >= deadline) then return end
+        if bWorked and Runtime.WorkClock(state) >= deadline then return deadline end
         local operation = job.operations[job.nextOperation]
-        local edit = Runtime.ApplyGridEdit(state, operation)
+        local edit = Runtime.ApplyGridEdit(state, operation, profile)
         job.samples = job.samples + edit.changedSamples
-        if not job.snapshotCount and edit.changedSamples > 0 then
-            -- 命中已改变权威 SDF，客户端可以先重建，区块提交完成后再写入正式快照。
-            job.editRecord = Runtime.EncodeEdit(operation)
-            state.pendingEdit = tostring(#state.edits + 1) .. "|" .. job.editRecord
-            if operation.hitEffect then state.actor:BroadcastSdfDigEffect(operation.hitEffect) end
-        end
+        if not job.snapshotCount then Runtime.FinalizeHitField(state, operation, edit) end
         Runtime.AppendDirty(edit, job.dirty, job.seen, job.rows)
         job.nextOperation = job.nextOperation + 1
         bWorked = true
     end
 
     local chunkCount = #job.dirty
-    if chunkCount == 0 then Runtime.CompleteWork(state, job); return end
-    local taskCount = 2 * chunkCount
-    local lastTask, estimateLimit = taskCount, math.huge
-    if schedule.mode == modeFrames then
-        job.slices = job.slices + 1
-        if job.slices < schedule.frameCount then
-            local jobEstimate = chunkCount * (schedule.extractEstimateSeconds + schedule.submitEstimateSeconds)
-            estimateLimit = job.slices * math.max(schedule.frameEstimateSeconds, jobEstimate / schedule.frameCount)
-            -- Keep the final collision and mesh submission on the target work frame.
-            lastTask = taskCount - 1
-        end
+    if chunkCount == 0 then
+        Runtime.CompleteWork(state, job)
+        return deadline
     end
-    -- Extract all touched chunks before submitting any of them.
-    while job.nextTask <= lastTask do
-        if deadline and bWorked and Runtime.WorkClock(state) >= deadline then return end
+    if bFrameMode and not job.rebuildBudget then
+        local estimatedWork = chunkCount * (schedule.extractEstimateSeconds + schedule.submitEstimateSeconds)
+        local perFrameMs = math.ceil(estimatedWork * 1000 / schedule.frameCount / frameEstimateStepMs) * frameEstimateStepMs
+        job.rebuildBudget = math.max(budget, perFrameMs / 1000)
+        deadline = startedAt + job.rebuildBudget
+    end
+
+    -- 先提取相邻区块，再提交。目标帧数过去后仍遵守预算，至少允许执行一个不可分步骤。
+    local taskCount = 2 * chunkCount
+    while job.nextTask <= taskCount do
         local index = job.nextTask
-        if schedule.mode == modeFrames then
-            local taskSeconds = index <= chunkCount and schedule.extractEstimateSeconds or schedule.submitEstimateSeconds
-            local nextEstimate = job.estimatedTaskSeconds + taskSeconds
-            if nextEstimate > estimateLimit then return end
-            job.estimatedTaskSeconds = nextEstimate
+        local bExtracting = index <= chunkCount
+        if bWorked then
+            local nextCost = not bExtracting and bFrameMode and schedule.submitEstimateSeconds or 0
+            if Runtime.WorkClock(state) + nextCost >= deadline then return deadline end
         end
-        if index <= chunkCount then
-            job.triangles = job.triangles + Runtime.BuildPendingChunk(state, job.dirty[index], job.rows)
+        if bExtracting then
+            local triangles = Runtime.BuildPendingChunk(state, job.dirty[index], job.rows, profile, job)
+            if triangles then
+                job.triangles = job.triangles + triangles
+                job.nextTask = index + 1
+            end
         else
-            Runtime.SubmitPendingChunk(state, job.dirty[index - chunkCount])
+            Runtime.SubmitPendingChunk(state, job.dirty[index - chunkCount], profile)
+            job.nextTask = index + 1
         end
-        job.nextTask = index + 1
         bWorked = true
     end
-    if job.nextTask > taskCount then Runtime.CompleteWork(state, job) end
+    Runtime.CompleteWork(state, job)
+    return deadline
 end
 
 function Runtime.LocalizeAxis(transform, axis, scale)
@@ -554,32 +940,100 @@ function Runtime.LocalizeShapes(state, worldShapes)
     return shapes, maximumExtent
 end
 
-function Runtime.Subtract(state, worldShapes, hitPoint, hitNormal, swing)
+function Runtime.Subtract(state, worldShapes, hitPoint, hitNormal, swing, vertexDamage, profile)
     if not UGCGameSystem.IsServer() then return false, "server_only" end
     local shapes, worldRadius = Runtime.LocalizeShapes(state, worldShapes)
     if not shapes then return false,"invalid_brush_shapes" end
-    local operation = {shapes=shapes,swing=swing}
+    profile = state.bEnableSdfTiming and (profile or Runtime.NewTiming(state.actor, "authority")) or nil
+    if profile then
+        profile.swing = swing
+        profile.queuedAt = profile.clock()
+    end
+    local operation = {shapes=shapes,swing=swing,profile=profile}
+    if state.vertexMaxHealth then
+        operation.vertexMaxHealth = state.vertexMaxHealth
+        operation.vertexDamage = Grid.PositiveInt(vertexDamage) or defaultVertexDamage
+    end
     if hitPoint and hitNormal then
         operation.hitEffect = {x=hitPoint.X, y=hitPoint.Y, z=hitPoint.Z, nx=hitNormal.X, ny=hitNormal.Y, nz=hitNormal.Z,
             bInterior=not Runtime.IsOuterSurfaceHit(state, hitPoint, hitNormal)}
     end
-    if state.schedule then
-        Runtime.EnqueueWork(state, {operation}, worldRadius)
-        return true
+    if profile then profile.values.brush_prep = profile.queuedAt - (profile.hitQueuedAt or profile.queuedAt) end
+    state.acceptedHitCount = (state.acceptedHitCount or #state.edits) + 1
+    operation.hitId = state.acceptedHitCount
+    state.pendingHits = state.pendingHits or {}
+    operation.protection = state.ropeProtection
+    if state.actor.bEnableClientPrediction ~= false then
+        state.pendingHits[operation.hitId] = Runtime.EncodeEdit(operation)
     end
+    return state.actor:QueuePreparedSdfHit(operation, worldRadius)
+end
+
+-- 仅供服务端记录本次权威操作，命中序号包含没有变化的结果。
+function Runtime.FinalizeHitField(state, operation, edit)
+    if not state.bIsServer or not operation.hitId then return end
+    local cutSeq = 0
+    if edit.changedSamples > 0 or edit.damagedSamples > 0 then
+        state.cutCount = (state.cutCount or 0) + 1
+        cutSeq = state.cutCount
+    end
+    operation.confirmedRecord = tostring(cutSeq) .. "|" .. Runtime.EncodeEdit(operation)
+    if operation.profile then
+        operation.profile.firstSeq, operation.profile.lastSeq = operation.hitId, operation.hitId
+    end
+    if operation.hitEffect and edit.changedSamples > 0 then state.actor:BroadcastSdfDigEffect(operation.hitEffect) end
+end
+
+-- 仅供服务端按序保留结果，正式快照同时补齐提前批次中缺失的命中。
+function Runtime.CommitHit(state, operation)
+    if not state.bIsServer or not operation.hitId then return end
+    assert(operation.hitId == #state.edits + 1, "SDF hit commit out of order")
+    state.edits[operation.hitId] = operation.confirmedRecord
+    state.pendingHits[operation.hitId] = nil
+end
+
+function Runtime.RunPreparedHit(state, operation, worldRadius)
+    if not UGCGameSystem.IsServer() then return end
+    local profile = operation.profile
+    if profile then
+        profile.queuedAt = profile.clock()
+        if profile.hitQueuedAt then
+            profile.hitDequeuedAt = profile.queuedAt
+        end
+    end
+    if state.schedule then
+        Runtime.EnqueueWork(state, {operation}, worldRadius, nil, profile)
+        return
+    end
+    if profile then profile.firstWorkAt = profile.queuedAt end
     local samples, chunks, triangles = Runtime.Apply(state, operation)
-    Runtime.FlushGeometry(state)
-    if samples > 0 then state.edits[#state.edits + 1] = Runtime.EncodeEdit(operation) end
-    print(string.format("[SdfTerrain] cut samples=%d chunks=%d triangles=%d radius_cm=%.3f", samples, chunks,
-        triangles, worldRadius))
+    Runtime.FlushGeometry(state, profile)
+    Runtime.CommitHit(state, operation)
+    if profile then
+        Runtime.CountWorkFrame(profile, profile.firstWorkAt)
+        Runtime.ReportTiming(state, profile, 1)
+        print(string.format("[SdfTerrain] cut samples=%d chunks=%d triangles=%d radius_cm=%.3f",
+            samples, chunks, triangles, worldRadius))
+    end
     return true
 end
 
 -- Shapes in the same record form one cut and share its sequence, even when they overlap.
 function Runtime.DecodeEdit(record)
-    local geometry, bounds = string.match(record, "^([^!]+)!(.+)$")
+    -- 新记录尾部带权威接触点和法线，已变换的笔刷形状直接用于复算。
+    local brush, contact = string.match(record, "^([^@]+)@(.+)$")
+    record = brush or record
+    local body, health = string.match(record, "^([^~]+)~(.+)$")
+    local vertexDamage, vertexMaxHealth
+    if health then
+        local damage, maxHealth = string.match(health, "^(%d+),(%d+)$")
+        vertexDamage = Grid.PositiveInt(tonumber(damage))
+        vertexMaxHealth = Grid.PositiveInt(tonumber(maxHealth))
+        if not vertexDamage or not vertexMaxHealth then error("invalid SDF terrain vertex health") end
+    end
+    local geometry, bounds = string.match(body or record, "^([^!]+)!(.+)$")
     local shapes = {}
-    for encoded in string.gmatch(geometry or record, "[^/]+") do
+    for encoded in string.gmatch(geometry or body or record, "[^/]+") do
         local values = {}
         for value in string.gmatch(encoded, "[^,]+") do
             local number = tonumber(value)
@@ -620,7 +1074,8 @@ function Runtime.DecodeEdit(record)
             protection[#protection + 1] = box
         end
     end
-    return {shapes=shapes, protection=protection}
+    return {shapes=shapes, protection=protection, vertexDamage=vertexDamage, vertexMaxHealth=vertexMaxHealth,
+        contact=contact}
 end
 
 -- 仅供本模块使用，已排队的预测也计入接收序号，避免正式快照重复排队。
@@ -629,54 +1084,210 @@ function Runtime.GetReceivedEditCount(state)
 end
 
 -- 仅供本模块使用。
-function Runtime.ReplayEdits(state, edits, total)
-    if #edits == 0 then return end
+function Runtime.ReplayEdits(state, edits, total, source, receipt, decodeStartedAt, restoredChunks)
+    if #edits == 0 and not restoredChunks then return end
+    local first = total - #edits + 1
+    for index, operation in ipairs(edits) do operation.hitId = first + index - 1 end
     local schedule = state.schedule
+    local profile
+    if state.bEnableSdfTiming then
+        profile = state.immediateTiming or Runtime.NewTiming(state.actor, source)
+        local now = profile.clock()
+        if not profile.queuedAt then
+            profile.queuedAt = now
+            profile.receivedAt = receipt and receipt.time or decodeStartedAt or now
+            profile.firstSeq = total - #edits + 1
+        elseif profile.source ~= source then
+            profile.source = "mixed"
+        end
+        profile.lastSeq = total
+        if decodeStartedAt then profile.values.decode = (profile.values.decode or 0) + now - decodeStartedAt end
+    end
     if schedule then
-        Runtime.EnqueueWork(state, edits, nil, total)
+        Runtime.EnqueueWork(state, edits, nil, total, profile)
+        if restoredChunks then Runtime.AppendDirty(restoredChunks, schedule.jobs[schedule.last].dirty,
+            schedule.jobs[schedule.last].seen, schedule.jobs[schedule.last].rows) end
         schedule.received = total
         return
+    end
+    if profile then
+        profile.firstWorkAt = profile.firstWorkAt or profile.clock()
+        state.immediateTiming = profile
     end
 
     -- 一批重放只构建受影响区块的最终表面。
     local dirty, seen, changedRows = {}, {}, {}
+    if restoredChunks then Runtime.AppendDirty(restoredChunks, dirty, seen, changedRows) end
     for _, operation in ipairs(edits) do
-        local edit = Runtime.ApplyGridEdit(state, operation)
+        local edit = Runtime.ApplyGridEdit(state, operation, profile)
         Runtime.AppendDirty(edit, dirty, seen, changedRows)
     end
     for _, chunk in ipairs(dirty) do
-        Runtime.BuildPendingChunk(state, chunk, changedRows)
+        Runtime.BuildPendingChunk(state, chunk, changedRows, profile)
     end
     state.applied = total
 end
 
-function Runtime.ApplySnapshot(state, snapshot)
-    if not snapshot or snapshot == state.snapshot then return end
+-- 撤回与权威结果不一致的预测，再重建已经受其影响或尚未提交的区块。
+function Runtime.RestorePredictions(state, first)
+    local dirty, seen = {}, {}
+    local function remember(chunk)
+        local key = chunk.key
+        if seen[key] then return end
+        seen[key] = true
+        dirty[#dirty + 1] = {chunk[1],chunk[2],chunk[3],key=key,bWasEdited=true}
+        state.surfaceCache[key] = nil
+        if state.pendingInitialWounds then state.pendingInitialWounds[key] = nil end
+    end
 
-    local received = Runtime.GetReceivedEditCount(state)
-    local total, edits = 0, {}
-    for record in string.gmatch(snapshot, "[^;]+") do
-        total = total + 1
-        if total > received then
-            edits[#edits + 1] = Runtime.DecodeEdit(record)
+    local fieldApplied = state.fieldApplied or state.applied
+    for index = fieldApplied, first, -1 do
+        local prediction = state.predictions[index]
+        local edit = prediction and prediction.edit
+        if edit then
+            Grid.UndoEdit(state.grid, edit)
+            for _, chunk in ipairs(edit.chunks) do remember(chunk) end
+            for _, chunk in pairs(edit.woundChunks or {}) do remember(chunk) end
         end
     end
-    Runtime.ReplayEdits(state, edits, total)
-    state.snapshot = snapshot
+    fieldApplied = math.min(fieldApplied, first - 1)
+    state.fieldApplied, state.applied = fieldApplied, math.min(state.applied, fieldApplied)
+
+    local schedule = state.schedule
+    if schedule then
+        for index = schedule.first, schedule.last do
+            for _, chunk in ipairs(schedule.jobs[index].dirty) do remember(chunk) end
+        end
+        schedule.jobs, schedule.first, schedule.last, schedule.received = {}, 1, 0, fieldApplied
+    end
+    for _, chunk in pairs(state.pendingChunks) do remember(chunk) end
+    state.pendingChunks, state.pendingGeometry, state.immediateTiming = {}, {}, nil
+    for index in pairs(state.predictions) do
+        if index > fieldApplied then state.predictions[index] = nil end
+    end
+    state.receivedPendingEdit = nil
+    if #dirty > 0 then return {chunks=dirty,changedRows={}} end
+end
+
+-- 只缓存页内容，地形回放由常规更新处理。
+function Runtime.BufferSnapshot(state, packet)
+    if type(packet) ~= "string" or #packet > syncPacketLimit then return end
+    local head, first, body = string.match(packet, "^D|(%d+)|(%d+)|(.*)$")
+    local confirmed = state.confirmedHitCount or 0
+    state.authorityInbox = state.authorityInbox or {}
+    if head then
+        head, first = tonumber(head), tonumber(first)
+        state.authorityHead = math.max(state.authorityHead or 0, head)
+        for record in string.gmatch(body, "[^;]+") do
+            if first > head then break end
+            if first > confirmed then state.authorityInbox[first] = record end
+            first = first + 1
+        end
+        return
+    end
+
+    local index, offset, size, piece
+    head, index, offset, size, piece = string.match(packet, "^P|(%d+)|(%d+)|(%d+)|(%d+)|(.+)$")
+    if not head then return end
+    head, index, offset, size = tonumber(head), tonumber(index), tonumber(offset), tonumber(size)
+    if index ~= confirmed + 1 or index > head or offset + #piece > size then return end
+    state.authorityHead = math.max(state.authorityHead or 0, head)
+    local fragment = state.historyFragment
+    if offset == 0 and (not fragment or fragment.index ~= index or fragment.size ~= size) then
+        fragment = {index=index,size=size,offset=0,parts={}}
+        state.historyFragment = fragment
+    end
+    if not fragment or fragment.index ~= index or fragment.size ~= size or fragment.offset ~= offset then return end
+    fragment.parts[#fragment.parts + 1] = piece
+    fragment.offset = offset + #piece
+    if fragment.offset == size then
+        state.authorityInbox[index] = table.concat(fragment.parts)
+        state.historyFragment = nil
+    end
+end
+
+-- 仅供体素客户端请求下一个缺失确认。
+function Runtime.GetHistoryGap(state)
+    local index = (state.confirmedHitCount or 0) + 1
+    if index > (state.authorityHead or 0) or state.authorityInbox[index] then return end
+    local fragment = state.historyFragment
+    return index, fragment and fragment.index == index and fragment.offset or 0
+end
+
+function Runtime.ApplySnapshot(state, snapshot)
+    local confirmed = state.confirmedHitCount or 0
+    local bNewPacket = snapshot and snapshot ~= state.snapshot
+    if not bNewPacket and not (state.authorityInbox and state.authorityInbox[confirmed + 1]) then return end
+    local startedAt = state.bEnableSdfTiming and Runtime.TimingNow(state.actor)
+    if bNewPacket then
+        Runtime.BufferSnapshot(state, snapshot)
+        state.snapshot = snapshot
+    end
+    local inbox = state.authorityInbox
+    if not inbox then return end
+    local total = confirmed
+    while inbox[total + 1] do total = total + 1 end
+    if total == confirmed then return end
+    if state.historyFragment and state.historyFragment.index <= total then state.historyFragment = nil end
+
+    local records = state.confirmedRecords or {}
+    state.confirmedRecords = records
+    for index = confirmed + 1, total do
+        local record = inbox[index]
+        records[index] = string.match(record, "^%d+|(.+)$") or record
+        inbox[index] = nil
+    end
+    local restoredChunks
+    for index = confirmed + 1, total do
+        local prediction = state.predictions and state.predictions[index]
+        if prediction then
+            if prediction.record ~= records[index] then
+                restoredChunks = Runtime.RestorePredictions(state, index)
+                Runtime.LogSync(state.actor, "client_prediction_corrected", index, total)
+                break
+            end
+            prediction.bConfirmed, prediction.edit = true, nil
+            state.predictions[index] = nil
+        end
+    end
+    local received = Runtime.GetReceivedEditCount(state)
+    local edits = {}
+    for index = received + 1, total do edits[#edits + 1] = Runtime.DecodeEdit(records[index]) end
+    for index = confirmed + 1, math.min(total, state.fieldApplied or state.applied) do records[index] = nil end
+    state.confirmedHitCount = total
+    local receipt = state.snapshotReceipt
+    Runtime.ReplayEdits(state, edits, total, "snapshot", receipt and receipt.payload == snapshot and receipt,
+        startedAt, restoredChunks)
+    if state.bEnableSdfTiming and receipt and receipt.payload == snapshot and total <= received then
+        Runtime.LogSync(state.actor, "client_snapshot_already_queued", receipt.firstSeq, total)
+    end
 end
 
 function Runtime.ApplyPendingEdit(state, pending)
     if not pending or pending == state.receivedPendingEdit then return end
-    local index, record = string.match(pending, "^(%d+)|(.+)$")
+    local index, records = string.match(pending, "^(%d+)|(.+)$")
     index = tonumber(index)
     if not index then error("invalid pending SDF terrain edit") end
 
-    local nextIndex = Runtime.GetReceivedEditCount(state) + 1
-    -- 正式快照补齐前序切削后，再处理这条提前通知。
-    if index > nextIndex then return end
-    if index == nextIndex then
-        Runtime.ReplayEdits(state, {Runtime.DecodeEdit(record)}, index)
+    local received = Runtime.GetReceivedEditCount(state)
+    -- 正式快照补齐前序命中后，再处理重复携带的提前操作。
+    if index > received + 1 then return end
+    local startedAt = state.bEnableSdfTiming and Runtime.TimingNow(state.actor)
+    local edits = {}
+    state.predictions = state.predictions or {}
+    for record in string.gmatch(records, "[^;]+") do
+        if index > received then
+            local operation = Runtime.DecodeEdit(record)
+            local prediction = {record=record}
+            operation.prediction = prediction
+            state.predictions[index] = prediction
+            edits[#edits + 1] = operation
+        end
+        index = index + 1
     end
+    local receipt = state.pendingReceipt
+    Runtime.ReplayEdits(state, edits, index - 1, "early",
+        receipt and receipt.payload == pending and receipt, startedAt)
     state.receivedPendingEdit = pending
 end
 
@@ -710,16 +1321,17 @@ function Runtime.IsValidShovelContact(point, normal)
 end
 
 -- Called by a shovel skill after its server-side sweep reports a blocking hit.
-function Runtime.TryShovelDig(attacker, shovel, chunkActor, point, normal, swing)
+function Runtime.TryShovelDig(attacker, shovel, chunkActor, point, normal, swing, digSettings, profile)
     if not UGCGameSystem.IsServer() then return false end
     if not UE.IsValid(chunkActor) then return false,"invalid_hit_actor" end
     local terrain = UGCActorComponentUtility.GetOwner(chunkActor)
     if not UE.IsValid(terrain) or not terrain.QueueSdfShovelHit then return false,"hit_other_actor" end
-    return terrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, normal, swing)
+    return terrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, normal, swing, digSettings, profile)
 end
 
 function Runtime.Destroy(state)
     if not state then return end
+    Runtime.SetTimingEnabled(state, false)
     for _, target in pairs(state.targets) do
         if UE.IsValid(target.actor) then target.actor:K2_DestroyActor() end
     end
