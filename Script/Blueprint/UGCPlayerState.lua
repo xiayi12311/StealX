@@ -8,6 +8,9 @@ UGCPlayerState.PlayerCurSpeedScale = 1
 UGCPlayerState.PlayerCurSpeed = 1
 UGCPlayerState.PlayerCurSpeedDelegate = Delegate.New()
 
+-- 是否正在跑步机上跑步（复制属性：UI 用它决定「离开」按钮是否可见，UI 重建也能读到正确状态）
+UGCPlayerState.bRunningMachine = false
+
 -- 玩家进入跑步机委托
 UGCPlayerState.EnterRunningMachineDelegate = Delegate.New()
 
@@ -34,7 +37,8 @@ end
 
 function UGCPlayerState:GetReplicatedProperties()
     return 
-    "PlayerCurSpeed"
+    "PlayerCurSpeed",
+    "bRunningMachine"
 end
 
 function UGCPlayerState:GetAvailableServerRPCs()

@@ -3,6 +3,7 @@
 ---@field Button_Incubate UButton
 ---@field Button_SdfRope UButton
 ---@field Button_Steal UButton
+---@field Button_StopRunning UButton
 ---@field ProgressBar_Pick UProgressBar
 ---@field Text_SdfRope UTextBlock
 ---@field WidgetSwitcher_PickDrop UWidgetSwitcher
@@ -58,6 +59,7 @@ function BPWidget_IteractionButtons:LuaInit()
 	self.Button_Steal.OnReleased:Add(self.Button_Steal_OnReleased, self);
 	self.Button_Drop.OnClicked:Add(self.Button_Drop_OnClicked, self);
 	self.Button_Incubate.OnClicked:Add(self.Button_Incubate_OnClicked, self);
+	self.Button_StopRunning.OnClicked:Add(self.Button_StopRunning_OnClicked, self);
 	-- [Editor Generated Lua] BindingEvent End;
 	self.bHoldingPick = false
 	self.HoldElapsed = 0
@@ -91,6 +93,15 @@ end
 function BPWidget_IteractionButtons:Button_Incubate_OnClicked()
 	local GameState = UGCGameSystem.GetGameState()
 	GameState.YX_RPCComponent:SendToServerWithKey("C2S_IncubateEgg")
+end
+
+-- 「离开」按钮：请求服务端停止跑步（停止时服务端会解锁移动并把玩家移出 Box）
+function BPWidget_IteractionButtons:Button_StopRunning_OnClicked()
+	local GameState = UGCGameSystem.GetGameState()
+	if GameState == nil or GameState.YX_RPCComponent == nil then
+		return
+	end
+	GameState.YX_RPCComponent:SendToServerWithKey("C2S_StopRunning")
 end
 
 -- [Editor Generated Lua] function define End;
@@ -130,6 +141,21 @@ function BPWidget_IteractionButtons:IsSdfRopeRising(controller)
 	return UE.IsValid(controller) and controller.SdfRopeRise ~= nil
 end
 
+-- 仅供本控件使用，判断本机玩家是否正在跑步机上（读 PlayerState 的复制属性）
+function BPWidget_IteractionButtons:IsOnRunningMachine()
+	local controller = self:GetInteractionController()
+	if not UE.IsValid(controller) then
+		return false
+	end
+
+	local playerState = UGCGameSystem.GetPlayerStateByPlayerController(controller)
+	if playerState == nil or not UE.IsValid(playerState) then
+		return false
+	end
+
+	return playerState.bRunningMachine == true
+end
+
 -- 按当前交互状态刷新显示与切换项
 function BPWidget_IteractionButtons:RefreshState()
 	if self.bSdfRopeBound then
@@ -144,6 +170,11 @@ function BPWidget_IteractionButtons:RefreshState()
 			end
 		end
 		self.Button_SdfRope:SetVisibility((bRising or self.SdfRopeTarget) and ESlateVisibility.Visible
+			or ESlateVisibility.Collapsed)
+	end
+	-- 「离开」按钮：只在跑步机上时显示
+	if self.Button_StopRunning then
+		self.Button_StopRunning:SetVisibility(self:IsOnRunningMachine() and ESlateVisibility.Visible
 			or ESlateVisibility.Collapsed)
 	end
 	local State = self:GetInteractionState()
@@ -219,4 +250,4 @@ function BPWidget_IteractionButtons:StopTimers()
 	self:CancelPickHold()
 end
 
-return BPWidget_IteractionButtons
+return BPWidget_IteractionButtons

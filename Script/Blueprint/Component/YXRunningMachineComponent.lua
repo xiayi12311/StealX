@@ -747,6 +747,12 @@ function YXRunningMachineComponent:NotifyRunningState(bRunning)
         return
     end
 
+    -- 复制属性：UI 读它决定「离开」按钮是否可见（UI 重建也能读到正确状态）
+    local PlayerState = UGCGameSystem.GetPlayerStateByPlayerController(PC)
+    if PlayerState ~= nil and UGCObjectUtility.IsObjectValid(PlayerState) then
+        PlayerState.bRunningMachine = bRunning
+    end
+
     -- 主机玩家（Listen Server）：本机直接广播委托，不走 RPC
     if UGCPlayerControllerSystem.IsLocalController(PC) then
         BroadcastToPlayerState(PC, "RunningMachineStateDelegate", bRunning)
