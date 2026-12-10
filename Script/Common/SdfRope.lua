@@ -345,7 +345,50 @@ function Rope.ContainsCapsule(transform, extent, center, radius, half)
     return true
 end
 
--- 仅供本模块使用，提交碰撞前，SDF 数据与射线结果可能分别属于新旧版本。
+-- 将竖直胶囊投影到地形局部坐标，给每个轴保留 20 cm 余量。
+function Rope.CreateRiseBounds(terrain, pawn)
+    local state = UE.IsValid(terrain) and terrain.SdfRuntime
+    local capsule = pawn.CapsuleComponent
+    if not state or not UE.IsValid(capsule) then return end
+    local field, scale = state.grid, state.scale
+    local transform = terrain:GetTransform()
+    local origin = terrain:K2_GetActorLocation()
+    local start = KismetMathLibrary.InverseTransformLocation(transform,origin)
+    local lifted = KismetMathLibrary.InverseTransformLocation(transform,Vector.New(origin.X,origin.Y,origin.Z+100))
+    local up = {(lifted.X-start.X)/100,(lifted.Y-start.Y)/100,(lifted.Z-start.Z)/100}
+    local radius, half = capsule:GetScaledCapsuleRadius(), capsule:GetScaledCapsuleHalfHeight()
+    local minimum, maximum = {}, {}
+    for axis=1,3 do
+        local support = (radius+20)/scale + math.abs(up[axis])*(half-radius)
+        minimum[axis] = field.origin[axis] + field.solidMin[axis]*field.spacing - support
+        maximum[axis] = field.origin[axis] + field.solidMax[axis]*field.spacing + support
+    end
+    return {transform=transform,up=up,minimum=minimum,maximum=maximum,half=half}
+end
+
+-- 对比当前位置和本帧目标，长帧也不能直接跨过体素检查范围。
+function Rope.RiseMayTouchTerrain(bounds, position, distance)
+    if not bounds then return true end
+    local center = KismetMathLibrary.InverseTransformLocation(bounds.transform,position)
+    local x2 = center.X + bounds.up[1]*distance
+    if math.max(center.X,x2) < bounds.minimum[1] or math.min(center.X,x2) > bounds.maximum[1] then return false end
+    local y2 = center.Y + bounds.up[2]*distance
+    if math.max(center.Y,y2) < bounds.minimum[2] or math.min(center.Y,y2) > bounds.maximum[2] then return false end
+    local z2 = center.Z + bounds.up[3]*distance
+    return math.max(center.Z,z2) >= bounds.minimum[3] and math.min(center.Z,z2) <= bounds.maximum[3]
+end
+
+-- 仅在碰撞正在更新时检查扫掠段附近的区块。半径覆盖整段的胶囊及余量。
+function Rope.HasCurrentRiseCollision(terrain, bounds, position, distance)
+    local state = UE.IsValid(terrain) and terrain.SdfRuntime
+    if not state or not next(state.collisionDirty) then return true end
+    if not bounds then return false end
+    local halfTravel = distance*0.5
+    return Rope.HasCurrentCollision(state,Vector.New(position.X,position.Y,position.Z+halfTravel),
+        bounds.half+halfTravel+20)
+end
+
+-- 提交碰撞前，SDF 数据与射线结果可能分别属于新旧版本。
 function Rope.HasCurrentCollision(state, point, radius)
     if not next(state.collisionDirty) then return true end
     local field, localPoint = state.grid, KismetMathLibrary.InverseTransformLocation(state.actor:GetTransform(),point)
@@ -366,6 +409,38 @@ function Rope.HasCurrentCollision(state, point, radius)
     return true
 end
 
+-- 体素网格碰撞只能检测碰到表面的胶囊，胶囊完全包在里面时补查 SDF。
+function Rope.CapsuleIntersectsTerrain(terrain, pawn, center)
+    local state = UE.IsValid(terrain) and terrain.SdfRuntime
+    local capsule = pawn.CapsuleComponent
+    if not state or not state.bReady or not UE.IsValid(capsule) then return false end
+    local radius = capsule:GetScaledCapsuleRadius()
+    local half = capsule:GetScaledCapsuleHalfHeight()
+    local transform = terrain:GetTransform()
+    local axisHalf = half-radius
+    for endpoint = -1, 1 do
+        local localPoint = KismetMathLibrary.InverseTransformLocation(transform,
+            Vector.New(center.X,center.Y,center.Z+endpoint*axisHalf))
+        if Grid.IsSolidAt(state.grid,localPoint.X,localPoint.Y,localPoint.Z) then return true end
+    end
+
+    -- 沿用落点使用的单目标胶囊接口。若其它实体挡住初始重叠查询，只在这次查询中排除它。
+    local traceEnd = Vector.New(center.X,center.Y,center.Z-0.25)
+    local traceRadius, traceHalf = math.max(1,radius-1),math.max(1,half-1)
+    local ignored, seen = {pawn}, {[pawn]=true}
+    while true do
+        local bHit, hit = UGCSceneQueryUtility.QueryByCapsuleSingle(terrain,center,traceEnd,
+            ESceneQueryType.Teleport,traceRadius,traceHalf,ignored,true)
+        if not bHit or not hit or not hit.bStartPenetrating or not hit.Actor then return false end
+        local bResolved, hitActor = pcall(UGCObjectUtility.GetObjectFromWeakObjectPtr,hit.Actor)
+        if not bResolved then hitActor = hit.Actor end
+        if not UE.IsValid(hitActor) or seen[hitActor] then return false end
+        if state.chunkActors[UGCObjectUtility.GetObjectName(hitActor)] then return true end
+        seen[hitActor] = true
+        ignored[#ignored+1] = hitActor
+    end
+end
+
 -- 仅供落点搜索使用，角色身上的碰撞不能作为返程地面。
 function Rope.IsStandableHit(bHit, hit, walkable, pawnClass)
     if not bHit or not hit or not hit.bBlockingHit or hit.bStartPenetrating
@@ -376,7 +451,7 @@ function Rope.IsStandableHit(bHit, hit, walkable, pawnClass)
     return not UE.IsValid(hitActor) or not UGCObjectUtility.IsA(hitActor,pawnClass)
 end
 
-function Rope.FindLanding(actor, pawn)
+function Rope.FindLanding(actor, pawn, preferredPosition)
     if not UGCGameSystem.IsServer() then return nil,"server_only" end
     local terrain = actor.SdfRopeTerrain
     if not UE.IsValid(terrain) or not terrain.SdfRuntime or not terrain.SdfRuntime.bReady then
@@ -386,8 +461,8 @@ function Rope.FindLanding(actor, pawn)
     if not UE.IsValid(box) or not UE.IsValid(capsule) then return nil,"landing_box_or_capsule_unavailable" end
     local transform, extent = box:K2_GetComponentToWorld(), box:GetUnscaledBoxExtent()
     local radius, half = capsule:GetScaledCapsuleRadius(), capsule:GetScaledCapsuleHalfHeight()
-    -- 以当前位置为中心搜索，绳可能是在别处生成后被复用的。
-    local origin = pawn:K2_GetActorLocation()
+    -- 完成返程时从原候选点附近重新查找。首次查找使用玩家所在位置。
+    local origin = preferredPosition or pawn:K2_GetActorLocation()
     local reference = KismetMathLibrary.InverseTransformLocation(transform,origin)
     local candidates, seen = {}, {}
     local x0 = Grid.Clamp(reference.X,-extent.X,extent.X)
@@ -441,7 +516,8 @@ function Rope.FindLanding(actor, pawn)
                         if Rope.IsStandableHit(bSupport,contact,walkable,pawnClass) then
                             local center = contact.Location
                             local landing = Vector.New(center.X,center.Y,center.Z+2.4)
-                            if Rope.ContainsCapsule(transform,extent,landing,radius,half) then return landing end
+                            if Rope.ContainsCapsule(transform,extent,landing,radius,half)
+                                and not Rope.CapsuleIntersectsTerrain(terrain,pawn,landing) then return landing end
                         end
                     end
                 end
