@@ -428,7 +428,9 @@ function YXRunningMachineComponent:IsMachineInRange(Machine)
     return Count ~= nil and Count > 0
 end
 
---- 跑步机是否属于本玩家：机器位置落在本玩家自己的领地范围内
+--- 跑步机是否属于本玩家：机器上配置的 TerritoryID 与本玩家当前领地编号一致
+--- 只看编号、不看位置：机器可以摆在地图任意位置，只要编号配对就归该玩家
+--- 机器 TerritoryID 为 0 / 未配置时一律不可用（不回退按位置判定，配置漏了要立刻暴露）
 --- 执行端：仅服务端
 ---@param Machine BP_RunningMachine_Base 跑步机 Actor
 ---@return boolean 属于本玩家领地为 true
@@ -442,31 +444,36 @@ function YXRunningMachineComponent:IsMachineOwnedByMe(Machine)
         return false
     end
 
+    -- 机器必须配了领地编号：0 或读不到都判不可用
+    local MachineTerritoryID = tonumber(Machine.TerritoryID) or 0
+    if MachineTerritoryID <= 0 then
+        ugcprint("[YXRunningMachineComponent] 归属校验失败：跑步机未配置 TerritoryID（当前="
+            .. tostring(Machine.TerritoryID) .. "）")
+        return false
+    end
+
     local TerritoryComp = Owner.YXTerritoryComponent
     if TerritoryComp == nil then
         ugcprint("[YXRunningMachineComponent] 归属校验失败：本玩家 PC 上没有 YXTerritoryComponent")
         return false
     end
 
-    local MachineLoc = UGCActorComponentUtility.GetActorLocation(Machine)
-    if MachineLoc == nil then
-        ugcprint("[YXRunningMachineComponent] 归属校验失败：取不到跑步机位置")
+    -- 还没认领到领地：一律不可用，等认领成功后再来
+    local MyTerritory = TerritoryComp:GetMyTerritory()
+    if MyTerritory == nil then
+        ugcprint("[YXRunningMachineComponent] 归属校验失败：本地玩家尚未认领领地")
         return false
     end
 
-    local bOwned = TerritoryComp:IsPositionInMyTerritory(MachineLoc)
-    if not bOwned then
-        -- 排查用：机器坐标、我的领地编号与领地范围
-        local MyTerritory = TerritoryComp:GetMyTerritory()
-        local TerritoryID = "无（尚未认领到领地）"
-        if MyTerritory ~= nil and UGCObjectUtility.IsObjectValid(MyTerritory) then
-            TerritoryID = tostring(MyTerritory:GetTerritoryID())
-        end
+    local MyTerritoryID = MyTerritory:GetTerritoryID()
+    if MachineTerritoryID ~= MyTerritoryID then
         ugcprint(string.format(
-            "[YXRunningMachineComponent] 归属校验失败：机器不在我的领地内 MachineLoc=(%.0f,%.0f,%.0f) 我的领地ID=%s",
-            MachineLoc.X or 0, MachineLoc.Y or 0, MachineLoc.Z or 0, TerritoryID))
+            "[YXRunningMachineComponent] 归属校验失败：机器 TerritoryID=%s, 我的领地ID=%s",
+            tostring(MachineTerritoryID), tostring(MyTerritoryID)))
+        return false
     end
-    return bOwned
+
+    return true
 end
 
 --- 找出范围内、且属于本玩家的跑步机
@@ -1048,7 +1055,6 @@ function YXRunningMachineComponent:NotifyRunningState(bRunning)
     if GameState ~= nil and GameState.YX_RPCComponent ~= nil then
         GameState.YX_RPCComponent:NotifyRunningAnim(PC, bRunning)
     end
-
     -- 主机玩家（Listen Server）：本机直接广播委托，不走 RPC
     if UGCPlayerControllerSystem.IsLocalController(PC) then
         BroadcastToPlayerState(PC, "RunningMachineStateDelegate", bRunning)

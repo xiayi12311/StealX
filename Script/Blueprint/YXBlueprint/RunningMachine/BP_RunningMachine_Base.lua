@@ -3,9 +3,10 @@
 ---@field Box UBoxComponent
 ---@field DefaultSceneRoot USceneComponent
 ---@field RunningMachineID int32
+---@field TerritoryID int32
 --Edit Below--
 -- 跑步机 Actor（场景中预摆放）：Box 是「可交互范围」，玩家碰到就自动吸附到中心并开始跑步。
--- 归属由服务端按「机器是否在本玩家领地内」判定；玩家主动走开离开 Box 即停止跑步。
+-- 归属由服务端按「机器上配置的 TerritoryID 与本玩家领地编号是否一致」判定（0 = 未配置，该机器不可用）；玩家主动走开离开 Box 即停止跑步。
 -- 服务端：Box 重叠进/出 → 组件按组件计数维护范围，进入即开始、离开即停止。
 -- 客户端：只维护本机玩家的重叠计数，供 UI 查询。
 local BP_RunningMachine_Base = {}

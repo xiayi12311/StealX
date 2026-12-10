@@ -22,7 +22,9 @@ local MoveSpeedAttrName = "UGCGeneralMoveSpeedScale"
 local RunAnimRateMin = 1.0
 local RunAnimRateMax = 4.0
 -- 播放速率跟随倍率的刷新间隔（秒）：倍率每步都在涨，每步刷会一顿一顿
-local RunAnimRefreshInterval = 1.0
+local RunAnimRefreshInterval = 5.0
+-- 服务端「正在跑的玩家列表」快照的广播间隔（秒）：给中途加入或漏收即时广播的客户端补播
+local RunningSnapshotInterval = 5.0
 
 -- 奔跑动画资产缓存：nil 未加载 / false 已尝试且失败（失败不再重试，避免刷日志）
 local RunAnimAsset = nil
@@ -45,6 +47,12 @@ end
 function YX_RPCComponent:ReceiveBeginPlay()
     YX_RPCComponent.SuperClass.ReceiveBeginPlay(self)
     NetLog("ReceiveBeginPlay IsServer=" .. tostring(UGCGameSystem.IsServer()))
+    -- 服务端周期性广播「正在跑的玩家列表」：补播中途加入 / 漏收即时广播的客户端
+    if UGCGameSystem.IsServer() then
+        self.RunningSnapshotTimer = UGCTimerUtility.CreateLuaTimer(RunningSnapshotInterval, function()
+            self:OnRunningSnapshotTick()
+        end, true)
+    end
 end
 
 --[[
@@ -56,6 +64,10 @@ end
 function YX_RPCComponent:ReceiveEndPlay()
     self:StopActionGuard()
     self:StopAllRunningAnims()
+    if self.RunningSnapshotTimer ~= nil then
+        UGCTimerUtility.RemoveLuaTimer(self.RunningSnapshotTimer)
+        self.RunningSnapshotTimer = nil
+    end
     YX_RPCComponent.SuperClass.ReceiveEndPlay(self)
 end
 
@@ -325,6 +337,23 @@ local function CalcRunAnimRate(Pawn)
     return Scale
 end
 
+--- 本端是否需要播放表现：客户端一律要；服务端只有存在本地玩家（Listen Server 主机）才要，纯 DS 跳过
+--- 服务端不能调 GetLocalPlayerController（客户端专属，会刷环境错误警告），用 IsLocalController 遍历找主机玩家
+--- 执行端：双端可用
+---@return boolean 本端需要播放表现为 true
+local function ShouldPlayAnimOnThisEnd()
+    if not UGCGameSystem.IsServer() then
+        return true
+    end
+
+    for _, PC in pairs(UGCGameSystem.GetAllPlayerController() or {}) do
+        if UGCPlayerControllerSystem.IsLocalController(PC) then
+            return true
+        end
+    end
+    return false
+end
+
 --- 在本端播放/停止某角色的原地跑表现（幂等：重复调用不会重播，主机与广播重复触发也安全）
 --- PlayAnimation 会把 Mesh 切到单节点动画模式（动画蓝图停摆），停止时切回动画蓝图
 --- 执行端：双端可用（主机玩家由服务端直接调用，远程客户端由 MC_RunningAnim 调用）
@@ -393,30 +422,74 @@ function YX_RPCComponent:ApplyRunningAnim(Pawn, bRunning)
 end
 
 --- MC：所有客户端统一执行「原地跑表现」广播（远程角色的表现只能各端自己播）
---- 执行端：仅客户端
+--- 执行端：双端可用（客户端必执行；服务端只有 Listen Server 主机才执行，纯 DS 跳过）
 ---@param PlayerKey number 目标玩家 Key
 ---@param bRunning boolean true 播放原地跑，false 还原
 function YX_RPCComponent:MC_RunningAnim(PlayerKey, bRunning)
-    if UGCGameSystem.IsServer() then
+    if not ShouldPlayAnimOnThisEnd() then
         return
     end
 
-    -- 先按 Key 直查；该接口在不同调用端的可用性不完全一致，取不到再遍历所有 PC 兜底
-    local PC = UGCGameSystem.GetPlayerControllerByPlayerKey(PlayerKey)
-    if PC == nil then
-        for _, OtherPC in pairs(UGCGameSystem.GetAllPlayerController() or {}) do
-            if UGCGameSystem.GetPlayerKeyByPlayerController(OtherPC) == PlayerKey then
-                PC = OtherPC
-                break
+    -- 必须按 Key 直接取 Pawn：PlayerController 只复制给属主，客户端拿不到其他玩家的 PC
+    -- （GetAllPlayerController / GetPlayerControllerByPlayerKey 在客户端都只能命中自己，
+    --   旧实现就是卡在这里，表现为「只能看到自己在跑」）
+    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(PlayerKey)
+    if Pawn == nil or not UGCObjectUtility.IsObjectValid(Pawn) then
+        NetLog("MC_RunningAnim 找不到玩家 Pawn, Key=" .. tostring(PlayerKey))
+        return
+    end
+
+    self:ApplyRunningAnim(Pawn, bRunning)
+end
+
+--- 服务端：收集当前正在跑步机上跑的玩家 Key（逗号分隔文本）
+--- 执行端：仅服务端
+---@return string Key 列表文本，没有玩家在跑时返回空串
+function YX_RPCComponent:CollectRunningPlayerKeys()
+    local Keys = {}
+    for _, PC in pairs(UGCGameSystem.GetAllPlayerController() or {}) do
+        local Comp = PC.YXRunningMachineComponent
+        if Comp ~= nil and Comp.ActiveMachine ~= nil then
+            local Key = UGCGameSystem.GetPlayerKeyByPlayerController(PC)
+            if Key ~= nil and Key ~= -1 then
+                Keys[#Keys + 1] = tostring(Key)
             end
         end
     end
-    if PC == nil then
-        NetLog("MC_RunningAnim 找不到玩家 PC, Key=" .. tostring(PlayerKey))
+    return table.concat(Keys, ",")
+end
+
+--- 服务端：周期性广播「正在跑的玩家列表」，给中途加入或漏收即时广播的客户端补播
+--- 执行端：仅服务端
+function YX_RPCComponent:OnRunningSnapshotTick()
+    local KeysText = self:CollectRunningPlayerKeys()
+    if KeysText == "" then
+        -- 没有玩家在跑就不发：快照只负责补播，停止由可靠的即时广播负责
+        return
+    end
+    -- 必须走可靠广播：与停止用的 MC_RunningAnim 同一个通道，可靠 RPC 保序，
+    -- 快照晚生成也一定排在对应的停止广播之后，不会把已经停下的人又播起来
+    self:Multicast(self, "MC_RunningAnimSnapshot", KeysText)
+end
+
+--- MC：收到「正在跑的玩家列表」快照，对列表内的玩家补播原地跑（幂等，已在播不会重播）
+--- 只补播、不补停：停止由可靠的 MC_RunningAnim 负责，快照早到不会把刚开播的动画误停
+--- 执行端：双端可用（客户端必执行；服务端只有 Listen Server 主机才执行，纯 DS 跳过）
+---@param KeysText string 逗号分隔的 PlayerKey 文本
+function YX_RPCComponent:MC_RunningAnimSnapshot(KeysText)
+    if not ShouldPlayAnimOnThisEnd() then
+        return
+    end
+    if KeysText == nil or KeysText == "" then
         return
     end
 
-    self:ApplyRunningAnim(UGCGameSystem.GetPlayerPawnByPlayerController(PC), bRunning)
+    for KeyText in string.gmatch(tostring(KeysText), "(-?%d+)") do
+        local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(tonumber(KeyText))
+        if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
+            self:ApplyRunningAnim(Pawn, true)
+        end
+    end
 end
 
 --- 服务端：把「原地跑表现」广播给所有客户端；主机（Listen Server）玩家本机直接播，
