@@ -255,7 +255,7 @@ function WBP_HTEnemyArrow:Construct()
     self.PreviousVisibleTier = nil
     self.FillProgress = 0
     self.LastDrawnProgress = nil
-    self.ProgressImage = self:GetWidgetFromName('Image_ArrowProgress')
+    self.ProgressImage = self.Image_ArrowProgress
     self.ProgressMaterial = self.ProgressImage and self.ProgressImage:GetDynamicMaterial()
     if self.ProgressMaterial then
         local sharpness = self.ProgressMaterial:K2_GetScalarParameterValue('EdgeSharpness')
