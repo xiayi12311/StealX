@@ -8,7 +8,7 @@
 local UGCPlayerController = {}
 local Delegate = require("common.Delegate")
 local Rope = UGCGameSystem.UGCRequire("Script.Common.SdfRope")
-local RopeGuardianArrow = UGCGameSystem.UGCRequire("Script.UI.RopeGuardianArrow")
+local GuardianArrow = UGCGameSystem.UGCRequire("Script.UI.RopeGuardianArrow")
 -- 面板速度 → 倍率 的换算纯函数（GM 打印当前倍率用）；组件实例上不一定能取到静态函数，统一走模块
 local RunningMachineComp = UGCGameSystem.UGCRequire("Script.Blueprint.Component.YXRunningMachineComponent")
 local arrivalCheckInterval = 0.1
@@ -24,11 +24,12 @@ UGCPlayerController.LeaveRunningMachineDelegate = Delegate.New()
 function UGCPlayerController:ReceiveBeginPlay()
     UGCPlayerController.SuperClass.ReceiveBeginPlay(self)
     if UGCGameSystem.IsServer() then
-        self.SdfGuardianArrowState = 0
+        self.GuardianArrowState = 0
+        self.bGuardianChaseWarning = self.bGuardianChaseWarning == true
     else
-        RopeGuardianArrow.Apply(self, self.SdfGuardianArrowState)
+        GuardianArrow.Apply(self, self.GuardianArrowState)
         local arrowChanged = Delegate.New()
-        arrowChanged:Add(RopeGuardianArrow.Apply, self)
+        arrowChanged:Add(GuardianArrow.Apply, self)
         self.GuardianArrowChanged = arrowChanged
     end
     UGCTimerUtility.CreateLuaTimer(3,
@@ -48,38 +49,127 @@ function UGCPlayerController:ReceiveEndPlay()
     self:ClearSdfRopeArrival()
     self:ClearSdfRopeRise()
     if not UGCGameSystem.IsServer() then
-        if self.GuardianArrowChanged then self.GuardianArrowChanged:Remove(RopeGuardianArrow.Apply, self) end
+        if self.GuardianArrowChanged then self.GuardianArrowChanged:Remove(GuardianArrow.Apply, self) end
         self.GuardianArrowChanged = nil
-        RopeGuardianArrow.Clear(self)
+        GuardianArrow.Clear(self)
     end
-    self.GuardianArrowPawn = nil
+    self.GuardianArrowPawn, self.GuardianArrowAreas = nil, nil
+    self.GuardianChasers, self.GuardianChaseWarningChanged = nil, nil
     UGCPlayerController.SuperClass.ReceiveEndPlay(self)
 end
 
 function UGCPlayerController:GetReplicatedProperties()
-    return "SdfGuardianArrowState"
+    return "GuardianArrowState", "bGuardianChaseWarning"
 end
 
-function UGCPlayerController:OnRep_SdfGuardianArrowState()
+function UGCPlayerController:SetGuardianChaseTarget(guardian, bChasing)
+    if not UGCGameSystem.IsServer() then return end
+    local chasers = self.GuardianChasers
+    if bChasing then
+        if not chasers then
+            chasers = {}
+            self.GuardianChasers = chasers
+        end
+        chasers[guardian] = true
+    elseif chasers then
+        chasers[guardian] = nil
+    end
+    self.bGuardianChaseWarning = chasers ~= nil and next(chasers) ~= nil
+end
+
+function UGCPlayerController:GetGuardianChaseWarningChanged()
+    if not self.GuardianChaseWarningChanged then self.GuardianChaseWarningChanged = Delegate.New() end
+    return self.GuardianChaseWarningChanged
+end
+
+function UGCPlayerController:OnRep_bGuardianChaseWarning()
     if UGCGameSystem.IsServer() then return end
-    if self.GuardianArrowChanged then self.GuardianArrowChanged:Broadcast(self.SdfGuardianArrowState) end
+    self:GetGuardianChaseWarningChanged():Broadcast(self.bGuardianChaseWarning == true)
 end
 
--- 服务端记录一次有效的下落入场，序号区分同一玩家的多次入洞。
-function UGCPlayerController:BeginSdfGuardianArrow(pawn)
+function UGCPlayerController:OnRep_GuardianArrowState()
+    if UGCGameSystem.IsServer() then return end
+    if self.GuardianArrowChanged then self.GuardianArrowChanged:Broadcast(self.GuardianArrowState) end
+end
+
+-- 仅供本控制器在服务端读取宝物实际持有状态。
+function UGCPlayerController:IsHoldingGuardianTreasure()
+    if not UGCGameSystem.IsServer() then return false end
+    local eggComponent = self.YXEggComponent
+    return UE.IsValid(eggComponent) and eggComponent:FindMyHeldEgg() ~= nil
+end
+
+function UGCPlayerController:EnterGuardianArrowArea(area, pawn, guardian)
+    if not UGCGameSystem.IsServer() then return false end
+    if self:IsGameplayPawnDead(pawn) or self:IsGameplayPawnDead(guardian) then return false end
+    if self.GuardianArrowPawn ~= pawn or not self.GuardianArrowAreas then
+        self.GuardianArrowPawn, self.GuardianArrowAreas = pawn, {}
+    end
+    if self.GuardianArrowAreas[area] ~= guardian then
+        self.GuardianArrowAreas[area] = guardian
+        self:PublishGuardianArrowTargets()
+    end
+    return true
+end
+
+function UGCPlayerController:LeaveGuardianArrowArea(area, pawn)
     if not UGCGameSystem.IsServer() then return end
-    self.GuardianArrowPawn = pawn
+    local areas = self.GuardianArrowAreas
+    if self.GuardianArrowPawn ~= pawn or not areas or not areas[area] then return end
+    areas[area] = nil
+    self:PublishGuardianArrowTargets()
+end
+
+-- 仅供本控制器汇总仍在重叠的区域，多个区域指向同一个守卫时只显示一次。
+function UGCPlayerController:PublishGuardianArrowTargets()
+    if not UGCGameSystem.IsServer() then return end
+    local targets, seen = {}, {}
+    for area, guardian in pairs(self.GuardianArrowAreas) do
+        if UE.IsValid(area) and not seen[guardian] and not self:IsGameplayPawnDead(guardian) then
+            seen[guardian] = true
+            targets[#targets + 1] = guardian
+        end
+    end
+    if #targets == 0 then
+        self.GuardianArrowState, self.GuardianArrowPawn, self.GuardianArrowAreas = 0, nil, nil
+        return
+    end
+
+    local state, pawn = self.GuardianArrowState, self.GuardianArrowPawn
+    local bSameTargets = type(state) == "table" and state.pawn == pawn and #state.targets == #targets
+    if bSameTargets then
+        for _, guardian in ipairs(state.targets) do
+            if not seen[guardian] then
+                bSameTargets = false
+                break
+            end
+        end
+    end
+    if bSameTargets then return end
+
     self.GuardianArrowSerial = (self.GuardianArrowSerial or 0) + 1
-    self.SdfGuardianArrowState = self.GuardianArrowSerial * 2
+    self.GuardianArrowState = {
+        serial = self.GuardianArrowSerial,
+        pawn = pawn,
+        targets = targets,
+        bHoldingTreasure = self:IsHoldingGuardianTreasure(),
+    }
 end
 
--- 拾取成功后只推进当前入洞提示一次。
-function UGCPlayerController:AdvanceSdfGuardianArrow()
+-- 服务端宝物持有者变化后，按实际持有状态更新区域提示。
+function UGCPlayerController:RefreshGuardianArrowOwnership()
     if not UGCGameSystem.IsServer() then return end
-    local state, pawn = self.SdfGuardianArrowState, self.GuardianArrowPawn
-    if not state or state < 2 or state % 2 ~= 0 or not UE.IsValid(pawn)
-        or pawn ~= UGCGameSystem.GetPlayerPawnByPlayerController(self) then return end
-    self.SdfGuardianArrowState = state + 1
+    local state = self.GuardianArrowState
+    if type(state) ~= "table" or not UE.IsValid(state.pawn)
+        or state.pawn ~= UGCGameSystem.GetPlayerPawnByPlayerController(self) then return end
+    local bHoldingTreasure = self:IsHoldingGuardianTreasure()
+    if state.bHoldingTreasure == bHoldingTreasure then return end
+    self.GuardianArrowState = {
+        serial = state.serial,
+        pawn = state.pawn,
+        targets = state.targets,
+        bHoldingTreasure = bHoldingTreasure,
+    }
 end
 
 function UGCPlayerController:GetAvailableServerRPCs()
@@ -298,7 +388,6 @@ function UGCPlayerController:CompleteSdfRopeArrival(arrival,reason)
     local sound = UE.IsValid(actor) and actor.ReturnSound
     local soundPath = UE.IsValid(sound) and UGCObjectUtility.GetObjectPathName(sound)
     self:ReportSdfRopeHold(arrival.serial,reason)
-    self.SdfGuardianArrowState, self.GuardianArrowPawn = 0, nil
     if soundPath then UnrealNetwork.CallUnrealRPC(self,self,"RPC_PlaySdfRopeReturnSound",soundPath) end
 end
 
@@ -316,8 +405,13 @@ function UGCPlayerController:NotifySdfRopeRiseEnd(attempt,position)
     end
 end
 
--- 仅供返程交互使用，按项目现有写法用 PawnState.Dead 标签判断死亡。
+-- 为既有返程和引导线调用保留入口。
 function UGCPlayerController:IsSdfRopePawnDead(pawn)
+    return self:IsGameplayPawnDead(pawn)
+end
+
+-- 按 PawnState.Dead 标签判断死亡，供区域指引和玩家交互复用。
+function UGCPlayerController:IsGameplayPawnDead(pawn)
     if not UE.IsValid(pawn) then return true end
     if DeadTag == nil then DeadTag = UGCGameplayTagSystem.RequestGameplayTag("PawnState.Dead") end
     if DeadTag == nil or not UGCGameplayTagSystem.IsValidTag(DeadTag) then return false end

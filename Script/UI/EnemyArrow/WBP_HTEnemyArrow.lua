@@ -49,9 +49,10 @@ local function setImageTexture(image, texture)
     image:SetBrushFromTexture(texture, false)
 end
 
--- 根据当前警戒比例更新该箭头独有的材质实例，使填充边界随贴图一起旋转。
-local function drawProgress(self)
-    local progress = self.FillProgress
+-- 更新该箭头独有的材质实例，使填充边界随贴图一起旋转。
+function WBP_HTEnemyArrow:SetArrowProgress(progress)
+    progress = math.max(0, math.min(1, progress))
+    self.FillProgress = progress
     if not self.ProgressMaterial or progress == self.LastDrawnProgress then return end
     -- 官方材质的遮罩透明度为 clamp(10 * (Dissolve + 1) - EdgeSharpness * 距离)。
     -- 两端分别对应距离 0 和中线距离 1，额外的一个单位保证满格时中线也完全显红。
@@ -71,7 +72,7 @@ local function setArrowTransform(self, angle)
 end
 
 -- 更新距离底色和当前已显示的档位。
-local function applyTier(self, tier)
+function WBP_HTEnemyArrow:SetArrowTier(tier)
     if not tier or tier == self.CurrentArrowTier then
         return
     end
@@ -180,8 +181,7 @@ function WBP_HTEnemyArrow:RetreatProgress()
     local delta = self.ProgressLastTime and math.max(0, now - self.ProgressLastTime) or 0
     self.ProgressLastTime = now
     if not self.WasLocked and not self.WasDetecting and self.FillProgress > 0 then
-        self.FillProgress = math.max(0, self.FillProgress - self.ArrowComponent.ProgressRetreatPerSecond * delta)
-        drawProgress(self)
+        self:SetArrowProgress(self.FillProgress - self.ArrowComponent.ProgressRetreatPerSecond * delta)
     end
 end
 
@@ -229,18 +229,17 @@ function WBP_HTEnemyArrow:Refresh()
     self.WasDetecting = detected and not locked
     self.WasLocked = locked
     if detected or locked then
-        self.FillProgress = progress
+        self:SetArrowProgress(progress)
     elseif source.ProgressRetreatPerSecond <= 0 or source.ProgressRefreshInterval <= 0 then
-        self.FillProgress = 0
+        self:SetArrowProgress(0)
     end
-    drawProgress(self)
     local showDetectionColor = detected
         or locked
         or self.FillProgress > 0
     local visibleTier = showDetectionColor and 'near' or baseTier
     self:SetVisibility(visibleTier and ESlateVisibility.HitTestInvisible or ESlateVisibility.Collapsed)
     if visibleTier then updateOrbitArrow(self) end
-    applyTier(self, visibleTier)
+    self:SetArrowTier(visibleTier)
     if visibleTier == 'far' and self.PreviousVisibleTier == nil then
         playSound(self, 'WhiteSound')
     elseif visibleTier == 'near' and self.PreviousVisibleTier == 'far' then
@@ -253,7 +252,6 @@ end
 function WBP_HTEnemyArrow:Construct()
     self.CurrentArrowTier = nil
     self.PreviousVisibleTier = nil
-    self.FillProgress = 0
     self.LastDrawnProgress = nil
     self.ProgressImage = self.Image_ArrowProgress
     self.ProgressMaterial = self.ProgressImage and self.ProgressImage:GetDynamicMaterial()
@@ -267,8 +265,8 @@ function WBP_HTEnemyArrow:Construct()
     setArrowTransform(self, 0)
     self.InScreenPnl:SetVisibility(1)
     self.OutScreenPnl:SetVisibility(4)
-    applyTier(self, 'far')
-    drawProgress(self)
+    self:SetArrowTier('far')
+    self:SetArrowProgress(0)
 end
 
 -- 释放本控件独享的声音和材质引用。刷新计时器由组件统一收回。

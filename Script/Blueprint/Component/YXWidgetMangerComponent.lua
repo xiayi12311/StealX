@@ -20,15 +20,46 @@ function YXWidgetMangerComponent:ReceiveBeginPlay()
                 ZOrder = 12000,
                 Widget = nil,
             },
+            GuardianChaseWarning = {
+                ClassPath = UGCGameSystem.GetUGCResourcesFullPath(
+                    "Asset/UI/BPWidget_GuardianChaseWarning.BPWidget_GuardianChaseWarning_C"),
+                ZOrder = 11900,
+                Visibility = ESlateVisibility.HitTestInvisible,
+                bSkipLifecycleCallbacks = true,
+                Tag = "bNotAutoCreate",
+            },
         }
         self.PendingShow = {}
         YX_Res.SelfCheck()
         self:PreloadWidgets()
+        local owner = self:GetOwner()
+        self:SetGuardianChaseWarning(owner.bGuardianChaseWarning == true)
+        self.ChaseWarningChanged = owner:GetGuardianChaseWarningChanged()
+        self.ChaseWarningChanged:Add(self.SetGuardianChaseWarning, self)
     end
 end
 
 function YXWidgetMangerComponent:ReceiveEndPlay()
+    if self.ChaseWarningChanged then
+        self.ChaseWarningChanged:Remove(self.SetGuardianChaseWarning, self)
+        self.ChaseWarningChanged = nil
+    end
+    local warning = self.WidgetTable and self.WidgetTable.GuardianChaseWarning
+    if warning then
+        self.WidgetTable.GuardianChaseWarning = nil
+        if UE.IsValid(warning.Widget) then warning.Widget:RemoveFromParent() end
+    end
     YXWidgetMangerComponent.SuperClass.ReceiveEndPlay(self)
+end
+
+-- 仅供追击状态委托使用。
+function YXWidgetMangerComponent:SetGuardianChaseWarning(bVisible)
+    if UGCGameSystem.IsServer() then return end
+    if bVisible then
+        self:ShowUIByName("GuardianChaseWarning", true)
+    else
+        self:CloseUIByName("GuardianChaseWarning")
+    end
 end
 
 -- 预创建：遍历非 bNotAutoCreate 的界面，异步加载类并创建到视口（初始 Collapsed）
@@ -51,9 +82,16 @@ function YXWidgetMangerComponent:CreateWidgetAsync(UIName)
         return
     end
     Data.bLoading = true
-    YX_Res.GetAsync("UI", Data.Res, function(UIClass)
-        self:OnWidgetClassLoaded(UIName, UIClass)
-    end)
+    local onLoaded = function(UIClass)
+        if UE.IsValid(self) then self:OnWidgetClassLoaded(UIName, UIClass) end
+    end
+    if Data.ClassPath then
+        if not UGCObjectUtility.AsyncLoadClass(Data.ClassPath, onLoaded, nil) then
+            Data.bLoading = false
+        end
+    else
+        YX_Res.GetAsync("UI", Data.Res, onLoaded)
+    end
 end
 
 -- 界面类加载完成：创建实例并缓存
@@ -119,8 +157,9 @@ function YXWidgetMangerComponent:ShowUIByName(UIName, bCreateWhenNotFound)
         return
     end
     ugcprint("[YXWidgetMangerComponent:ShowUIByName] " .. tostring(UIName))
-    Widget:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
-    if Widget.OnOpen then
+    local Data = self.WidgetTable[UIName]
+    Widget:SetVisibility(Data.Visibility or ESlateVisibility.SelfHitTestInvisible)
+    if not Data.bSkipLifecycleCallbacks and Widget.OnOpen then
         Widget:OnOpen()
     end
 end
@@ -128,13 +167,14 @@ end
 -- 关闭界面：置 Collapsed 并回调 OnClose（不创建未创建的界面）
 function YXWidgetMangerComponent:CloseUIByName(UIName)
     if self.WidgetTable == nil then return end
+    if self.PendingShow then self.PendingShow[UIName] = nil end
     local Data = self.WidgetTable[UIName]
     if Data == nil or Data.Widget == nil then
         return
     end
     ugcprint("[YXWidgetMangerComponent:CloseUIByName] " .. tostring(UIName))
     Data.Widget:SetVisibility(ESlateVisibility.Collapsed)
-    if Data.Widget.OnClose then
+    if not Data.bSkipLifecycleCallbacks and Data.Widget.OnClose then
         Data.Widget:OnClose()
     end
 end

@@ -105,6 +105,7 @@ end
 function BP_Egg_Base:ReceiveEndPlay()
     -- 蛋在孵化途中被销毁时，必须把计时器一并清掉，否则到点会在失效对象上生成宠物
     self:StopIncubateTimer()
+    self:SetHolderKey(0)
     BP_Egg_Base.SuperClass.ReceiveEndPlay(self)
 end
 
@@ -484,6 +485,22 @@ function BP_Egg_Base:TickIncubateScreen(DeltaTime)
 end
 
 -- ⭐ 拾取/放下（仅服务端） ⭐
+-- 在写入实际持有者后，通知涉及的两个玩家重新读取宝物持有状态。
+function BP_Egg_Base:SetHolderKey(NewHolderKey)
+    if not UGCGameSystem.IsServer() then return end
+    local PreviousHolderKey = tonumber(self.HolderKey) or 0
+    if PreviousHolderKey == NewHolderKey then return end
+    self.HolderKey = NewHolderKey
+    for _, PlayerKey in ipairs({PreviousHolderKey, NewHolderKey}) do
+        if PlayerKey > 0 then
+            local Controller = UGCGameSystem.GetPlayerControllerByPlayerKey(PlayerKey)
+            if UE.IsValid(Controller) and Controller.RefreshGuardianArrowOwnership then
+                Controller:RefreshGuardianArrowOwnership()
+            end
+        end
+    end
+end
+
 --- 被玩家拾取：蛋附着到玩家身上（头顶携带），进入 Held 状态
 --- 执行端：仅服务端
 ---@param Pawn UGCPlayerPawn 拾取者
@@ -516,7 +533,7 @@ function BP_Egg_Base:PickUpByPawn(Pawn)
         UGCActorComponentUtility.SetActorLocation(self, Vector.New(PawnLoc.X, PawnLoc.Y, PawnLoc.Z + (tonumber(self.CarryOffsetZ) or 100)))
     end
 
-    self.HolderKey = HolderKey
+    self:SetHolderKey(HolderKey)
     self:SetState(self.STATE_HELD)
 
     return true
@@ -553,7 +570,7 @@ function BP_Egg_Base:DropByPawn(Pawn, bSkipSettle)
         end
     end
 
-    self.HolderKey = 0
+    self:SetHolderKey(0)
     self:SetState(self.STATE_FREE)
 
     -- 落点结算：在「AreaID 对应的区域」内放下 → 传回原生成点；区域外留在原地
@@ -601,7 +618,7 @@ function BP_Egg_Base:ReleaseInPlace()
         UGCActorComponentUtility.DetachFromParent(Root, true, false)
     end
 
-    self.HolderKey = 0
+    self:SetHolderKey(0)
     self:SetState(self.STATE_FREE)
 
     -- 落点结算：同区域回生成点，跨区域留原地

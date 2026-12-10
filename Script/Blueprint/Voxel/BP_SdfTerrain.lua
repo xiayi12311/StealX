@@ -81,21 +81,23 @@ function BP_SdfTerrain:ReceiveBeginPlay()
         end
     end
     self.SdfRuntime = Runtime.Create(self)
-    self:BindSdfRopeTrigger()
+    self:StartSdfDigAreaEffects()
+    self:BindSdfEntryTrigger()
     self.SdfTimer, self.SdfTimerDelegate = UGCGameSystem.SetTimer(self, function() self:UpdateSdfTerrain() end, 0.05, true)
 end
 
--- 服务端启用本实例的绳索触发盒。触发范围使用关卡里的组件设置。
-function BP_SdfTerrain:BindSdfRopeTrigger()
+-- 仅供本蓝图绑定服务端的体素入场触发盒。
+function BP_SdfTerrain:BindSdfEntryTrigger()
     if not UGCGameSystem.IsServer() then return end
     local box = self.RopeTriggerBox
-    if not self.bEnableReturnRope or not UE.IsValid(box) then return end
+    if not UE.IsValid(box) then return end
     box.OnComponentBeginOverlap:Add(self.OnSdfPawnEntered,self)
+    self.bSdfEntryTriggerBound = true
     -- ECollisionEnabled::QueryOnly
     box:SetCollisionEnabled(1)
 end
 
--- 处理绳索触发盒内角色的入场事件。
+-- 仅供触发盒重叠委托使用。
 function BP_SdfTerrain:OnSdfPawnEntered(box, pawn, otherComponent, bodyIndex, bFromSweep, hit)
     if not UGCGameSystem.IsServer() then return end
     if not UE.IsValid(pawn) or otherComponent ~= pawn.CapsuleComponent then return end
@@ -105,7 +107,12 @@ function BP_SdfTerrain:OnSdfPawnEntered(box, pawn, otherComponent, bodyIndex, bF
     if controller.SdfRopeArrival or controller.SdfRopeRise then return end
     local owner = tonumber(UGCGameSystem.GetPlayerKeyByPlayerPawn(pawn))
     if not owner or owner <= 0 then return end
+    local gameState = UGCGameSystem.GetGameState()
+    if UE.IsValid(gameState) then
+        gameState:GetVoxelPawnEnteredTrigger():Broadcast(owner, pawn)
+    end
 
+    if not self.bEnableReturnRope then return end
     local velocity, position = pawn:GetVelocity(), pawn:K2_GetActorLocation()
     if velocity.Z >= -1 then return end
     local transform, extent = box:K2_GetComponentToWorld(), box:GetUnscaledBoxExtent()
@@ -122,7 +129,6 @@ function BP_SdfTerrain:OnSdfPawnEntered(box, pawn, otherComponent, bodyIndex, bF
     local feet = position.Z-otherComponent:GetScaledCapsuleHalfHeight()
     if feet < top-math.max(10,math.abs(velocity.Z)*0.12) or feet > top+10 then return end
     local ropeContact = Vector.New(contact.X,contact.Y,top)
-    controller:BeginSdfGuardianArrow(pawn)
     -- 触发点落在已有绳的触发盒内就直接复用，绳索保留到区域刷新才销毁。
     if Rope.FindReusable(self,ropeContact,transform,extent) then
         print(string.format("[SdfRopeSpawn] player=%d result=reused",owner))
@@ -139,7 +145,7 @@ end
 function BP_SdfTerrain:OnRep_SdfEditSnapshot()
     local snapshot = self.SdfEditSnapshot
     self.PendingSdfSnapshot = snapshot
-    if self.bEnableSdfTiming ~= true or not snapshot or snapshot == "" then return end
+    if not Runtime.IsSyncTimingEnabled(self) or not snapshot or snapshot == "" then return end
 
     local receivedAt = Runtime.TimingNow(self)
     local lastIndex, firstIndex = string.match(snapshot, "^D|(%d+)|(%d+)|")
@@ -156,7 +162,7 @@ end
 function BP_SdfTerrain:OnRep_SdfPendingEdit()
     local pending = self.SdfPendingEdit
     self.PendingSdfEdit = pending
-    if self.bEnableSdfTiming ~= true or not pending then return end
+    if not Runtime.IsSyncTimingEnabled(self) or not pending then return end
 
     local first, records = string.match(pending, "^(%d+)|(.+)$")
     if not first then return end
@@ -194,7 +200,7 @@ function BP_SdfTerrain:PublishSdfChanges(state)
     end
     if bChanged then self:ForceNetUpdate() end
     if earlyFirst then Runtime.LogSync(self, "server_early_publish", earlyFirst, earlyLast) end
-    if firstIndex and state.bEnableSdfTiming then
+    if firstIndex and Runtime.IsSyncTimingEnabled(self) then
         Runtime.LogSync(self, "server_snapshot_send", math.min(firstIndex,lastIndex), lastIndex)
         print(string.format("[SdfSyncWindow] head=%d first=%d bytes=%d",lastIndex,firstIndex,#self.SdfEditSnapshot))
     end
@@ -202,7 +208,11 @@ end
 
 function BP_SdfTerrain:GetSdfHistoryPage(first, offset)
     if not UGCGameSystem.IsServer() or not self:HasAuthority() or not self.SdfRuntime then return end
-    return Runtime.BuildHistoryPage(self.SdfRuntime, first, offset)
+    local packet = Runtime.BuildHistoryPage(self.SdfRuntime, first, offset)
+    if packet and Runtime.IsSyncTimingEnabled(self) then
+        print(string.format("[SdfSyncPage] event=server_send first=%d offset=%d bytes=%d", first, offset, #packet))
+    end
+    return packet
 end
 
 function BP_SdfTerrain:ReceiveSdfHistoryPage(packet)
@@ -220,6 +230,9 @@ function BP_SdfTerrain:RequestSdfHistory(state)
     local controller = UGCGameSystem.GetLocalPlayerController()
     if not UE.IsValid(controller) then return end
     state.nextHistoryRequestAt = now + historyRequestInterval
+    if Runtime.IsSyncTimingEnabled(self) then
+        print(string.format("[SdfSyncPage] event=client_request first=%d offset=%d", index, offset))
+    end
     UnrealNetwork.CallUnrealRPC(controller, controller, "RPC_RequestSdfHistory", self, index, offset)
 end
 
@@ -241,7 +254,7 @@ function BP_SdfTerrain:UpdateSdfTerrain()
         self:WakeSdfWork(state)
     else
         Runtime.FlushGeometry(state)
-        if state.bEnableSdfTiming and not bIsServer and state.applied > previousApplied then
+        if not bIsServer and state.applied > previousApplied then
             Runtime.LogSync(self, "client_rebuild_complete", previousApplied + 1, state.applied)
         end
     end
@@ -252,7 +265,7 @@ function BP_SdfTerrain:WakeSdfWork(state)
     if self.SdfWorkTimer or not state.bReady or not Runtime.HasScheduledWork(state) then return end
     local schedule = state.schedule
     local profile = schedule.jobs[schedule.first].profile
-    local startedAt = profile and profile.clock()
+    local startedAt = profile and profile.bSchedule and profile.clock()
     -- Re-arm a positive one-shot after each slice, so the timer manager cannot catch up by running several slices together.
     self.SdfWorkTimer, self.SdfWorkTimerDelegate = UGCGameSystem.SetTimer(self, function()
         if self.SdfRuntime ~= state then return end
@@ -261,27 +274,37 @@ function BP_SdfTerrain:WakeSdfWork(state)
         self:PublishSdfChanges(state)
         self:WakeSdfWork(state)
     end, workFrameInterval, false)
-    if profile then
+    if startedAt then
         local values, counts = profile.values, profile.counts
         values.timer_arm = (values.timer_arm or 0) + profile.clock() - startedAt
         counts.timerArms = (counts.timerArms or 0) + 1
     end
 end
 
-function BP_SdfTerrain:BroadcastSdfDigEffect(effect)
+function BP_SdfTerrain:BroadcastSdfDigEffect(effect, bDamageOnly)
     if not UGCGameSystem.IsServer() then return end
+    if bDamageOnly then
+        local effects = self.DamageOnlyDigEffects
+        if not effects or effects:Num() == 0 then return end
+    end
     local gameState = UGCGameSystem.GetGameState()
     local rpc = UE.IsValid(gameState) and gameState.YX_RPCComponent
     if not rpc or not UE.IsValid(rpc) then return end
     rpc:MulticastUnreliable(self, "RPC_PlaySdfDigEffects", effect.x, effect.y, effect.z,
-        effect.nx, effect.ny, effect.nz, effect.bInterior)
+        effect.nx, effect.ny, effect.nz, effect.bInterior, bDamageOnly)
 end
 
--- S2C: play the particles for one confirmed excavation.
-function BP_SdfTerrain:RPC_PlaySdfDigEffects(x, y, z, nx, ny, nz, bInterior)
+-- S2C：播放专服确认的挖掘或纯扣血特效。
+function BP_SdfTerrain:RPC_PlaySdfDigEffects(x, y, z, nx, ny, nz, bInterior, bDamageOnly)
     if UGCGameSystem.IsServer() then return end
     local effects
-    if bInterior then effects = self.InteriorDigEffects else effects = self.SurfaceDigEffects end
+    if bDamageOnly then
+        effects = self.DamageOnlyDigEffects
+    elseif bInterior then
+        effects = self.InteriorDigEffects
+    else
+        effects = self.SurfaceDigEffects
+    end
     if not effects then return end
     local location = Vector.New(x, y, z)
     local surfaceRotation = UGCMathUtility.MakeRotFromZ(Vector.New(nx, ny, nz))
@@ -294,6 +317,27 @@ function BP_SdfTerrain:RPC_PlaySdfDigEffects(x, y, z, nx, ny, nz, bInterior)
             UGCGameSystem.SpawnEmitterAtLocation(self, particle, location, rotation, scale, true)
         end
     end
+end
+
+-- 仅供本蓝图启动区域循环特效。关卡实例的偏移相对体素顶面原点。
+function BP_SdfTerrain:StartSdfDigAreaEffects()
+    if UGCGameSystem.IsServer() then return end
+    local effects = self.AreaDigEffects
+    if not effects or effects:Num() == 0 or self.SdfDigAreaEmitters then return end
+
+    local position = UGCMathUtility.TransformLocation(self:GetTransform(),
+        self.AreaDigEffectOffset or Vector.New(0, 0, 0))
+    local rotation = self:K2_GetActorRotation()
+    local scale = Vector.New(1, 1, 1)
+    local emitters = {}
+    for index = 1, effects:Num() do
+        local particle = effects:Get(index)
+        if UE.IsValid(particle) then
+            local emitter = UGCGameSystem.SpawnEmitterAtLocation(self, particle, position, rotation, scale, false)
+            if UE.IsValid(emitter) then emitters[#emitters + 1] = emitter end
+        end
+    end
+    self.SdfDigAreaEmitters = emitters
 end
 
 function BP_SdfTerrain:SubtractSphere(worldPoint, radius, hitPoint, hitNormal)
@@ -356,7 +400,7 @@ function BP_SdfTerrain:QueuePreparedSdfHit(operation, worldRadius)
     self:PublishSdfChanges(state)
     local queue = self.SdfHitQueue
     local profile = operation.profile
-    if profile then profile.hitWaitStartedAt = profile.clock() end
+    if profile and profile.bSchedule then profile.hitWaitStartedAt = profile.clock() end
     if not queue and (self.bDisableHitQueue or not operation.swing) then
         Runtime.RunPreparedHit(state, operation, worldRadius)
         self:PublishSdfChanges(state)
@@ -399,15 +443,21 @@ function BP_SdfTerrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, no
     local state = self.SdfRuntime
     local vertexDamage = state.vertexMaxHealth and digSettings.vertexDamage
     local brushMultiplier = state.brushRadiusMultiplier * digSettings.brushMultiplier
-    profile = state.bEnableSdfTiming and (profile or Runtime.NewTiming(self, "authority")) or nil
+    profile = state.bEnableSdfTiming and Runtime.NewTiming(self, "authority", state.timingOptions, profile) or nil
     if profile then
         profile.swing = swing
-        profile.hitQueuedAt = profile.clock()
+        if profile.bOverall then profile.hitQueuedAt = profile.clock() end
     end
     return self:ApplySdfTerrainHit(point, normal, swing, vertexDamage, brushMultiplier, profile)
 end
 
 function BP_SdfTerrain:ReceiveEndPlay()
+    if self.SdfDigAreaEmitters then
+        for _, emitter in ipairs(self.SdfDigAreaEmitters) do
+            if UE.IsValid(emitter) then emitter:K2_DestroyComponent(emitter) end
+        end
+        self.SdfDigAreaEmitters = nil
+    end
     if self.SdfTimer then UGCGameSystem.ClearTimer(self, self.SdfTimer) end
     if self.SdfHitTimer then UGCGameSystem.ClearTimer(self, self.SdfHitTimer) end
     if self.SdfWorkTimer then UGCGameSystem.ClearTimer(self, self.SdfWorkTimer) end
@@ -415,7 +465,7 @@ function BP_SdfTerrain:ReceiveEndPlay()
     self.SdfHitTimer, self.SdfHitTimerDelegate, self.SdfHitQueue = nil, nil, nil
     self.SdfWorkTimer, self.SdfWorkTimerDelegate = nil, nil
     local box = self.RopeTriggerBox
-    if UGCGameSystem.IsServer() and self.bEnableReturnRope and UE.IsValid(box) then
+    if UGCGameSystem.IsServer() and self.bSdfEntryTriggerBound and UE.IsValid(box) then
         box.OnComponentBeginOverlap:Remove(self.OnSdfPawnEntered,self)
     end
     Rope.DestroyAttached(self)
