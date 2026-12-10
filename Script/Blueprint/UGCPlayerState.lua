@@ -4,9 +4,13 @@ local Delegate = require("common.Delegate")
 -- 玩家当前速度倍率
 UGCPlayerState.PlayerCurSpeedScale = 1
 
--- 玩家当前速度
+-- 玩家当前速度（外显：DisplayBaseSpeed × 速度倍率）
 UGCPlayerState.PlayerCurSpeed = 1
 UGCPlayerState.PlayerCurSpeedDelegate = Delegate.New()
+
+-- 玩家当前面板速度（复制属性，仅用于显示；权威值在服务端 YXRunningMachineComponent.PanelSpeed）
+-- 面板速度是永久累加值，实际移动速度倍率由它按分段对数公式推算
+UGCPlayerState.PlayerPanelSpeed = 10
 
 -- 是否正在跑步机上跑步（复制属性：UI 用它决定「离开」按钮是否可见，UI 重建也能读到正确状态）
 UGCPlayerState.bRunningMachine = false
@@ -38,6 +42,7 @@ end
 function UGCPlayerState:GetReplicatedProperties()
     return 
     "PlayerCurSpeed",
+    "PlayerPanelSpeed",
     "bRunningMachine"
 end
 
