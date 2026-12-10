@@ -8,7 +8,7 @@
 -- 区域 Actor：用身上的 Box 表示一块区域（三维盒），AreaID 与 YX_AreaTable 的 ID 一对一对应。
 -- 范围判定：IsPointInside（X/Y/Z 三向，忽略盒子旋转），与 Box 的重叠事件判据完全一致。
 -- 数据：Name / SpeedNeed / StrengthNeed 按 AreaID 从表里取，只用于显示（UI 下期接）。
--- 查询：模块同时提供类级静态函数（GetAreaList / GetAreaAt / GetAreaIDAt / HasAnyArea）。
+-- 查询：模块同时提供类级查询方法（GetAreaList / GetAreaAt / GetAreaIDAt / HasAnyArea），统一用冒号调用。
 --       靠 Actor 在 ReceiveBeginPlay 自注册到 Registry，不做 GetAllActorsOfClass、不新增定时器。
 -- 事件：Box 重叠进/出 → OnPlayerEnter / OnPlayerLeave（服务端全量、客户端只认本机玩家）。
 -- 点位：引用蛋生成点位 EggSpawns；初始化时写 AreaID 并让点位生成蛋，OnDayReset 再刷新一次。
@@ -56,7 +56,7 @@ end
 function BP_Area_Base:ReceiveBeginPlay()
     BP_Area_Base.SuperClass.ReceiveBeginPlay(self)
 
-    BP_Area_Base.RegisterArea(self)
+    self:RegisterArea()
 
     -- 绑定 Box 的重叠事件：服务端与客户端各自在本地产生，不依赖网络
     if self.Box ~= nil then
@@ -105,7 +105,7 @@ function BP_Area_Base:ReceiveEndPlay()
         end
         self.GuardianArrowPlayers = nil
     end
-    BP_Area_Base.UnregisterArea(self)
+    self:UnregisterArea()
     BP_Area_Base.SuperClass.ReceiveEndPlay(self)
 end
 
@@ -131,7 +131,7 @@ end
 
 -- ⭐ 数据（表） ⭐
 -- 读取区域表并缓存成 { AreaID = Row }；失败时不缓存，下次调用会重试
-function BP_Area_Base.ReadAreaTable()
+function BP_Area_Base:ReadAreaTable()
     if BP_Area_Base.AreaRowCache ~= nil then
         return BP_Area_Base.AreaRowCache
     end
@@ -156,7 +156,7 @@ end
 
 -- 取本区域对应的表行（可能为 nil：表里没配这个 AreaID）
 function BP_Area_Base:GetAreaRow()
-    local Cache = BP_Area_Base.ReadAreaTable()
+    local Cache = BP_Area_Base:ReadAreaTable()
     if Cache == nil then
         return nil
     end
@@ -250,7 +250,7 @@ end
 
 -- ⭐ 重叠事件（进入 / 离开） ⭐
 -- 玩家 Pawn 类（惰性加载一次并缓存）
-function BP_Area_Base.GetPlayerPawnClass()
+function BP_Area_Base:GetPlayerPawnClass()
     if BP_Area_Base.PlayerPawnClass ~= nil then
         return BP_Area_Base.PlayerPawnClass
     end
@@ -272,7 +272,7 @@ function BP_Area_Base:GetPlayerKeyFromActor(OtherActor)
         return nil
     end
 
-    local PawnClass = BP_Area_Base.GetPlayerPawnClass()
+    local PawnClass = BP_Area_Base:GetPlayerPawnClass()
     if PawnClass == nil then
         return nil
     end
@@ -575,7 +575,7 @@ function BP_Area_Base:OnEggHoldCheck()
             local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(HolderKey)
             if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
                 local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
-                if PawnLoc ~= nil and BP_Area_Base.HasAnyArea(PawnLoc) then
+                if PawnLoc ~= nil and BP_Area_Base:HasAnyArea(PawnLoc) then
                     local Dist = self:GetDistanceToGuardian(Guardian, PawnLoc)
                     if BestDist == nil or Dist < BestDist then
                         BestPawn, BestKey, BestDist = Pawn, HolderKey, Dist
@@ -631,36 +631,36 @@ function BP_Area_Base:OnDayReset()
         tostring(self:GetAreaID()), Spawned, Ropes))
 end
 
--- ⭐ 注册表（类级静态） ⭐
-function BP_Area_Base.RegisterArea(AreaActor)
-    if AreaActor == nil or AreaActor.bAreaRegistered then
+-- ⭐ 注册表（类级方法） ⭐
+function BP_Area_Base:RegisterArea()
+    if self == nil or self.bAreaRegistered then
         return
     end
 
-    AreaActor.bAreaRegistered = true
-    table.insert(BP_Area_Base.AreaRegistry, AreaActor)
+    self.bAreaRegistered = true
+    table.insert(BP_Area_Base.AreaRegistry, self)
 end
 
-function BP_Area_Base.UnregisterArea(AreaActor)
-    if AreaActor == nil then
+function BP_Area_Base:UnregisterArea()
+    if self == nil then
         return
     end
 
-    AreaActor.bAreaRegistered = false
+    self.bAreaRegistered = false
 
     -- 本体会被销毁，留失效引用也不致命（读取时还会再筛一次有效性）
     local List = BP_Area_Base.AreaRegistry
     for i = #List, 1, -1 do
         local Item = List[i]
-        if Item == AreaActor or not UGCObjectUtility.IsObjectValid(Item) then
+        if Item == self or not UGCObjectUtility.IsObjectValid(Item) then
             table.remove(List, i)
         end
     end
 end
 
--- ⭐ 区域查询（类级静态，一次性调用，不是轮询） ⭐
+-- ⭐ 区域查询（类级方法，一次性调用，不是轮询） ⭐
 -- 全部区域（按注册顺序，已筛掉失效引用）
-function BP_Area_Base.GetAreaList()
+function BP_Area_Base:GetAreaList()
     local Result = {}
     local List = BP_Area_Base.AreaRegistry
     for i = 1, #List do
@@ -673,8 +673,8 @@ function BP_Area_Base.GetAreaList()
 end
 
 -- 命中返回区域 Actor，未命中返回 nil（多盒重叠时返回先注册的那个）
-function BP_Area_Base.GetAreaAt(Location)
-    local List = BP_Area_Base.GetAreaList()
+function BP_Area_Base:GetAreaAt(Location)
+    local List = BP_Area_Base:GetAreaList()
     for i = 1, #List do
         if List[i]:IsPointInside(Location) then
             return List[i]
@@ -684,8 +684,8 @@ function BP_Area_Base.GetAreaAt(Location)
 end
 
 -- 命中返回 AreaID（number），未命中返回 nil
-function BP_Area_Base.GetAreaIDAt(Location)
-    local Area = BP_Area_Base.GetAreaAt(Location)
+function BP_Area_Base:GetAreaIDAt(Location)
+    local Area = BP_Area_Base:GetAreaAt(Location)
     if Area == nil then
         return nil
     end
@@ -693,8 +693,8 @@ function BP_Area_Base.GetAreaIDAt(Location)
 end
 
 -- 该点是否在任意区域内（"玩家在关卡内"的唯一判据）
-function BP_Area_Base.HasAnyArea(Location)
-    return BP_Area_Base.GetAreaAt(Location) ~= nil
+function BP_Area_Base:HasAnyArea(Location)
+    return BP_Area_Base:GetAreaAt(Location) ~= nil
 end
 
 return BP_Area_Base

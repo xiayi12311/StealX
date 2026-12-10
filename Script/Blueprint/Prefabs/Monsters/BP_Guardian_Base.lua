@@ -14,6 +14,15 @@ BP_Guardian_Base.BlackboardTargetKey = "Target"
 BP_Guardian_Base.BlackboardRopeKey = "RopeLocation"
 BP_Guardian_Base.BlackboardRisingKey = "bRopeRising"
 BP_Guardian_Base.RopeSearchRadius = 200
+-- 爬绳时找绳的扩大范围：怪物可能在洞里离绳较远处追击，200cm 内没有绳时用这个范围。
+BP_Guardian_Base.RopeChaseSearchRadius = 2000
+-- 沿绳下降时停在洞底地面上方的高度余量（胶囊底离地面的距离）。
+BP_Guardian_Base.ropeDescendExtraZ = 50
+-- 下降前向下探测地面的参数：跳过脚下这段距离（避免命中自己站的地面），最多探到绳底以下这么多。
+BP_Guardian_Base.ropeFloorProbeSkip = 100
+BP_Guardian_Base.ropeFloorProbeRange = 500
+-- 探测不到地面而取消下降后，隔这么久才再尝试，避免每轮扫描反复重试。
+BP_Guardian_Base.ropeDescendRetryCooldown = 10
 -- 回位时找绳的范围：落点可能离绳有一段距离。
 BP_Guardian_Base.RopeReturnSearchRadius = 2000
 -- 自身比绳顶低这么多才算在洞里。
@@ -278,6 +287,8 @@ end
 
 -- 仅服务端：没有持蛋目标需要回位、且身在地表时，锁定最近的绳准备下降。
 function BP_Guardian_Base:BeginSdfReturnRope()
+    local now = KismetSystemLibrary.GetGameTimeInSeconds(self)
+    if now < (self.SdfRopeDescendBlockedUntil or 0) then return false end
     local rope = Rope.FindNearest(self, BP_Guardian_Base.RopeReturnSearchRadius)
     local info = UE.IsValid(rope) and rope.SdfRopeInfo
     if not info then return false end
@@ -320,14 +331,38 @@ function BP_Guardian_Base:UpdateSdfReturnRope()
     end
 end
 
+-- 仅服务端：从 fromZ 向下做射线查询，返回命中的地面高度；查不到返回 nil。
+function BP_Guardian_Base:FindSdfRopeFloorZ(terrain, x, y, fromZ, toZ)
+    if not UE.IsValid(terrain) or toZ >= fromZ then return nil end
+    local bHit, hit = UGCSceneQueryUtility.QueryByLineSingle(terrain,Vector.New(x,y,fromZ),Vector.New(x,y,toZ),
+        ESceneQueryType.PlayerPawn,{self},true)
+    if bHit and hit and hit.bBlockingHit then return hit.ImpactPoint.Z end
+    return nil
+end
+
 -- 仅服务端：进入下降状态并启动位移定时器。
 function BP_Guardian_Base:BeginSdfRopeDescend(rope, info)
     local movement = self.CharacterMovement
     if UE.IsValid(movement) then movement:StopMovementImmediately() end
+    local capsule = self.CapsuleComponent
+    local halfHeight = UE.IsValid(capsule) and capsule:GetScaledCapsuleHalfHeight() or 0
+    local location = self:K2_GetActorLocation()
+    -- 绳子的 minimum 可能穿到洞底地面以下：下降前先向下探测真实地面，探不到就不下降，避免掉出场景。
+    local floorZ = self:FindSdfRopeFloorZ(rope.SdfRopeTerrain, location.X, location.Y,
+        location.Z - halfHeight - BP_Guardian_Base.ropeFloorProbeSkip,
+        info.minimum - BP_Guardian_Base.ropeFloorProbeRange)
+    if not floorZ then
+        RopeLog("下降取消：脚下探测不到地面 result=no_floor")
+        self.SdfRopeDescendBlockedUntil = KismetSystemLibrary.GetGameTimeInSeconds(self)
+            + BP_Guardian_Base.ropeDescendRetryCooldown
+        self:AbortSdfReturnRope("no_floor")
+        return
+    end
+    local targetZ = math.min(location.Z, floorZ + halfHeight + BP_Guardian_Base.ropeDescendExtraZ)
     self.SdfRopeDescend = {
         rope = rope, serial = info.serial,
-        startZ = self:K2_GetActorLocation().Z,
-        targetZ = info.minimum,
+        startZ = location.Z,
+        targetZ = targetZ,
         started = KismetSystemLibrary.GetGameTimeInSeconds(self),
     }
     local Blackboard = self:GetBlackboard()
@@ -338,7 +373,8 @@ function BP_Guardian_Base:BeginSdfRopeDescend(rope, info)
     self.SdfRopeDescendTimer, self.SdfRopeDescendDelegate = UGCGameSystem.SetTimer(self, function()
         self:UpdateSdfRopeDescend()
     end, ropeRiseInterval, true)
-    RopeLog(string.format("开始下降 serial=%s targetZ=%.0f", tostring(info.serial), info.minimum))
+    RopeLog(string.format("开始下降 serial=%s targetZ=%.0f floorZ=%.0f minimum=%.0f",
+        tostring(info.serial), targetZ, floorZ, info.minimum))
 end
 
 -- 仅服务端：按固定速度竖直下降，到洞底后交给移动组件落地并走回初始点。
@@ -354,7 +390,7 @@ function BP_Guardian_Base:UpdateSdfRopeDescend()
     self.SdfReturnRope = nil
     self:ResetSdfRopeBlackboard()
     self.ReturnHomeStarted = KismetSystemLibrary.GetGameTimeInSeconds(self)
-    RopeLog("下降完成，开始走回初始点")
+    RopeLog(string.format("下降完成，开始走回初始点 z=%.0f targetZ=%.0f", z, descend.targetZ))
 end
 
 function BP_Guardian_Base:ClearSdfRopeDescend()
@@ -393,7 +429,9 @@ function BP_Guardian_Base:UpdateSdfRopeScan()
     if not self.bReturningHome and self.bReturnHomeFlag and self:BeginSdfReturnRope() then
         return
     end
+    -- 爬绳：先就近找绳，找不到再扩大范围；只要目标已上绳或已到地表就优先爬绳，不再施放技能。
     local rope = Rope.FindNearest(self, BP_Guardian_Base.RopeSearchRadius)
+        or Rope.FindNearest(self, BP_Guardian_Base.RopeChaseSearchRadius)
     local info = UE.IsValid(rope) and rope.SdfRopeInfo
     -- 不满足爬绳条件时清掉绳位置，把行为树让给追击。
     if not info or not self:CanClimbSdfRope(info) then
@@ -426,7 +464,11 @@ function BP_Guardian_Base:WriteSdfRopeBlackboard(rope)
     local Blackboard = self:GetBlackboard()
     if Blackboard == nil then return end
     if UE.IsValid(rope) then
-        Blackboard:SetValueAsVector(BP_Guardian_Base.BlackboardRopeKey, rope:K2_GetActorLocation())
+        -- 目标点取绳的水平位置 + 怪物自身高度：绳顶在地表，洞里的怪物走不到那个高度。
+        local ropeLocation = rope:K2_GetActorLocation()
+        local selfLocation = self:K2_GetActorLocation()
+        Blackboard:SetValueAsVector(BP_Guardian_Base.BlackboardRopeKey,
+            Vector.New(ropeLocation.X,ropeLocation.Y,selfLocation.Z))
     else
         Blackboard:ClearValue(BP_Guardian_Base.BlackboardRopeKey)
     end

@@ -192,11 +192,13 @@ function Rope.Create(terrain, pawn, contact, triggerTransform, triggerExtent)
         ESceneQueryType.PlayerPawn,{pawn},true)
     local bottom = bHit and hit and hit.bBlockingHit and hit.ImpactPoint.Z or limit.Z
     if surface.Z-bottom < 1 then return false,"no_clearance_below_anchor" end
-    local choice = Rope.ChooseMeshLength(lengths,surface.Z-bottom)
+    -- 绳子必须垂到洞底：选档只决定用哪个网格资源，长度不够时由绳索按 needLength 拉伸。
+    local needLength = surface.Z-bottom
+    local choice = Rope.ChooseMeshLength(lengths,needLength)
     local lowerPlane = Rope.BoxZRange(triggerTransform,triggerExtent,surface.X,surface.Y,surface.Z)
     if not lowerPlane then return false,"anchor_outside_trigger" end
     local top = math.min(surface.Z,lowerPlane)
-    local minimum = math.max(surface.Z-choice.length,bottom,top-math.max(1,terrain.InteractionHeightCm))
+    local minimum = math.max(bottom,top-math.max(1,terrain.InteractionHeightCm))
     if top <= minimum then return false,"no_interactable_rope_segment" end
     local game = UGCGameSystem.GetGameState()
     if not UE.IsValid(game) then return false,"game_state_unavailable" end
@@ -213,7 +215,7 @@ function Rope.Create(terrain, pawn, contact, triggerTransform, triggerExtent)
     game.SdfRopeSerial = (game.SdfRopeSerial or 0) + 1
     local box = Rope.ProtectionBox(terrain.SdfRuntime.grid,x,y,z,terrain.ProtectionCells)
     actor:InitializeSdfRope(game.SdfRopeSerial,terrain,box,contact,
-        choice.index,math.max(1,terrain.InteractionRadiusCm),top,minimum)
+        choice.index,math.max(1,terrain.InteractionRadiusCm),top,minimum,needLength)
     terrain.SdfRuntime.ropeProtection[game.SdfRopeSerial] = box
     actor.SdfRopeTriggerTransform, actor.SdfRopeTriggerExtent = triggerTransform,triggerExtent
     active[game.SdfRopeSerial] = actor

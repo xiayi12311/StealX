@@ -754,7 +754,7 @@ function UGCPlayerController:GM_ClearRopes(AreaID)
         Count = Rope.DestroyAll()
     else
         local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
-        for _, Area in ipairs(AreaBase.GetAreaList()) do
+        for _, Area in ipairs(AreaBase:GetAreaList()) do
             if (tonumber(Area:GetAreaID()) or 0) == FilterAreaID then
                 Count = Count + Rope.DestroyInArea(Area)
             end
@@ -1055,7 +1055,7 @@ function UGCPlayerController:GM_ClearRopes(AreaID)
         Count = Rope.DestroyAll()
     else
         local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
-        for _, Area in ipairs(AreaBase.GetAreaList()) do
+        for _, Area in ipairs(AreaBase:GetAreaList()) do
             if (tonumber(Area:GetAreaID()) or 0) == FilterAreaID then
                 Count = Count + Rope.DestroyInArea(Area)
             end

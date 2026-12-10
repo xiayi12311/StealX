@@ -26,24 +26,20 @@ function BP_SdfReturnRope:ReceiveBeginPlay()
     end,outlineRefreshInterval,true)
 end
 
-function BP_SdfReturnRope:InitializeSdfRope(serial, terrain, protection, contact, variant, radius, top, minimum)
+function BP_SdfReturnRope:InitializeSdfRope(serial, terrain, protection, contact, variant, radius, top, minimum, length)
     if not UGCGameSystem.IsServer() then return end
     self.SdfRopeTerrain = terrain
     self.SdfRopeProtection, self.SdfRopeReturnPoint = protection,contact
     self.SdfRopeInfo = {serial=serial,variant=variant,radius=radius,top=top,minimum=minimum}
-    self.SdfRopeData = string.format("%d,%d,%.6f,%.6f,%.6f",serial,variant,radius,top,minimum)
+    self.SdfRopeData = string.format("%d,%d,%.6f,%.6f,%.6f,%.6f",serial,variant,radius,top,minimum,length or 0)
     UnrealNetwork.RepLazyProperty(self,"SdfRopeData")
+    -- 单人 PIE 下客户端回调不一定触发，服务端也按档位与绳长设置一次外观。
+    self:ApplySdfRopeVisual(variant,length)
     self:ForceNetUpdate()
 end
 
-function BP_SdfReturnRope:OnRep_SdfRopeData()
-    if UGCGameSystem.IsServer() then return end
-    local data = self.SdfRopeData
-    if not data or data == "" then return end
-    local parsed = {}
-    for value in data:gmatch("[^,]+") do parsed[#parsed+1] = tonumber(value) end
-    local serial,variant,radius,top,minimum = table.unpack(parsed)
-    if not minimum or not variant then return end
+--- 按档位设置网格，并按实际绳长拉伸。
+function BP_SdfReturnRope:ApplySdfRopeVisual(variant, length)
     local _, mesh = Rope.GetMeshOption(self,variant)
     if type(mesh) == "string" then mesh = UE.LoadObject(mesh) end
     if not UE.IsValid(mesh) then return end
@@ -54,6 +50,31 @@ function BP_SdfReturnRope:OnRep_SdfRopeData()
     self.HookMesh:K2_SetRelativeRotation(rotation,false,nil,true)
     self.HookMesh:SetHiddenInGame(false,false)
     self.RopeMesh:SetHiddenInGame(false,false)
+    self:ApplySdfRopeLength(length)
+end
+
+--- 网格资源比实际需要的绳长短时，沿长度方向拉伸到实际绳长，钩爪跟随绳底。
+function BP_SdfReturnRope:ApplySdfRopeLength(length)
+    if not length or length <= 0 then return end
+    local extent = self.RopeMesh:GetBoundsBoxExtent()
+    local meshLength = extent and extent.Z * 2 or 0
+    if meshLength < 1 or meshLength >= length - 1 then return end
+    local scale = length / meshLength
+    self.RopeMesh:SetRelativeScale3D(Vector.New(scale,1,1))
+    local hookLocation = self.HookMesh.RelativeLocation
+    self.HookMesh:K2_SetRelativeLocation(Vector.New(hookLocation.X,hookLocation.Y,hookLocation.Z*scale),false,nil,true)
+    ugcprint(string.format("[SdfRope] 绳长拉伸 mesh=%.1f need=%.1f scale=%.3f",meshLength,length,scale))
+end
+
+function BP_SdfReturnRope:OnRep_SdfRopeData()
+    if UGCGameSystem.IsServer() then return end
+    local data = self.SdfRopeData
+    if not data or data == "" then return end
+    local parsed = {}
+    for value in data:gmatch("[^,]+") do parsed[#parsed+1] = tonumber(value) end
+    local serial,variant,radius,top,minimum,length = table.unpack(parsed)
+    if not minimum or not variant then return end
+    self:ApplySdfRopeVisual(variant,length)
     self.SdfRopeInfo = {serial=serial,variant=variant,radius=radius,top=top,minimum=minimum}
     self:RefreshSdfRopeOutline()
 end
