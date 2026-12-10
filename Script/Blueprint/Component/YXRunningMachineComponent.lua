@@ -33,7 +33,7 @@ local SpeedWatchInterval = 0.5
 local BaseStepInterval = 0.25
 
 -- 单步间隔下限（秒）：速度倍率无限增长时，防止定时器退化成每帧触发
-local MinStepInterval = 0.05
+local MinStepInterval = 0.1
 
 -- 停止时把玩家移出 Box 范围的安全余量（单位：世界坐标），在 Box 边缘外再多推一点
 local ExitExtraMargin = 150
