@@ -21,6 +21,10 @@ function UGCPlayerController:ReceiveBeginPlay()
     UGCPlayerController.SuperClass.ReceiveBeginPlay(self)
     if UGCGameSystem.IsServer() then
         self.SdfGuardianArrowState = 0
+        -- 背包 V2 组件由 GamePart 在玩家进场时动态创建，早于它发物品必然取不到组件
+        ugcprint("[YXBackpack] 注册背包 GamePart 就绪监听")
+        UGCGenericMessageSystem.ListenGlobalMessage(self, UGCGenericMessageSystem.Messages.UGC.GamePart.GamePartLoadedForPlayer, self,
+            function(...) self:OnBackpackGamePartLoaded(...) end)
     else
         RopeGuardianArrow.Apply(self, self.SdfGuardianArrowState)
         local arrowChanged = Delegate.New()
@@ -41,6 +45,9 @@ function UGCPlayerController:ReceiveTick(DeltaTime)
 end
 
 function UGCPlayerController:ReceiveEndPlay()
+    if UGCGameSystem.IsServer() then
+        UGCGenericMessageSystem.UnListenMessage(self, UGCGenericMessageSystem.Messages.UGC.GamePart.GamePartLoadedForPlayer)
+    end
     self:ClearSdfRopeArrival()
     self:ClearSdfRopeRise()
     if not UGCGameSystem.IsServer() then
@@ -324,6 +331,219 @@ function UGCPlayerController:OnLeaveRunningMachine()
     self.LeaveRunningMachineDelegate:Broadcast()
 end
 
+-- ==================== 背包 V2 初始物品 ====================
+-- 背包组件由 GamePart 在玩家进场时动态创建，早于它发物品必然取不到组件
+function UGCPlayerController:OnBackpackGamePartLoaded(_, GamePartName, PlayerController)
+    ugcprint("[YXBackpack] GamePart 就绪 GamePartName=" .. tostring(GamePartName) .. " PC=" .. tostring(PlayerController))
+    if GamePartName ~= "BackpackV2" then return end
+    if PlayerController == nil then return end
+    if UGCGameSystem.GetPlayerKeyByPlayerController(self) ~= UGCGameSystem.GetPlayerKeyByPlayerController(PlayerController) then return end
+    -- GamePart 就绪早于物品存档恢复完成，存档就绪后再发
+    if UGCBackpackSystemV2.CheckInitPersistCompleted(self) then
+        self:AddStarterBackpackItem()
+        return
+    end
+    ugcprint("[YXBackpack] 物品存档未就绪，等待就绪后发放")
+    UGCAsyncUtility.AsyncIfThen(
+        function() return UGCBackpackSystemV2.CheckInitPersistCompleted(self) end,
+        function() self:AddStarterBackpackItem() end,
+        { Watched = self, Interval = 0.1, Timeout = 10 })
+end
+
+function UGCPlayerController:AddStarterBackpackItem()
+    if self.bStarterItemGranted then return end
+    self.bStarterItemGranted = true
+    local Added = UGCBackpackSystemV2.AddItemV2(self, 8310001, 1)
+    ugcprint("[YXBackpack] 初始物品发放结果=" .. tostring(Added))
+end
+
+-- ⭐ 蛋相关 GM 测试工具（仅服务端执行）⭐
+-- 类路径与 YXEggComponent / BP_SpawnEggArea_Base 内的配置保持一致
+UGCPlayerController.EggAreaClassPath = 'Asset/Blueprint/YXBlueprint/Egg/BP_SpawnEggArea_Base.BP_SpawnEggArea_Base_C'
+UGCPlayerController.EggClassPath = 'Asset/Blueprint/YXBlueprint/Egg/BP_Egg_Base.BP_Egg_Base_C'
+UGCPlayerController.EggTablePath = 'Asset/Data/Table/YX_EggTable.YX_EggTable'
+
+-- 按类路径取场景内全部 Actor（类加载失败返回 nil）
+local function GetAllActorsByClassPath(ClassPath)
+    local Class = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(ClassPath))
+    if Class == nil then
+        ugcprint("[GM] 加载类失败: " .. ClassPath)
+        return nil
+    end
+
+    return UGCActorComponentUtility.GetAllActorsOfClass(UGCGameSystem.GetGameState(), Class)
+end
+
+-- GM：让所有蛋点位重新按 AreaID 生成一次蛋；AreaID 为空表示全部点位
+-- 点位自身是刷新语义：生成新的同时清掉上一轮还留在点位上的蛋，重复执行不会叠加
+function UGCPlayerController:GM_SpawnEggAreas(AreaID)
+    if not UGCGameSystem.IsServer() then return end
+
+    local Areas = GetAllActorsByClassPath(self.EggAreaClassPath)
+    if Areas == nil then return end
+
+    local FilterAreaID = tonumber(AreaID)
+    local Count = 0
+    for _, Area in ipairs(Areas) do
+        if UGCObjectUtility.IsObjectValid(Area) then
+            if FilterAreaID == nil or (tonumber(Area.AreaID) or 0) == FilterAreaID then
+                if Area:SpawnEggByAreaID() ~= nil then
+                    Count = Count + 1
+                end
+            end
+        end
+    end
+
+    ugcprint("[GM] 蛋点位生成完成，共生成 " .. Count .. " 个蛋（AreaID=" .. tostring(FilterAreaID or "全部") .. "）")
+end
+
+-- GM：销毁场景内所有蛋（清场测试用）
+function UGCPlayerController:GM_ClearEggs()
+    if not UGCGameSystem.IsServer() then return end
+
+    local Eggs = GetAllActorsByClassPath(self.EggClassPath)
+    if Eggs == nil then return end
+
+    local Count = 0
+    for _, Egg in ipairs(Eggs) do
+        if UGCObjectUtility.IsObjectValid(Egg) then
+            UGCActorComponentUtility.DestroyActor(Egg)   -- EndPlay 里会自己清掉孵化计时器
+            Count = Count + 1
+        end
+    end
+
+    ugcprint("[GM] 已销毁蛋数量=" .. Count)
+end
+
+-- GM：打印蛋表全部行（排查点位 AreaID / 权重是否配置到位）
+function UGCPlayerController:GM_DumpEggTable()
+    if not UGCGameSystem.IsServer() then return end
+
+    local TableData = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(self.EggTablePath))
+    if TableData == nil then
+        ugcprint("[GM] 加载蛋表失败: " .. self.EggTablePath)
+        return
+    end
+
+    local RowCount = 0
+    for RowName, Row in pairs(TableData) do
+        RowCount = RowCount + 1
+        ugcprint(string.format("[GM][蛋表] 行=%s AreaID=%s TypeID=%s DropWeight=%s Rarity=%s Weight=%s Name=%s PetClass=%s",
+            tostring(RowName),
+            tostring(Row.AreaID),
+            tostring(Row.TypeID or Row.ID),
+            tostring(Row.DropWeight),
+            tostring(Row.Rarity),
+            tostring(Row.Weight),
+            tostring(Row.Name),
+            tostring(Row.PetClass)))
+    end
+
+    ugcprint("[GM] 蛋表行数=" .. RowCount)
+end
+
+-- GM：销毁绳索；带 AreaID 只清该区域盒内的绳，不带参数清全部
+function UGCPlayerController:GM_ClearRopes(AreaID)
+    if not UGCGameSystem.IsServer() then return end
+
+    local FilterAreaID = tonumber(AreaID)
+    local Count = 0
+    if FilterAreaID == nil then
+        Count = Rope.DestroyAll()
+    else
+        local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
+        for _, Area in ipairs(AreaBase.GetAreaList()) do
+            if (tonumber(Area:GetAreaID()) or 0) == FilterAreaID then
+                Count = Count + Rope.DestroyInArea(Area)
+            end
+        end
+    end
+
+    ugcprint("[GM] 已销毁绳索数量=" .. Count .. "（AreaID=" .. tostring(FilterAreaID or "全部") .. "）")
+end
+
+-- GM：直接把当前 Pawn 的 STCharacterMovement.MaxAcceleration 设成 Value（绝对值）
+-- 属于临时覆盖：速度倍率一旦变化（跑步机每步、属性被改），Pawn 会按 8192 × 倍率 重新写回
+-- 双端都可调用：客户端调用时先在本机应用（GM 的目标就是自己的 Pawn），再按需转服务端
+function UGCPlayerController:GM_SetMaxAcceleration(Value)
+    local Target = tonumber(Value)
+    if Target == nil or Target < 0 then
+        ugcprint("[GM] 无效的最大加速度: " .. tostring(Value) .. "（用法: GM_SetMaxAcceleration <加速度绝对值>）")
+        return false
+    end
+
+    local PlayerPawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
+    if PlayerPawn == nil or not UGCObjectUtility.IsObjectValid(PlayerPawn) then
+        ugcprint("[GM] 设置最大加速度失败：取不到玩家 Pawn")
+        return false
+    end
+
+    local Movement = PlayerPawn.STCharacterMovement
+    if Movement == nil then
+        ugcprint("[GM] 设置最大加速度失败：Pawn 上没有 STCharacterMovement")
+        return false
+    end
+
+    Movement.MaxAcceleration = Target
+    ugcprint("[GM] MaxAcceleration = " .. tostring(Movement.MaxAcceleration))
+    return true
+end
+
+-- GM：按 key 写存档，Value 只收 number / string
+function UGCPlayerController:GM_SetArchiveKey(Key, Value)
+    if not UGCGameSystem.IsServer() then return end
+
+    if type(Key) ~= "string" or Key == "" or (type(Value) ~= "number" and type(Value) ~= "string") then
+        ugcprint("[YXArchive] GM 存 key 参数非法（用法: SetArchiveKey <Key> <number 或 字符串>）")
+        return
+    end
+
+    local PlayerState = UGCGameSystem.GetPlayerStateByPlayerController(self)
+    if PlayerState == nil or PlayerState.SaveDataByKey == nil then
+        ugcprint("[YXArchive] GM 存 key 失败：取不到 PlayerState")
+        return
+    end
+
+    local bSuccess = PlayerState:SaveDataByKey(Key, Value)
+    ugcprint("[YXArchive] GM 存 key " .. Key .. " = " .. tostring(Value) .. " 结果 " .. tostring(bSuccess))
+end
+
+-- GM：按 key 删存档；平台没有按 key 删除的接口，只能整表读出、置 nil 后写回
+function UGCPlayerController:GM_DelArchiveKey(Key)
+    if not UGCGameSystem.IsServer() then return end
+
+    if type(Key) ~= "string" or Key == "" then
+        ugcprint("[YXArchive] GM 删 key 参数非法（用法: DelArchiveKey <Key>）")
+        return
+    end
+
+    local PlayerState = UGCGameSystem.GetPlayerStateByPlayerController(self)
+    if PlayerState == nil or PlayerState.SaveArchiveTable == nil or PlayerState.GetArchiveUID == nil then
+        ugcprint("[YXArchive] GM 删 key 失败：取不到 PlayerState")
+        return
+    end
+
+    local UID = PlayerState:GetArchiveUID()
+    if UID == nil then
+        ugcprint("[YXArchive] GM 删 key 失败：UID 未就绪")
+        return
+    end
+
+    local Data = UGCPlayerStateSystem.GetPlayerArchiveData(UID)
+    if type(Data) ~= "table" then
+        ugcprint("[YXArchive] GM 删 key 失败：档案未就绪")
+        return
+    end
+    if Data[Key] == nil then
+        ugcprint("[YXArchive] GM 删 key：存档里没有 " .. Key)
+        return
+    end
+
+    Data[Key] = nil
+    local bSuccess = PlayerState:SaveArchiveTable(Data)
+    ugcprint("[YXArchive] GM 删 key " .. Key .. " 结果 " .. tostring(bSuccess))
+end
+
 local GMCommandTable = {}
 -- 已注册 GM 命令的原始名称（用于 GM 面板注册时补发提示）
 local GMCommandNameList = {}
@@ -438,137 +658,6 @@ function UGCPlayerController:RegisterGMCommandEx(CommandName, Function)
     ugcprint("UGCPlayerController:RegisterGMCommandEx - 命令 "..CommandName.." 已注册为GM命令: "..lowerCommandName)
 end
 
--- ⭐ 蛋相关 GM 测试工具（仅服务端执行）⭐
--- 类路径与 YXEggComponent / BP_SpawnEggArea_Base 内的配置保持一致
-UGCPlayerController.EggAreaClassPath = 'Asset/Blueprint/YXBlueprint/Egg/BP_SpawnEggArea_Base.BP_SpawnEggArea_Base_C'
-UGCPlayerController.EggClassPath = 'Asset/Blueprint/YXBlueprint/Egg/BP_Egg_Base.BP_Egg_Base_C'
-UGCPlayerController.EggTablePath = 'Asset/Data/Table/YX_EggTable.YX_EggTable'
-
--- 按类路径取场景内全部 Actor（类加载失败返回 nil）
-local function GetAllActorsByClassPath(ClassPath)
-    local Class = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(ClassPath))
-    if Class == nil then
-        ugcprint("[GM] 加载类失败: " .. ClassPath)
-        return nil
-    end
-
-    return UGCActorComponentUtility.GetAllActorsOfClass(UGCGameSystem.GetGameState(), Class)
-end
-
--- GM：让所有蛋点位重新按 AreaID 生成一次蛋；AreaID 为空表示全部点位
--- 点位自身是刷新语义：生成新的同时清掉上一轮还留在点位上的蛋，重复执行不会叠加
-function UGCPlayerController:GM_SpawnEggAreas(AreaID)
-    if not UGCGameSystem.IsServer() then return end
-
-    local Areas = GetAllActorsByClassPath(self.EggAreaClassPath)
-    if Areas == nil then return end
-
-    local FilterAreaID = tonumber(AreaID)
-    local Count = 0
-    for _, Area in ipairs(Areas) do
-        if UGCObjectUtility.IsObjectValid(Area) then
-            if FilterAreaID == nil or (tonumber(Area.AreaID) or 0) == FilterAreaID then
-                if Area:SpawnEggByAreaID() ~= nil then
-                    Count = Count + 1
-                end
-            end
-        end
-    end
-
-    ugcprint("[GM] 蛋点位生成完成，共生成 " .. Count .. " 个蛋（AreaID=" .. tostring(FilterAreaID or "全部") .. "）")
-end
-
--- GM：销毁场景内所有蛋（清场测试用）
-function UGCPlayerController:GM_ClearEggs()
-    if not UGCGameSystem.IsServer() then return end
-
-    local Eggs = GetAllActorsByClassPath(self.EggClassPath)
-    if Eggs == nil then return end
-
-    local Count = 0
-    for _, Egg in ipairs(Eggs) do
-        if UGCObjectUtility.IsObjectValid(Egg) then
-            UGCActorComponentUtility.DestroyActor(Egg)   -- EndPlay 里会自己清掉孵化计时器
-            Count = Count + 1
-        end
-    end
-
-    ugcprint("[GM] 已销毁蛋数量=" .. Count)
-end
-
--- GM：打印蛋表全部行（排查点位 AreaID / 权重是否配置到位）
-function UGCPlayerController:GM_DumpEggTable()
-    if not UGCGameSystem.IsServer() then return end
-
-    local TableData = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(self.EggTablePath))
-    if TableData == nil then
-        ugcprint("[GM] 加载蛋表失败: " .. self.EggTablePath)
-        return
-    end
-
-    local RowCount = 0
-    for RowName, Row in pairs(TableData) do
-        RowCount = RowCount + 1
-        ugcprint(string.format("[GM][蛋表] 行=%s AreaID=%s TypeID=%s DropWeight=%s Rarity=%s Weight=%s Name=%s PetClass=%s",
-            tostring(RowName),
-            tostring(Row.AreaID),
-            tostring(Row.TypeID or Row.ID),
-            tostring(Row.DropWeight),
-            tostring(Row.Rarity),
-            tostring(Row.Weight),
-            tostring(Row.Name),
-            tostring(Row.PetClass)))
-    end
-
-    ugcprint("[GM] 蛋表行数=" .. RowCount)
-end
-
--- GM：销毁绳索；带 AreaID 只清该区域盒内的绳，不带参数清全部
-function UGCPlayerController:GM_ClearRopes(AreaID)
-    if not UGCGameSystem.IsServer() then return end
-
-    local FilterAreaID = tonumber(AreaID)
-    local Count = 0
-    if FilterAreaID == nil then
-        Count = Rope.DestroyAll()
-    else
-        local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
-        for _, Area in ipairs(AreaBase.GetAreaList()) do
-            if (tonumber(Area:GetAreaID()) or 0) == FilterAreaID then
-                Count = Count + Rope.DestroyInArea(Area)
-            end
-        end
-    end
-
-    ugcprint("[GM] 已销毁绳索数量=" .. Count .. "（AreaID=" .. tostring(FilterAreaID or "全部") .. "）")
-end
-
--- GM：直接把当前 Pawn 的 STCharacterMovement.MaxAcceleration 设成 Value（绝对值）
--- 属于临时覆盖：速度倍率一旦变化（跑步机每步、属性被改），Pawn 会按 8192 × 倍率 重新写回
--- 双端都可调用：客户端调用时先在本机应用（GM 的目标就是自己的 Pawn），再按需转服务端
-function UGCPlayerController:SetMaxAcceleration(Value)
-    local Target = tonumber(Value)
-    if Target == nil or Target < 0 then
-        ugcprint("[GM] 无效的最大加速度: " .. tostring(Value) .. "（用法: SetMaxAcceleration <加速度绝对值>）")
-        return false
-    end
-
-    local PlayerPawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
-    if PlayerPawn == nil or not UGCObjectUtility.IsObjectValid(PlayerPawn) then
-        ugcprint("[GM] 设置最大加速度失败：取不到玩家 Pawn")
-        return false
-    end
-
-    local Movement = PlayerPawn.STCharacterMovement
-    if Movement == nil then
-        ugcprint("[GM] 设置最大加速度失败：Pawn 上没有 STCharacterMovement")
-        return false
-    end
-
-    Movement.MaxAcceleration = Target
-    ugcprint("[GM] MaxAcceleration = " .. tostring(Movement.MaxAcceleration))
-    return true
-end
 
 -- 示例：注册现有的GM函数
 function UGCPlayerController:RegisterDefaultGMCommands()
@@ -680,10 +769,10 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                 ugcprint("[UGCPlayerController:GM ShowTips] YXWidgetMangerComponent 不存在")
             end
         end,
-        -- 最大加速度：SetMaxAcceleration <绝对值>，直接写 STCharacterMovement.MaxAcceleration
+        -- 最大加速度：GM_SetMaxAcceleration <绝对值>，直接写 STCharacterMovement.MaxAcceleration
         -- 参数非法时本机已拒绝，不再往服务端转发
         ["SetMaxAcceleration"] = function(self, InData)
-            if self:SetMaxAcceleration(InData and InData[1]) and not self:HasAuthority() then
+            if self:GM_SetMaxAcceleration(InData and InData[1]) and not self:HasAuthority() then
                 UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "SetMaxAcceleration", InData)
             end
         end,
@@ -707,6 +796,22 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                 UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "StopRunning", InData)
             end
         end,
+        -- 存档测试：SetArchiveKey <Key> <number 或 字符串>
+        ["SetArchiveKey"] = function(self, InData)
+            if self:HasAuthority() then
+                self:GM_SetArchiveKey(InData and InData[1], InData and InData[2])
+            else
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "SetArchiveKey", InData)
+            end
+        end,
+        -- 存档测试：DelArchiveKey <Key>，只删这一个 key
+        ["DelArchiveKey"] = function(self, InData)
+            if self:HasAuthority() then
+                self:GM_DelArchiveKey(InData and InData[1])
+            else
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "DelArchiveKey", InData)
+            end
+        end,
     }
 
 
@@ -715,6 +820,5 @@ function UGCPlayerController:RegisterDefaultGMCommands()
     end
 
 end
-
 
 return UGCPlayerController

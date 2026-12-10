@@ -1,3 +1,5 @@
+---@class UGCPlayerState_C:BP_UGCPlayerState_C
+--Edit Below--
 local UGCPlayerState = {}
 local Delegate = require("common.Delegate")
 
@@ -23,15 +25,265 @@ UGCPlayerState.RunningMachineStepDelegate = Delegate.New()
 -- 跑步机开始/停止委托（参数：是否正在跑）
 UGCPlayerState.RunningMachineStateDelegate = Delegate.New()
 
+-- ==================== 存档（仅服务端） ====================
+local ARCHIVE_VERSION = 1
+local ARCHIVE_VERSION_KEY = "ArchiveVersion"
+local ARCHIVE_SINGLE_MAX_BYTES = 256 * 1024
+local ARCHIVE_TOTAL_MAX_BYTES = 256 * 1024 * 1024
+local ARCHIVE_WAIT_INTERVAL = 0.5
+local ARCHIVE_WAIT_TIMEOUT = 10
+-- 存档就绪委托（服务端广播）
+UGCPlayerState.ArchiveReadyDelegate = Delegate.New()
+
 function UGCPlayerState:ReceiveBeginPlay()
     UGCPlayerState.SuperClass.ReceiveBeginPlay(self)
+    if UGCGameSystem.IsServer() then
+        self.ArchiveFlushHandlers = {}
+        local Listener = UGCActorComponentUtility.GetOwner(self)
+        -- 反注册要用到注册的 Message 与 Listener，这里一并记下
+        self.ArchiveMsgListener = Listener
+        self.ArchiveMessages = {}
+        local Message = UGCGenericMessageSystem.Messages.UGC.Player.PlayerEnter
+        table.insert(self.ArchiveMessages, Message)
+        UGCGenericMessageSystem.ListenGlobalMessage(self, Message, Listener,
+            function(...) self:OnPlayerEnter(...) end)
+        Message = UGCGenericMessageSystem.Messages.UGC.Player.PlayerExit
+        table.insert(self.ArchiveMessages, Message)
+        UGCGenericMessageSystem.ListenGlobalMessage(self, Message, Listener,
+            function(...) self:OnPlayerExit(...) end)
+        -- 60 秒点负责归档；15 秒点只用于客户端提前返回大厅，已归档则不重复写
+        self.ArchiveDSCloseMessage = UGCGenericMessageSystem.UserDefinedMessages.UGC.UGCDSShutDownManager.DSCloseNotify
+        UGCGenericMessageSystem.ListenGlobalMessage(
+            UGCGameSystem.GameState,
+            self.ArchiveDSCloseMessage,
+            self,
+            function()
+                -- 回调参数实测是 table/userdata 而不是剩余秒数，直接查服务器剩余时间
+                local RemainTime = UGCGameSystem.GetDSRemainingTime()
+                if type(RemainTime) == "number" and RemainTime <= 15 and self.bDSCloseArchived then return end
+                self.bDSCloseArchived = true
+                self:FlushArchive()
+            end)
+    end
 end
 
-function UGCPlayerState:ReceiveTick(DeltaTime)
-    UGCPlayerState.SuperClass.ReceiveTick(self, DeltaTime)
+function UGCPlayerState:OnPlayerEnter(_, PlayerKey)
+    if UGCGameSystem.GetPlayerKeyByPlayerState(self) ~= PlayerKey then return end
+    self:InitArchiveWhenReady(0)
+end
+
+
+
+-- ==================== 存档（仅服务端） ====================
+-- 档案未就绪时 UID 是 0 而不是 nil，且部分蓝图可能没有 GetInt64UID
+function UGCPlayerState:GetArchiveUID()
+    local Ok, UID = pcall(function() return self:GetInt64UID() end)
+    if not Ok or UID == nil then
+        UID = UGCGameSystem.GetUIDByPlayerState(self)
+    end
+    UID = tonumber(UID)
+    if UID == nil or UID == 0 then
+        return nil
+    end
+    return UID
+end
+
+-- 按 key 写存档（仅服务端）
+function UGCPlayerState:SaveDataByKey(Key, Value)
+    if not UGCGameSystem.IsServer() then return false end
+    local UID = self:GetArchiveUID()
+    if UID == nil then
+        ugcprint("[YXArchive] SaveDataByKey UID 未就绪, 跳过 " .. tostring(Key))
+        return false
+    end
+    local bSuccess = UGCPlayerStateSystem.SavePlayerArchiveDataByKey(UID, Key, Value)
+    ugcprint("[YXArchive] SaveDataByKey " .. tostring(bSuccess) .. " " .. tostring(Key))
+    return bSuccess
+end
+
+-- 按 key 读存档（仅服务端），key 不存在时返回 Default
+function UGCPlayerState:GetDataByKey(Key, Default)
+    if not UGCGameSystem.IsServer() then return Default end
+    local UID = self:GetArchiveUID()
+    if UID == nil then return Default end
+    local Value = UGCPlayerStateSystem.GetPlayerArchiveDataByKey(UID, Key)
+    if Value == nil then return Default end
+    return Value
+end
+
+-- 整表保存（仅服务端）：会覆盖整个存档，必须先取回整表再改，否则丢其他 key
+function UGCPlayerState:SaveArchiveTable(Data)
+    if not UGCGameSystem.IsServer() then return false end
+    local UID = self:GetArchiveUID()
+    if UID == nil then
+        ugcprint("[YXArchive] SaveArchiveTable UID 未就绪, 跳过")
+        return false
+    end
+    local bSuccess = UGCPlayerStateSystem.SavePlayerArchiveData(UID, Data)
+    ugcprint("[YXArchive] SaveArchiveTable " .. tostring(bSuccess))
+    return bSuccess
+end
+
+-- 存档总字节数（含所有分块）
+function UGCPlayerState:GetArchiveTotalSize()
+    if not UGCGameSystem.IsServer() then return 0 end
+    local UID = self:GetArchiveUID()
+    if UID == nil then return 0 end
+    return UGCPlayerStateSystem.GetPlayerDataSize(UID) or 0
+end
+
+-- 单个值序列化后的字节数；非 table 无法估算，按 0 计
+function UGCPlayerState:GetValueSize(Value)
+    if type(Value) ~= "table" then return 0 end
+    local Size = UGCPlayerStateSystem.GetTableDataSize(Value)
+    if Size == nil or Size < 0 then return 0 end
+    return Size
+end
+
+-- 单次存档是否不超上限；不拦截写入，超限由调用方自己放弃
+function UGCPlayerState:IsSingleSaveSizeEnough(Value)
+    return self:GetValueSize(Value) <= ARCHIVE_SINGLE_MAX_BYTES
+end
+
+-- 写入后总量是否不超上限；先扣掉同名 key 的旧值占用，避免重复计费
+function UGCPlayerState:IsTotalSizeEnough(Key, Value)
+    if not UGCGameSystem.IsServer() then return false end
+    local OldSize = self:GetValueSize(self:GetDataByKey(Key, nil))
+    return self:GetArchiveTotalSize() - OldSize + self:GetValueSize(Value) <= ARCHIVE_TOTAL_MAX_BYTES
+end
+
+-- 档案是否已回填：nil 是还没加载完，空 table 是确实没存档
+function UGCPlayerState:IsArchiveReady()
+    if not UGCGameSystem.IsServer() then return false end
+    local UID = self:GetArchiveUID()
+    if UID == nil then return false end
+    return type(UGCPlayerStateSystem.GetPlayerArchiveData(UID)) == "table"
+end
+
+-- 版本不符（含新玩家）时整表覆盖成只含版本键的新表，旧键不可追溯
+function UGCPlayerState:InitArchive()
+    local UID = self:GetArchiveUID()
+    if UID == nil then return false end
+    local Data = UGCPlayerStateSystem.GetPlayerArchiveData(UID)
+    if type(Data) ~= "table" then return false end
+    if Data[ARCHIVE_VERSION_KEY] ~= ARCHIVE_VERSION then
+        UGCPlayerStateSystem.SavePlayerArchiveData(UID, { [ARCHIVE_VERSION_KEY] = ARCHIVE_VERSION })
+        ugcprint("[YXArchive] 版本不符, 已清档")
+    end
+    return true
+end
+
+-- 档案未回填时先等待，避免把「还没传到」当成「新玩家」覆盖真实存档；超时只停轮询、不强制放行
+function UGCPlayerState:InitArchiveWhenReady(Elapsed)
+    if self.bArchiveInited then return end
+    Elapsed = Elapsed or 0
+    if self:IsArchiveReady() then
+        self:InitArchive()
+        self.bArchiveInited = true
+        ugcprint("[YXArchive] 存档就绪")
+        self.ArchiveReadyDelegate:Broadcast()
+        return
+    end
+    if Elapsed >= ARCHIVE_WAIT_TIMEOUT then
+        ugcprint("[YXArchive] 等待存档超时, 停止轮询")
+        return
+    end
+    -- 覆盖前先取消上一跳的定时器，避免句柄堆积
+    if self.ArchiveReadyTimer ~= nil then
+        UGCTimerUtility.RemoveLuaTimer(self.ArchiveReadyTimer)
+        self.ArchiveReadyTimer = nil
+    end
+    self.ArchiveReadyTimer = UGCTimerUtility.CreateLuaTimer(ARCHIVE_WAIT_INTERVAL, function()
+        self.ArchiveReadyTimer = nil -- 一次性定时器已触发，句柄作废
+        self:InitArchiveWhenReady(Elapsed + ARCHIVE_WAIT_INTERVAL)
+    end, false)
+end
+
+-- 业务方注册自己的落盘函数，归档时统一执行
+function UGCPlayerState:AddArchiveFlushHandler(Handler, HandlerSelf)
+    if not self.ArchiveFlushHandlers then
+        self.ArchiveFlushHandlers = {}
+    end
+    table.insert(self.ArchiveFlushHandlers, { Handler = Handler, Self = HandlerSelf })
+end
+
+-- 归档必须早于结算：结算后保存会丢档
+function UGCPlayerState:FlushArchive()
+    if not UGCGameSystem.IsServer() then return end
+    if not self.bArchiveInited then
+        ugcprint("[YXArchive] 存档未就绪, 跳过归档")
+        return
+    end
+    for _, Item in ipairs(self.ArchiveFlushHandlers or {}) do
+        local Ok, Err = pcall(Item.Handler, Item.Self)
+        if not Ok then
+            ugcprint("[YXArchive] 归档处理器异常 " .. tostring(Err))
+        end
+    end
+    ugcprint("[YXArchive] 归档完成")
+end
+-- ==================== 存档（仅服务端） ====================
+
+
+
+function UGCPlayerState:OnPlayerExit(...)
+    local Args = { ... }
+    local MyKey = UGCGameSystem.GetPlayerKeyByPlayerState(self)
+    -- 打印全部参数：PlayerKey 的位置从未实测过，真机验证靠这行定位
+    ugcprint("[YXArchive] OnPlayerExit 参数个数=" .. tostring(#Args)
+        .. " 参数1=" .. tostring(Args[1]) .. " 参数2=" .. tostring(Args[2])
+        .. " 本机Key=" .. tostring(MyKey))
+    if MyKey ~= Args[1] then return end
+    self:FlushArchive()
+end
+
+
+-- 销毁期清理：反注册全局消息监听、取消未完成的就绪轮询定时器
+function UGCPlayerState:ClearArchiveListeners()
+    local function UnListen(Listener, Message, bUserDefined)
+        if Listener == nil or Message == nil then return end
+        -- DSCloseNotify 索引取自 UserDefinedMessages、注册却走内置 ListenGlobalMessage，
+        -- 平台文档要求自定义消息用 UnListenUserDefinedMessage：两个都试，日志能看出哪个生效
+        local Apis = { UGCGenericMessageSystem.UnListenMessage }
+        if bUserDefined then
+            table.insert(Apis, 1, UGCGenericMessageSystem.UnListenUserDefinedMessage)
+        end
+        for _, Api in ipairs(Apis) do
+            local Ok, Ret = pcall(Api, Listener, Message)
+            if not Ok then
+                ugcprint("[YXArchive] 反注册消息监听失败 " .. tostring(Ret))
+                return
+            end
+            if type(Ret) == "number" and Ret >= 1 then
+                ugcprint("[YXArchive] 反注册消息监听成功 ret=" .. tostring(Ret))
+                return
+            end
+            if type(Ret) ~= "number" then
+                ugcprint("[YXArchive] 反注册消息监听返回异常 ret=" .. tostring(Ret))
+                return
+            end
+        end
+        ugcprint("[YXArchive] 反注册消息监听未匹配")
+    end
+    for _, Msg in ipairs(self.ArchiveMessages or {}) do
+        UnListen(self.ArchiveMsgListener, Msg)
+    end
+    self.ArchiveMessages = nil
+    self.ArchiveMsgListener = nil
+    UnListen(self, self.ArchiveDSCloseMessage, true)
+    self.ArchiveDSCloseMessage = nil
+    if self.ArchiveReadyTimer ~= nil then
+        UGCTimerUtility.RemoveLuaTimer(self.ArchiveReadyTimer)
+        self.ArchiveReadyTimer = nil
+    end
+    ugcprint("[YXArchive] 监听与轮询定时器已清理")
 end
 
 function UGCPlayerState:ReceiveEndPlay()
+    if UGCGameSystem.IsServer() then
+        self:FlushArchive()
+        self:ClearArchiveListeners()
+    end
     UGCPlayerState.SuperClass.ReceiveEndPlay(self) 
 end
 

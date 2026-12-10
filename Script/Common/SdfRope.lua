@@ -3,6 +3,8 @@ local Rope = {}
 
 -- 落点允许比原始地表低多少，超过即视为洞底。
 Rope.LandingSurfaceTolerance = 100
+-- 落点与绳的水平距离下限：避开洞口边缘，防止落地后又滑回洞里。
+Rope.LandingMinRopeDistance = 300
 
 
 local legacyLengths = {200,400,500,600,700,800,900,1000}
@@ -413,40 +415,56 @@ function Rope.FindLanding(actor, pawn)
     -- 玩家用 STCharacterMovement，怪物只有 CharacterMovement。
     local movement = pawn.STCharacterMovement or pawn.CharacterMovement
     local walkable = UE.IsValid(movement) and movement:K2_GetWalkableFloorZ() or 0.7
+    local ropeLocation = actor:K2_GetActorLocation()
+    local minDistance = Rope.LandingMinRopeDistance
     local bWalkableFloor, bFitsInBox, bCollisionPending, bBelowSurface = false,false,false,false
+    local function tryCandidate(p)
+        local lo, hi = Rope.BoxZRange(transform,extent,p.X,p.Y,p.Z)
+        if not (lo and hi > lo) then return end
+        local surfaceZ = Rope.SurfaceHeight(terrain,p.X,p.Y)
+        local bHit, hit = UGCSceneQueryUtility.QueryByLineSingle(terrain,Vector.New(p.X,p.Y,hi),
+            Vector.New(p.X,p.Y,lo),ESceneQueryType.TraceTeleport,{pawn},true)
+        if not Rope.IsStandableHit(bHit,hit,walkable,pawnClass) then return end
+        local floor = hit.ImpactPoint
+        -- 洞底同样可站立，只接受原始地表附近的落点。
+        if surfaceZ and floor.Z < surfaceZ-Rope.LandingSurfaceTolerance then
+            bBelowSurface = true
+            return
+        end
+        bWalkableFloor = true
+        local restZ = floor.Z+half-radius+radius/hit.ImpactNormal.Z
+        local estimated = Vector.New(p.X,p.Y,restZ+2.4)
+        local bInside = Rope.ContainsCapsule(transform,extent,estimated,radius,half)
+        local bCollisionReady = bInside and Rope.HasCurrentCollision(terrain.SdfRuntime,estimated,half+radius+25)
+        bFitsInBox = bFitsInBox or bInside
+        bCollisionPending = bCollisionPending or (bInside and not bCollisionReady)
+        if not bCollisionReady then return end
+        local bSupport, contact = UGCSceneQueryUtility.QueryByCapsuleSingle(terrain,
+            Vector.New(p.X,p.Y,restZ+10),Vector.New(p.X,p.Y,restZ-4),
+            ESceneQueryType.Teleport,radius,half,{pawn},true)
+        if not Rope.IsStandableHit(bSupport,contact,walkable,pawnClass) then return end
+        local center = contact.Location
+        local landing = Vector.New(center.X,center.Y,center.Z+2.4)
+        if Rope.ContainsCapsule(transform,extent,landing,radius,half) then return landing end
+    end
+    -- 优先离洞口足够远的落点。
     for _, candidate in ipairs(candidates) do
         local p = candidate.p
-        local lo, hi = Rope.BoxZRange(transform,extent,p.X,p.Y,p.Z)
-        if lo and hi > lo then
-            local surfaceZ = Rope.SurfaceHeight(terrain,p.X,p.Y)
-            local bHit, hit = UGCSceneQueryUtility.QueryByLineSingle(terrain,Vector.New(p.X,p.Y,hi),
-                Vector.New(p.X,p.Y,lo),ESceneQueryType.TraceTeleport,{pawn},true)
-            if Rope.IsStandableHit(bHit,hit,walkable,pawnClass) then
-                local floor = hit.ImpactPoint
-                -- 洞底同样可站立，只接受原始地表附近的落点。
-                if surfaceZ and floor.Z < surfaceZ-Rope.LandingSurfaceTolerance then
-                    bBelowSurface = true
-                else
-                    bWalkableFloor = true
-                    local restZ = floor.Z+half-radius+radius/hit.ImpactNormal.Z
-                    local estimated = Vector.New(p.X,p.Y,restZ+2.4)
-                    local bInside = Rope.ContainsCapsule(transform,extent,estimated,radius,half)
-                    local bCollisionReady = bInside and Rope.HasCurrentCollision(terrain.SdfRuntime,estimated,half+radius+25)
-                    bFitsInBox = bFitsInBox or bInside
-                    bCollisionPending = bCollisionPending or (bInside and not bCollisionReady)
-                    if bCollisionReady then
-                        local bSupport, contact = UGCSceneQueryUtility.QueryByCapsuleSingle(terrain,
-                            Vector.New(p.X,p.Y,restZ+10),Vector.New(p.X,p.Y,restZ-4),
-                            ESceneQueryType.Teleport,radius,half,{pawn},true)
-                        if Rope.IsStandableHit(bSupport,contact,walkable,pawnClass) then
-                            local center = contact.Location
-                            local landing = Vector.New(center.X,center.Y,center.Z+2.4)
-                            if Rope.ContainsCapsule(transform,extent,landing,radius,half) then return landing end
-                        end
-                    end
-                end
-            end
+        if (p.X-ropeLocation.X)^2 + (p.Y-ropeLocation.Y)^2 >= minDistance^2 then
+            local landing = tryCandidate(p)
+            if landing then return landing end
         end
+    end
+    -- 退而求其次：没有足够远的落点时，取离洞口最远的可用落点。
+    local far = {}
+    for _, candidate in ipairs(candidates) do
+        local p = candidate.p
+        far[#far+1] = {p=p, d=(p.X-ropeLocation.X)^2+(p.Y-ropeLocation.Y)^2}
+    end
+    table.sort(far,function(a,b) return a.d > b.d end)
+    for _, candidate in ipairs(far) do
+        local landing = tryCandidate(candidate.p)
+        if landing then return landing end
     end
     if bCollisionPending then return nil,"collision_pending" end
     if bFitsInBox then return nil,"capsule_blocked_or_unsupported" end

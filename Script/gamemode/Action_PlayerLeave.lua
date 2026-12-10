@@ -8,6 +8,11 @@
 -- 触发器激活时，将执行Action的Execute
 function Action_PlayerLeave:Execute(...)
     ugcprint(string.format("[Action_PlayerLeave] Start settlement %d", self.PlayerKey));
+    -- 结算后保存会丢档，必须先归档
+    local PlayerState = UGCGameSystem.GetPlayerStateByPlayerKey(self.PlayerKey)
+    if PlayerState and PlayerState.FlushArchive then
+        PlayerState:FlushArchive()
+    end
     UGCGameSystem.SendPlayerSettlement(self.PlayerKey);
     return true
 end

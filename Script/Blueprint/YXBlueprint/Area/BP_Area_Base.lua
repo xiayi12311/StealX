@@ -509,6 +509,26 @@ function BP_Area_Base:OnEggHoldCheck()
     -- 每轮现取：点位刷新蛋后自动跟上
     local EggList = self:CollectEggs()
 
+    -- 记录每颗蛋上一次的持有者，识别"刚被偷"的蛋（无主 → 有主）
+    local NewStolenPawn, NewStolenKey = nil, 0
+    local HolderCache = self.EggHolderCache
+    local NextCache = {}
+    for i = 1, #EggList do
+        local Egg = EggList[i]
+        local HolderKey = tonumber(Egg.HolderKey) or 0
+        local EggPath = UGCObjectUtility.GetObjectPathName(Egg)
+        NextCache[EggPath] = HolderKey
+        -- 首轮只建缓存，不把场上已有的持蛋当成新偷蛋
+        if HolderCache ~= nil and HolderKey > 0
+            and (tonumber(HolderCache[EggPath]) or 0) == 0 and NewStolenKey == 0 then
+            local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(HolderKey)
+            if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
+                NewStolenPawn, NewStolenKey = Pawn, HolderKey
+            end
+        end
+    end
+    self.EggHolderCache = NextCache
+
     local BestPawn, BestKey, BestDist = nil, 0, nil
 
     for i = 1, #EggList do
@@ -528,6 +548,18 @@ function BP_Area_Base:OnEggHoldCheck()
                 end
             end
         end
+    end
+
+    -- 门卫回位期间不重推目标，只有玩家新偷蛋才打断回位。
+    if Guardian:IsReturningHome() then
+        if NewStolenPawn ~= nil then
+            self.LastTargetKey = NewStolenKey
+            self.LoseTargetElapsed = 0
+            Guardian:OnEggStolen(NewStolenPawn)
+            AreaLog(string.format("回位中检测到新偷蛋 AreaID=%s Key=%s",
+                tostring(self:GetAreaID()), tostring(NewStolenKey)))
+        end
+        return
     end
 
     if BestPawn ~= nil then
