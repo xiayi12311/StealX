@@ -2,6 +2,7 @@
 ---@field Box UBoxComponent
 ---@field DefaultSceneRoot USceneComponent
 ---@field TerritoryID int32
+---@field Level int32
 --Edit Below--
 -- 领地 Actor（场景中预摆放）：代表一块可被某个玩家认领的领地。
 -- 归属（OwnerKey：0 = 未认领，其余为玩家 Key）通过属性同步给客户端；

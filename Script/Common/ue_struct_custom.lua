@@ -20,22 +20,11 @@
 ---@field  int32
 ---@field  UStaticMesh
 
----@class YX_RunningMachineStruct
+---@class YX_TerritoryStruct
 ---@field ID int32
----@field Name FString
----@field AttrName FString
----@field AddSpeedScale float
-
----@class YX_Area
----@field ID int32
----@field Name FString
----@field SpeedNeed float
----@field StrengthNeed float
-
----@class YX_EggRarityStruct
----@field Rarity FString
----@field BaseIncubateTime float
----@field PetSizeCoef float
+---@field Level int32
+---@field Capacity int32
+---@field Cost int32
 
 ---@class YX_EggStruct
 ---@field TypeID int32
@@ -49,11 +38,28 @@
 ---@field AreaID int32
 ---@field Scale int32
 
+---@class YX_Area
+---@field ID int32
+---@field Name FString
+---@field SpeedNeed float
+---@field StrengthNeed float
+
+---@class YX_EggRarityStruct
+---@field Rarity FString
+---@field BaseIncubateTime float
+---@field PetSizeCoef float
+
+---@class YX_Resource
+---@field Resource table<FString,YX_ResourceRow>
+
 ---@class YX_ResourceRow
 ---@field SoftClass table<FString,UClass>
 ---@field SoftObject table<FString,UObject>
 ---@field  FString
 
----@class YX_Resource
----@field Resource table<FString,YX_ResourceRow>
+---@class YX_RunningMachineStruct
+---@field ID int32
+---@field Name FString
+---@field AttrName FString
+---@field AddSpeedScale float
 
