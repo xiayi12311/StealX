@@ -20,12 +20,6 @@
 ---@field  int32
 ---@field  UStaticMesh
 
----@class YX_RunningMachineStruct
----@field ID int32
----@field Name FString
----@field AttrName FString
----@field AddSpeedScale float
-
 ---@class YX_Area
 ---@field ID int32
 ---@field Name FString
@@ -56,4 +50,16 @@
 
 ---@class YX_Resource
 ---@field Resource table<FString,YX_ResourceRow>
+
+---@class YX_RunningMachineStruct
+---@field ID int32
+---@field Name FString
+---@field AttrName FString
+---@field AddPanelSpeed float
+
+---@class YX_TerritoryStruct
+---@field ID int32
+---@field Level int32
+---@field Capacity int32
+---@field Cost int32
 

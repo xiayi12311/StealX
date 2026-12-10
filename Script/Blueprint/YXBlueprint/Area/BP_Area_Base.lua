@@ -80,6 +80,11 @@ function BP_Area_Base:ReceiveBeginPlay()
 
     -- 门卫：只在服务端轮询蛋的归属（客户端不参与目标判定）
     if UGCGameSystem.IsServer() then
+        local GameState = UGCGameSystem.GetGameState()
+        if UE.IsValid(GameState) then
+            self.VoxelPawnEnteredDelegate = GameState:GetVoxelPawnEnteredTrigger()
+            self.VoxelPawnEnteredDelegate:Add(self.OnTerrainTriggerEntered, self)
+        end
         self:AssignSpawnAreaIDs()      -- 先写 AreaID，点位靠它找区域盒
         self:SpawnEggsFromSpawnAreas() -- 开局生成蛋
         self:StartEggHoldCheck()
@@ -89,6 +94,17 @@ end
 function BP_Area_Base:ReceiveEndPlay()
     -- 定时器必须在销毁前清掉，否则区域重建后会重复启动
     self:StopEggHoldCheck()
+    if UGCGameSystem.IsServer() then
+        if self.VoxelPawnEnteredDelegate then
+            self.VoxelPawnEnteredDelegate:Remove(self.OnTerrainTriggerEntered, self)
+            self.VoxelPawnEnteredDelegate = nil
+        end
+        for PlayerKey, Pawn in pairs(self.GuardianArrowPlayers or {}) do
+            local PC = UGCGameSystem.GetPlayerControllerByPlayerKey(PlayerKey)
+            if UE.IsValid(PC) then PC:LeaveGuardianArrowArea(self, Pawn) end
+        end
+        self.GuardianArrowPlayers = nil
+    end
     BP_Area_Base.UnregisterArea(self)
     BP_Area_Base.SuperClass.ReceiveEndPlay(self)
 end
@@ -330,18 +346,37 @@ function BP_Area_Base:OnBoxEndOverlap(OverlappedComponent, OtherActor, OtherComp
     end
 
     AreaLog(string.format("离开 AreaID=%s(%s) Key=%s", tostring(self:GetAreaID()), self:GetAreaName(), tostring(PlayerKey)))
-    self:OnPlayerLeave(PlayerKey)
+    self:OnPlayerLeave(PlayerKey, OtherActor, OtherComp)
 
     if not UGCGameSystem.IsServer() then
         self.bLocalInArea = false
     end
 end
 
--- 进/出钩子：本期只打印，供下期（夜晚判定、HUD、守护者）接
 function BP_Area_Base:OnPlayerEnter(PlayerKey)
 end
 
-function BP_Area_Base:OnPlayerLeave(PlayerKey)
+-- 仅供体素触发盒的入场委托使用，区域负责选择守卫。
+function BP_Area_Base:OnTerrainTriggerEntered(PlayerKey, Pawn)
+    if not UGCGameSystem.IsServer() then return end
+    if not UE.IsValid(Pawn) then return end
+    local Guardian = self:GetGuardian()
+    if not UE.IsValid(Guardian) or not self:IsPointInside(Pawn:K2_GetActorLocation()) then return end
+    local PC = UGCGameSystem.GetPlayerControllerByPlayerKey(PlayerKey)
+    if not UE.IsValid(PC) or not PC:EnterGuardianArrowArea(self, Pawn, Guardian) then return end
+    self.GuardianArrowPlayers = self.GuardianArrowPlayers or {}
+    self.GuardianArrowPlayers[PlayerKey] = Pawn
+end
+
+-- 仅供区域重叠事件使用，离开的 Pawn 必须是记录中的入场 Pawn。
+function BP_Area_Base:OnPlayerLeave(PlayerKey, Pawn, OtherComp)
+    if not UGCGameSystem.IsServer() then return end
+    local Players = self.GuardianArrowPlayers
+    if not Players or Players[PlayerKey] ~= Pawn
+        or not UE.IsValid(Pawn) or OtherComp ~= Pawn.CapsuleComponent then return end
+    Players[PlayerKey] = nil
+    local PC = UGCGameSystem.GetPlayerControllerByPlayerKey(PlayerKey)
+    if UE.IsValid(PC) then PC:LeaveGuardianArrowArea(self, Pawn) end
 end
 
 -- ⭐ 门卫目标判定（服务端） ⭐

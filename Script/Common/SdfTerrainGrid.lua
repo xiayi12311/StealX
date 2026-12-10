@@ -94,6 +94,34 @@ function Grid.Sample(field, x, y, z)
     return Grid.InitialDistance(field, x, y, z)
 end
 
+-- 用表面提取的同一条体对角线判断局部点是否在实体内。
+function Grid.IsSolidAt(field, px, py, pz)
+    local point = {px, py, pz}
+    local cell, axes = {}, {}
+    for axis = 1, 3 do
+        local sample = (point[axis] - field.origin[axis]) / field.spacing
+        if sample <= field.solidMin[axis] or sample >= field.solidMax[axis] then return false end
+        local first = math.floor(sample)
+        cell[axis], axes[axis] = first, {axis=axis, fraction=sample-first}
+    end
+    table.sort(axes, function(a,b) return a.fraction > b.fraction end)
+    local value = 0
+    for index = 0, 3 do
+        local high = index == 0 and 1 or axes[index].fraction
+        local low = index == 3 and 0 or axes[index+1].fraction
+        local distance = Grid.Sample(field, cell[1], cell[2], cell[3])
+        if not field.bEnableInterpolation then
+            distance = distance < 0 and -1 or (distance > 0 and 1 or 0)
+        end
+        value = value + distance * (high-low)
+        if index < 3 then
+            local axis = axes[index+1].axis
+            cell[axis] = cell[axis] + 1
+        end
+    end
+    return value < 0
+end
+
 function Grid.Gradient(field, x, y, z)
     local sample = Grid.Sample
     return sample(field, x + 1, y, z) - sample(field, x - 1, y, z),

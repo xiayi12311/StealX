@@ -21,6 +21,25 @@ BP_Egg_Base.STATE_INCUBATING = 2
 BP_Egg_Base.EggTablePath = 'Asset/Data/Table/YX_EggTable.YX_EggTable'
 BP_Egg_Base.RarityTablePath = 'Asset/Data/Table/YX_EggRarityTable.YX_EggRarityTable'
 
+-- 孵蛋围观教授（BP_Professer_Base）相关配置
+-- 教授蓝图类路径（改蓝图位置时同步改这里）
+BP_Egg_Base.ProfesserClassPath = 'Asset/Blueprint/YXBlueprint/Audience/BP_Professer_Base.BP_Professer_Base_C'
+-- 孵蛋开始时在蛋周围环绕生成的教授数量（<=0 表示不生成）
+BP_Egg_Base.ProfesserCount = 1
+-- 环绕基准半径（cm）：蛋缩放为 1 时教授与蛋的水平距离
+-- 实际半径 = 基准半径 × sqrt(蛋当前 Actor 缩放)
+-- 用开方而不是线性：蛋放大时教授只拉开一半幅度，大蛋也不会显得离得太远
+BP_Egg_Base.ProfesserRadius = 150
+-- 起始角是否随机：为 true 时整个环绕随机转一个角度（每次孵蛋教授站位不同），
+-- 多个教授之间仍保持等角分布、不会互相重叠；为 false 时固定从蛋的 +X 侧开始
+BP_Egg_Base.ProfesserRandomAngle = true
+-- 教授的 XYZ 统一缩放
+BP_Egg_Base.ProfesserScale = 1
+-- 朝向：BP_Professer_Base 模型的正面是蓝图的 **+Y 轴**，
+-- 所以让教授面向蛋 = 让 Actor 的 +Y 指向蛋（Yaw = 环绕角 + 90）
+-- 朝向修正（度）：模型正面不是蓝图 +Y 时微调；0 = 正好面向蛋
+BP_Egg_Base.ProfesserYawOffset = 0
+
 -- 体重归一化基准：孵化时间 = 稀有度基础时间 × (体重 / 该基准)
 -- 必须与蛋表 Weight 的量纲一致（当前蛋表体重为百位，如 90/100）；表里填 100 的蛋孵化时间就等于稀有度配置的基础时间
 BP_Egg_Base.WeightBase = 100
@@ -105,6 +124,9 @@ end
 function BP_Egg_Base:ReceiveEndPlay()
     -- 蛋在孵化途中被销毁时，必须把计时器一并清掉，否则到点会在失效对象上生成宠物
     self:StopIncubateTimer()
+    self:SetHolderKey(0)
+    -- 蛋在孵化途中被销毁（清场 / 重开 / 玩家离开）：围观教授必须一并清掉，不能残留在场上
+    self:ClearIncubateProfessers()
     BP_Egg_Base.SuperClass.ReceiveEndPlay(self)
 end
 
@@ -484,6 +506,22 @@ function BP_Egg_Base:TickIncubateScreen(DeltaTime)
 end
 
 -- ⭐ 拾取/放下（仅服务端） ⭐
+-- 在写入实际持有者后，通知涉及的两个玩家重新读取宝物持有状态。
+function BP_Egg_Base:SetHolderKey(NewHolderKey)
+    if not UGCGameSystem.IsServer() then return end
+    local PreviousHolderKey = tonumber(self.HolderKey) or 0
+    if PreviousHolderKey == NewHolderKey then return end
+    self.HolderKey = NewHolderKey
+    for _, PlayerKey in ipairs({PreviousHolderKey, NewHolderKey}) do
+        if PlayerKey > 0 then
+            local Controller = UGCGameSystem.GetPlayerControllerByPlayerKey(PlayerKey)
+            if UE.IsValid(Controller) and Controller.RefreshGuardianArrowOwnership then
+                Controller:RefreshGuardianArrowOwnership()
+            end
+        end
+    end
+end
+
 --- 被玩家拾取：蛋附着到玩家身上（头顶携带），进入 Held 状态
 --- 执行端：仅服务端
 ---@param Pawn UGCPlayerPawn 拾取者
@@ -516,7 +554,7 @@ function BP_Egg_Base:PickUpByPawn(Pawn)
         UGCActorComponentUtility.SetActorLocation(self, Vector.New(PawnLoc.X, PawnLoc.Y, PawnLoc.Z + (tonumber(self.CarryOffsetZ) or 100)))
     end
 
-    self.HolderKey = HolderKey
+    self:SetHolderKey(HolderKey)
     self:SetState(self.STATE_HELD)
 
     return true
@@ -553,7 +591,7 @@ function BP_Egg_Base:DropByPawn(Pawn, bSkipSettle)
         end
     end
 
-    self.HolderKey = 0
+    self:SetHolderKey(0)
     self:SetState(self.STATE_FREE)
 
     -- 落点结算：在「AreaID 对应的区域」内放下 → 传回原生成点；区域外留在原地
@@ -601,11 +639,120 @@ function BP_Egg_Base:ReleaseInPlace()
         UGCActorComponentUtility.DetachFromParent(Root, true, false)
     end
 
-    self.HolderKey = 0
+    self:SetHolderKey(0)
     self:SetState(self.STATE_FREE)
 
     -- 落点结算：同区域回生成点，跨区域留原地
     self:SettleDroppedEgg()
+end
+
+-- ⭐ 孵蛋围观教授（仅服务端）：孵化开始时在蛋周围环绕生成，孵化结束/蛋销毁时清理 ⭐
+--- 教授蓝图类（缓存一次，避免每次 LoadClass）
+--- 执行端：仅服务端
+---@return UClass|nil 加载失败返回 nil
+function BP_Egg_Base:GetProfesserClass()
+    if self.ProfesserClass ~= nil then
+        return self.ProfesserClass
+    end
+
+    self.ProfesserClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(self.ProfesserClassPath))
+    if self.ProfesserClass == nil then
+        ugcprint("[BP_Egg_Base] 加载教授类失败: " .. tostring(self.ProfesserClassPath))
+    end
+
+    return self.ProfesserClass
+end
+
+--- 清掉本蛋已生成的围观教授（孵化完成、蛋被销毁时调用，幂等）
+--- 执行端：仅服务端
+function BP_Egg_Base:ClearIncubateProfessers()
+    if not UGCGameSystem.IsServer() then
+        return
+    end
+
+    local List = self.SpawnedProfessers
+    self.SpawnedProfessers = nil
+    if List == nil then
+        return
+    end
+
+    for _, Actor in ipairs(List) do
+        if UGCObjectUtility.IsObjectValid(Actor) then
+            UGCActorComponentUtility.DestroyActor(Actor)
+        end
+    end
+end
+
+--- 孵化开始时在蛋周围环绕生成教授：等角度分布、与蛋同高、每个都面向蛋（模型正面 = 蓝图 +Y）
+--- 环绕半径 = ProfesserRadius × sqrt(蛋当前 Actor 缩放)（开方衰减，大蛋不会离得太远）；教授自身缩放不跟蛋变
+--- 起始角随机（ProfesserRandomAngle）：每次孵蛋教授站位不同，多个教授之间仍等角不重叠
+--- 重复调用会先清掉上一轮的教授，不会越叠越多
+--- 执行端：仅服务端
+function BP_Egg_Base:SpawnIncubateProfessers()
+    if not UGCGameSystem.IsServer() then
+        return
+    end
+
+    self:ClearIncubateProfessers()
+
+    local Count = math.floor(tonumber(self.ProfesserCount) or 0)
+    if Count <= 0 then
+        return
+    end
+
+    local ProfesserClass = self:GetProfesserClass()
+    if ProfesserClass == nil then
+        return
+    end
+
+    local EggLoc = UGCActorComponentUtility.GetActorLocation(self)
+    if EggLoc == nil then
+        ugcprint("[BP_Egg_Base] 取不到蛋的位置，跳过生成围观教授")
+        return
+    end
+
+    -- 蛋的实际缩放：优先读 Actor 缩放（关卡里手摆的蛋可能直接在编辑器里缩放过，EggScale 属性反映不出来），
+    -- 读不到再退回 EggScale 属性；非正值一律按 1 处理（缩放 0 会让教授全部贴在蛋上）
+    local EggScale = 1
+    local ActorScale = UGCActorComponentUtility.GetActorScale(self)
+    if ActorScale ~= nil and tonumber(ActorScale.X) ~= nil and tonumber(ActorScale.X) > 0 then
+        EggScale = tonumber(ActorScale.X)
+    elseif tonumber(self.EggScale) ~= nil and tonumber(self.EggScale) > 0 then
+        EggScale = tonumber(self.EggScale)
+    end
+
+    -- 开方衰减：蛋缩放 1 → 基准半径；蛋缩放 4 → 只拉开到 2 倍（而不是 4 倍）
+    local Radius = (tonumber(self.ProfesserRadius) or 200) * math.sqrt(EggScale)
+    -- 教授自身缩放不跟蛋变：他们是围观者，体型固定
+    local Scale = tonumber(self.ProfesserScale) or 1
+    local YawOffset = tonumber(self.ProfesserYawOffset) or 0
+    -- 随机起始角：不加的话 Count=1 时 Angle 恒为 0，教授每次都落在蛋的 +X 侧同一位置
+    local BaseAngle = 0
+    if self.ProfesserRandomAngle then
+        BaseAngle = (tonumber(UGCMathUtility.RandomFloat()) or 0) * 2 * math.pi
+    end
+    local Spawned = {}
+
+    for i = 1, Count do
+        local Angle = BaseAngle + (i - 1) * (2 * math.pi / Count)
+        local OffsetX = math.cos(Angle) * Radius
+        local OffsetY = math.sin(Angle) * Radius
+        local Loc = Vector.New(EggLoc.X + OffsetX, EggLoc.Y + OffsetY, EggLoc.Z)
+        -- 朝向蛋：模型正面是蓝图 +Y，Actor 的 +Y 在世界中的方向为 (-sinθ, cosθ)，
+        -- 令其等于指回蛋的 (-cosA, -sinA) → θ = A + 90°
+        local Yaw = math.deg(Angle) + 90 + YawOffset
+        local Actor = UGCActorComponentUtility.SpawnActor(UGCGameSystem.GetGameState(), ProfesserClass, Loc,
+            -- ⚠️ 不用 Rotator.New(位置参数)：其实际参数顺序与库注释不一致，
+            -- Yaw 放第三位会落到 Roll 上（教授会头朝下插进地里），改用具名字段构造
+            { Roll = 0, Pitch = 0, Yaw = Yaw }, Vector.New(Scale, Scale, Scale), nil)
+        if Actor ~= nil then
+            table.insert(Spawned, Actor)
+        end
+    end
+
+    self.SpawnedProfessers = Spawned
+    ugcprint(string.format("[BP_Egg_Base] 孵蛋围观教授已生成 数量=%d/%d 蛋缩放=%.2f 半径=%.1f 起始角=%.1f°",
+        #Spawned, Count, EggScale, Radius, math.deg(BaseAngle)))
 end
 
 -- ⭐ 孵化（仅服务端） ⭐
@@ -632,6 +779,9 @@ function BP_Egg_Base:StartIncubate(OwnerKey)
         self.IncubateTimerHandle = nil   -- 一次性定时器已执行完，句柄作废（回调里不再 Remove 自己）
         self:FinishIncubate()
     end, false)
+
+    -- 孵化开始：在蛋周围环绕生成围观教授
+    self:SpawnIncubateProfessers()
 end
 
 --- 停止孵化计时器（蛋销毁、或重复开始孵化前调用）
@@ -675,11 +825,13 @@ function BP_Egg_Base:FinishIncubate()
     -- 蛋可能在孵化期间已被销毁（清场 / 重开）：对象失效时不再生成宠物
     if not UGCObjectUtility.IsObjectValid(self) then
         self:StopIncubateTimer()
+        self:ClearIncubateProfessers()
         ugcprint("[BP_Egg_Base] 孵化结束时蛋已失效，跳过生成宠物")
         return
     end
 
     self:StopIncubateTimer()
+    self:ClearIncubateProfessers()
     self:SpawnPet()
     UGCActorComponentUtility.DestroyActor(self)
 end

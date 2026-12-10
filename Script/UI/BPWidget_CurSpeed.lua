@@ -10,10 +10,13 @@ local BPWidget_CurSpeed = { bInitDoOnce = false }
 -- 低频轮询保证文字始终跟着真实数值
 local RefreshInterval = 0.2
 local SpeedScaleAttrName = "UGCGeneralMoveSpeedScale"
--- 外显速度换算公式与常量统一放在 YXRunningMachineComponent（服务端算 PlayerCurSpeed 也用它），这里只引用
-local RunningMachineComp = UGCGameSystem.UGCRequire("Script.Blueprint.Component.YXRunningMachineComponent")
--- 飘字增量的小数位：核心倍率是 float32，直接 tostring 会露出精度尾巴
+-- 飘字增量的小数位：面板速度增量可能是小数，直接 tostring 会露出精度尾巴
 local DisplayDecimals = 2
+-- 面板速度的显示：整数四舍五入（量级跨度 400 ~ 200 亿，小数没有意义）
+local function FormatPanelSpeed(Value)
+    local Num = tonumber(Value) or 0
+    return tostring(math.floor(Num + 0.5))
+end
 function BPWidget_CurSpeed:Construct()
     local PlayerState = UGCGameSystem.GetLocalPlayerState()
     if PlayerState == nil then
@@ -62,6 +65,14 @@ function BPWidget_CurSpeed:GetDisplaySpeed()
     end
     return 0
 end
+-- 当前面板速度：服务端已写进 PlayerState.PlayerPanelSpeed（复制属性），这里直接读
+function BPWidget_CurSpeed:GetPanelSpeed()
+    local PlayerState = UGCGameSystem.GetLocalPlayerState()
+    if PlayerState == nil then
+        return 0
+    end
+    return tonumber(PlayerState.PlayerPanelSpeed) or 0
+end
 -- 当前最大加速度：读本机 Pawn 移动组件的 MaxAcceleration（不是复制属性，客户端拿到的就是本机值）
 -- 取不到时返回 nil，调用方保留上一次文字，避免闪出 0
 function BPWidget_CurSpeed:GetMaxAcceleration()
@@ -81,14 +92,14 @@ function BPWidget_CurSpeed:RefreshSpeed()
     if PlayerState == nil then
         return
     end
-    -- TextBlock_CurSpeed 显示外显速度：服务端已按公式算好写进 PlayerCurSpeed（复制属性），这里取整显示
-    -- 不用 "%.0f"：它是银行家舍入（100.5→100、102.5→102），速度显示反直觉；这里显式四舍五入
-    local SpeedValue = tonumber(PlayerState.PlayerCurSpeed) or 0
-    local SpeedText = tostring(math.floor(SpeedValue + 0.5))
-    if SpeedText ~= self.LastSpeedText then
-        self.LastSpeedText = SpeedText
-        self.TextBlock_CurSpeed:SetText(SpeedText)
+    -- TextBlock_CurSpeed 显示面板速度：服务端已写进 PlayerPanelSpeed（复制属性），这里取整显示
+    -- 不用 "%.0f"：它是银行家舍入（100.5→100、102.5→102），显示反直觉；这里显式四舍五入
+    local PanelText = FormatPanelSpeed(PlayerState.PlayerPanelSpeed)
+    if PanelText ~= self.LastSpeedText then
+        self.LastSpeedText = PanelText
+        self.TextBlock_CurSpeed:SetText(PanelText)
     end
+    -- TextBlock_CurSpeedScale 显示速度倍率（由面板速度按分段对数公式推算）
     local ScaleText = string.format("%.4f", self:GetDisplaySpeed())
     if ScaleText ~= self.LastScaleText then
         self.LastScaleText = ScaleText
@@ -139,16 +150,21 @@ function BPWidget_CurSpeed:UnbindSpeedDelegate()
     self.ScaleDelegate = nil
 end
 -- 服务端每走一步通知一次：步频由服务端决定，客户端只负责表现（飘字 + 抖动），不再自己起计时器
--- StepSpeed 是本步加到核心倍率上的增量（float32，如 0.030000001424924）
-function BPWidget_CurSpeed:OnRunningStep(StepSpeed)
+-- StepPanelSpeed 是本步增加的面板速度（绝对值）；实际倍率由服务端按分段对数公式推算
+function BPWidget_CurSpeed:OnRunningStep(StepPanelSpeed)
     local PlayerController = UGCGameSystem.GetLocalPlayerController()
     if PlayerController == nil or PlayerController.YXFloatTextComponent == nil then
         return
     end
-    -- 飘字显示的增量也要走外显公式：把「倍率增量」换算成「外显速度增量」
-    local DisplayDelta = RunningMachineComp.CalcDisplaySpeed(StepSpeed)
-    PlayerController.YXFloatTextComponent:ShowFloatText(
-        string.format(" +%." .. DisplayDecimals .. "f 速度", DisplayDelta))
+    -- 飘字显示面板速度增量：所见即所得，面板速度涨多少就显示多少
+    local Delta = tonumber(StepPanelSpeed) or 0
+    local DeltaText
+    if Delta >= 1 then
+        DeltaText = FormatPanelSpeed(Delta)
+    else
+        DeltaText = string.format("%." .. DisplayDecimals .. "f", Delta)
+    end
+    PlayerController.YXFloatTextComponent:ShowFloatText(" +" .. DeltaText .. " 面板速度")
     self:PlayAnimation(self.NewAnimation_1, 0, 1, EUMGSequencePlayMode.Forward, 1)
     self:RefreshSpeed()
 end

@@ -161,10 +161,23 @@ function BP_Guardian_Base:SetChaseTarget(Pawn)
     Blackboard:SetValueAsObject(BP_Guardian_Base.BlackboardTargetKey, Pawn)
 
     -- 目标统一用 PlayerKey 比较（Actor userdata 跨回调不可靠）
+    local previousKey = self.ChaseTargetKey or 0
     self.ChaseTargetKey = tonumber(UGCGameSystem.GetPlayerKeyByPlayerPawn(Pawn)) or 0
+    if previousKey ~= self.ChaseTargetKey then self:NotifyGuardianChaseTarget(previousKey, false) end
+    self:NotifyGuardianChaseTarget(self.ChaseTargetKey, true)
     GuardianLog("目标设置 Key=" .. tostring(self.ChaseTargetKey))
 
     return true
+end
+
+-- 仅供守卫目标切换使用。每个玩家汇总追击自己的守卫。
+function BP_Guardian_Base:NotifyGuardianChaseTarget(playerKey, bChasing)
+    if not UGCGameSystem.IsServer() then return end
+    if not playerKey or playerKey <= 0 then return end
+    local controller = UGCGameSystem.GetPlayerControllerByPlayerKey(playerKey)
+    if UE.IsValid(controller) and controller.SetGuardianChaseTarget then
+        controller:SetGuardianChaseTarget(self, bChasing)
+    end
 end
 
 function BP_Guardian_Base:ClearChaseTarget()
@@ -177,6 +190,7 @@ function BP_Guardian_Base:ClearChaseTarget()
         Blackboard:SetValueAsObject(BP_Guardian_Base.BlackboardTargetKey, nil)
     end
 
+    self:NotifyGuardianChaseTarget(self.ChaseTargetKey, false)
     self.ChaseTargetKey = 0
     GuardianLog("目标清空")
 end
@@ -501,6 +515,7 @@ function BP_Guardian_Base:IsSdfRopeDead()
 end
 
 function BP_Guardian_Base:ReceiveEndPlay()
+    self:NotifyGuardianChaseTarget(self.ChaseTargetKey, false)
     if self.SdfRopeTimer then UGCGameSystem.ClearTimer(self, self.SdfRopeTimer) end
     self.SdfRopeTimer, self.SdfRopeTimerDelegate = nil, nil
     self:ClearSdfRopeRise()

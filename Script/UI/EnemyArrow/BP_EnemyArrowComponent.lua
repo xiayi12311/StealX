@@ -40,7 +40,7 @@ end
 -- 在有本地视口的执行端创建提示。控件的实际类路径来自蓝图引用，随项目迁移更新。
 function BP_EnemyArrowComponent:ReceiveBeginPlay()
     BP_EnemyArrowComponent.SuperClass.ReceiveBeginPlay(self)
-    if KismetSystemLibrary.IsDedicatedServer(self) or self.ArrowStopped then return end
+    if not self.bAutoShowArrow or KismetSystemLibrary.IsDedicatedServer(self) or self.ArrowStopped then return end
     if not self.ArrowWidgetClass or self.NearDistanceCm < 0 or self.FarDistanceCm < self.NearDistanceCm
         or self.ArrowRefreshInterval <= 0 then
         ugcprint('[EnemyArrow] Invalid widget, distance thresholds or refresh interval: '..KismetSystemLibrary.GetPathName(self))
