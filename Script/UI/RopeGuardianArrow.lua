@@ -1,10 +1,12 @@
 local RopeGuardianArrow = {}
 
-local widgetPath = "Asset/UI/BPWidget_FloatText.BPWidget_FloatText_C"
+local widgetPath = "Asset/UI/EnemyArrow/WBP_HTEnemyArrow.WBP_HTEnemyArrow_C"
+local widgetSize = 64
+local orbitRadius = 200
 local guardianPath = "Asset/Blueprint/Prefabs/Monsters/Guardian/Test_Guardian.Test_Guardian_C"
 local refreshInterval = 0.10
 local targetRetryInterval = 0.50
-local labelRetryLimit = 10
+local widgetRetryLimit = 10
 local nearDistance = 250
 
 -- 仅供本模块在当前客户端查找最近的目标实例。
@@ -37,34 +39,38 @@ function RopeGuardianArrow.Clear(controller)
         arrow.widget:RemoveFromParent()
         UGCWidgetUtility.DestroyWidget(arrow.widget)
     end
-    arrow.widget, arrow.label, arrow.target, arrow.pawn = nil, nil, nil, nil
+    arrow.widget, arrow.canvas, arrow.target, arrow.pawn = nil, nil, nil, nil
     arrow.timer, arrow.delegate = nil, nil
 end
 
--- 仅供本模块在控件挂载后等待蓝图绑定的文本变量。
-function RopeGuardianArrow.BindLabel(controller, arrow)
+-- 仅供本模块在控件挂载后绑定箭头画布，并将其放在视口槽位中央。
+function RopeGuardianArrow.BindWidget(controller, arrow)
     local widget = arrow.widget
-    local label = widget:IsInViewport() and widget.TextBlock_FloatText
-    if not label or not UE.IsValid(label) then
-        arrow.labelAttempts = arrow.labelAttempts + 1
-        if arrow.labelAttempts >= labelRetryLimit then
-            ugcprint("[RopeGuardianArrow] Mounted widget has no TextBlock_FloatText")
+    local panel = widget:IsInViewport() and widget.OutScreenPnl
+    local slot = panel and UE.IsValid(panel) and panel.Slot
+    local canvas, image, texture = widget.CanvasPanel_Arrow, widget.Image_Arrow, widget.FarArrowTexture
+    if not slot or not UE.IsValid(slot) or not UE.IsValid(canvas)
+        or not UE.IsValid(image) or not UE.IsValid(texture) then
+        arrow.widgetAttempts = arrow.widgetAttempts + 1
+        if arrow.widgetAttempts >= widgetRetryLimit then
+            ugcprint("[RopeGuardianArrow] Mounted arrow widget is missing its canvas or texture")
             RopeGuardianArrow.Clear(controller)
         end
         return false
     end
-    label:SetText("↑")
-    label:SetColorAndOpacity({SpecifiedColor={R=1,G=1,B=1,A=1},ColorUseRule=0})
-    label:SetRenderTransformPivot(Vector2D.New(0.5,0.5))
-    arrow.label = label
+
+    slot:SetPosition(Vector2D.New(widgetSize * 0.5, widgetSize * 0.5))
+    canvas:SetRenderTransformPivot(Vector2D.New(0.5, 0.5))
+    image:SetBrushFromTexture(texture, false)
+    arrow.canvas = canvas
     return true
 end
 
--- 仅供本模块刷新镜头相对方向及距离颜色。
+-- 仅供本模块更新箭头在准星圆周的位置、朝向和距离颜色。
 function RopeGuardianArrow.Refresh(controller, arrow)
     if UGCGameSystem.IsServer() then return end
     if controller.GuardianArrow ~= arrow or not UE.IsValid(arrow.widget) then return end
-    if not UE.IsValid(arrow.label) and not RopeGuardianArrow.BindLabel(controller, arrow) then return end
+    if not UE.IsValid(arrow.canvas) and not RopeGuardianArrow.BindWidget(controller, arrow) then return end
     local pawn = UGCGameSystem.GetPlayerPawnByPlayerController(controller)
     if not UE.IsValid(pawn) then return end
     if (arrow.pawn and pawn ~= arrow.pawn) or controller:IsSdfRopePawnDead(pawn) then
@@ -96,9 +102,13 @@ function RopeGuardianArrow.Refresh(controller, arrow)
         end
     end
     if dx ~= 0 or dy ~= 0 then
-        arrow.label:SetRenderTransform({
+        local bearing = math.deg(angle) - controller:GetControlRotation().Yaw
+        local radians = math.rad(bearing)
+        arrow.widget:SetRenderTranslation(Vector2D.New(
+            orbitRadius * math.sin(radians), -orbitRadius * math.cos(radians)))
+        arrow.canvas:SetRenderTransform({
             Translation={X=0,Y=0}, Scale={X=1,Y=1}, Shear={X=0,Y=0},
-            Angle=math.deg(angle) - controller:GetControlRotation().Yaw,
+            Angle=bearing,
         })
     end
     local green, blue = 1, 1
@@ -128,7 +138,7 @@ function RopeGuardianArrow.Apply(controller, value)
     end
 
     RopeGuardianArrow.Clear(controller)
-    local arrow = {serial=serial,bPickedUp=bPickedUp,labelAttempts=0}
+    local arrow = {serial=serial,bPickedUp=bPickedUp,widgetAttempts=0}
     controller.GuardianArrow = arrow
     UGCWidgetUtility.CreateWidgetAsync(UGCGameSystem.GetUGCResourcesFullPath(widgetPath), function(widget)
         if not UE.IsValid(widget) then
@@ -147,9 +157,11 @@ function RopeGuardianArrow.Apply(controller, value)
         widget:AddToViewport(1001)
         -- 设置视口位置会重置锚点，先清零偏移，再设置屏幕锚点。
         widget:SetPositionInViewport(Vector2D.New(0,0),false)
-        widget:SetDesiredSizeInViewport(Vector2D.New(64,64))
-        widget:SetAnchorsInViewport({Minimum={X=0.5,Y=0.35},Maximum={X=0.5,Y=0.35}})
+        widget:SetDesiredSizeInViewport(Vector2D.New(widgetSize, widgetSize))
+        -- 标准 HUD 准星位于视口中心，渲染偏移保持锚点和 DPI 缩放。
+        widget:SetAnchorsInViewport({Minimum={X=0.5,Y=0.5},Maximum={X=0.5,Y=0.5}})
         widget:SetAlignmentInViewport(Vector2D.New(0.5,0.5))
+        widget:SetRenderTranslation(Vector2D.New(0,-orbitRadius))
         RopeGuardianArrow.Refresh(controller, arrow)
         if controller.GuardianArrow == arrow then
             arrow.timer, arrow.delegate = UGCGameSystem.SetTimer(controller, function()
