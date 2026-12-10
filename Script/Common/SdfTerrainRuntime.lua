@@ -94,7 +94,19 @@ function Runtime.Create(actor)
         vertexMaxHealth=vertexMaxHealth, bDrawWounds=bDrawWounds, pendingInitialWounds=bDrawWounds and {},
         materials={}, bRenderMeshes=bRenderMeshes, textureTile=textureTile, schedule=Runtime.CreateSchedule(actor),
         brushRadiusMultiplier=brushRadiusMultiplier}
-    Runtime.SetTimingEnabled(state, actor.bEnableSdfTiming == true)
+    state.timingOptions = {
+        bHit=actor.bMonitorSdfHit ~= false,
+        bSchedule=actor.bMonitorSdfSchedule ~= false,
+        bSurface=actor.bMonitorSdfSurface ~= false,
+        bZeroFallback=actor.bMonitorSdfZeroFallback == true,
+        bFixed=actor.bMonitorSdfFixed == true,
+        bSubmission=actor.bMonitorSdfSubmission ~= false,
+        bSync=actor.bMonitorSdfSync ~= false,
+    }
+    local options = state.timingOptions
+    Runtime.SetTimingEnabled(state, actor.bEnableSdfTiming == true and
+        (options.bHit or options.bSchedule or options.bSurface or options.bZeroFallback
+        or options.bFixed or options.bSubmission or options.bSync))
     return state
 end
 
@@ -310,6 +322,7 @@ end
 
 -- 仅供本模块使用
 function Runtime.SubmitPendingChunk(state, chunk, profile)
+    profile = profile and profile.bSubmission and profile
     local startedAt = profile and profile.clock()
     local key = chunk.key
     if profile then profile.currentMeshChunk = {key=key, sections={}} end
@@ -336,7 +349,7 @@ function Runtime.FlushGeometry(state, profile)
     profile = profile or immediate
     for _, chunk in pairs(state.pendingChunks) do Runtime.SubmitPendingChunk(state, chunk, profile) end
     if immediate then
-        Runtime.CountWorkFrame(immediate, immediate.firstWorkAt)
+        if immediate.bSchedule then Runtime.CountWorkFrame(immediate, immediate.firstWorkAt) end
         Runtime.ReportTiming(state, immediate, 1)
         state.immediateTiming = nil
     end
@@ -399,6 +412,7 @@ end
 
 -- 仅供本模块使用。构建待提交的区块几何或残血表面。
 function Runtime.BuildPendingChunk(state, chunk, changedRows, profile, job)
+    profile = profile and profile.bSurface and profile
     if chunk.bVisualOnly then
         if not state.pendingChunks[chunk.key] then
             if state.targets[chunk.key] then
@@ -474,29 +488,31 @@ end
 function Runtime.ApplyGridEdit(state, operation, profile)
     local protection = operation.protection
     if state.bIsServer then protection = state.ropeProtection end
-    local startedAt = profile and profile.clock()
+    local startedAt = profile and profile.bHit and profile.clock()
     local prediction = operation.prediction
     local edit = Grid.SubtractBrush(state.grid, operation.shapes, protection,
         operation.vertexDamage, operation.vertexMaxHealth, state.bDrawWounds, prediction and not prediction.bConfirmed,
-        profile ~= nil)
+        profile and profile.bSurface)
     if prediction and not prediction.bConfirmed then prediction.edit = edit end
     if not state.bIsServer and operation.hitId then
         state.fieldApplied = operation.hitId
         if state.confirmedRecords then state.confirmedRecords[operation.hitId] = nil end
     end
-    if profile then
+    if startedAt then
         profile.values.sdf = (profile.values.sdf or 0) + profile.clock() - startedAt
         profile.samples = profile.samples + edit.changedSamples
-        local counts = profile.counts
-        counts.classChangedSamples = (counts.classChangedSamples or 0) + edit.classChangedSamples
         profile.damaged = profile.damaged + edit.damagedSamples
         profile.protected = profile.protected + edit.protectedWrites
+    end
+    if profile and profile.bSurface then
+        local counts = profile.counts
+        counts.classChangedSamples = (counts.classChangedSamples or 0) + edit.classChangedSamples
     end
     if state.bIsServer then
         -- 导出实际执行这一刻的保护范围，供客户端比较预测与权威操作。
         operation.protection = protection
         for _, chunk in ipairs(edit.chunks) do state.collisionDirty[chunk.key] = true end
-        if state.bEnableSdfTiming and operation.swing then
+        if profile and profile.bHit and operation.swing then
             local result = edit.changedSamples > 0 and "samples_changed"
                 or (edit.damagedSamples > 0 and "health_damaged")
                 or (edit.protectedWrites > 0 and "protected" or "no_sample_change")
@@ -640,7 +656,7 @@ end
 
 function Runtime.SetTimingEnabled(state, bEnabled)
     if state.bEnableSdfTiming == bEnabled then return end
-    if state.bIsServer then
+    if state.bIsServer and state.timingOptions.bHit then
         monitoredServerTerrains = monitoredServerTerrains + (bEnabled and 1 or -1)
     end
     state.bEnableSdfTiming = bEnabled
@@ -650,10 +666,27 @@ function Runtime.HasMonitoredTerrain()
     return monitoredServerTerrains > 0
 end
 
-function Runtime.NewTiming(actor, source)
-    return {source=source, values={}, counts={}, clock=function() return Runtime.TimingNow(actor) end,
-        surfaceCellTimings={fixed={}, zeroFallback={}}, meshChunks={},
+function Runtime.NewTiming(actor, source, options, existing)
+    local profile = existing or {source=source, values={}, counts={},
+        clock=function() return Runtime.TimingNow(actor) end,
         samples=0, damaged=0, protected=0, chunks=0, triangles=0, work=0, peak=0}
+    -- 装备挥击开始时还不知道会命中哪块地形。
+    if not options then return profile end
+    profile.bHit = options.bHit
+    profile.bSchedule = options.bSchedule
+    profile.bSurface = options.bSurface or options.bZeroFallback or options.bFixed
+    profile.bSubmission = options.bSubmission
+    profile.bSync = options.bSync
+    profile.bOverall = options.bHit or options.bSchedule or options.bSubmission or options.bSync
+    if options.bFixed then profile.fixedSamples = {} end
+    if options.bZeroFallback then profile.zeroSamples = {total={}, edges={}, remainder={}, masks={}} end
+    if options.bSubmission then profile.meshChunks = {} end
+    if not options.bHit then profile.values.windup, profile.values.sweep = nil, nil end
+    return profile
+end
+
+function Runtime.IsSyncTimingEnabled(actor)
+    return actor.bEnableSdfTiming == true and actor.bMonitorSdfSync ~= false
 end
 
 -- 仅供本模块使用。累加当前工作帧耗时并更新最长工作帧。
@@ -697,19 +730,27 @@ end
 
 -- 仅供本模块汇总，不把计时数据写入切削同步记录。
 function Runtime.ReportTiming(state, profile, frames)
-    local finishedAt = profile.lastWorkAt
+    if profile.bSurface then Runtime.ReportSurfaceTiming(state, profile) end
+    if profile.bSubmission then Runtime.ReportMeshSections(UGCObjectUtility.GetObjectName(state.actor),
+        state.bIsServer and "server" or "client", profile) end
+    if not profile.bOverall then return end
+    local finishedAt = profile.lastWorkAt or profile.clock()
     local values = profile.values
     local firstWorkAt = profile.firstWorkAt or profile.queuedAt
-    if profile.queuedAt then values.work_queue_wait = firstWorkAt - profile.queuedAt end
-    if profile.receivedAt then values.receive_to_work_queue = profile.queuedAt - profile.receivedAt end
-    if profile.hitDequeuedAt then
-        values.hit_queue_wait = profile.hitDequeuedAt - (profile.hitWaitStartedAt or profile.hitDequeuedAt)
+    if profile.bSchedule then
+        if profile.queuedAt then values.work_queue_wait = firstWorkAt - profile.queuedAt end
+        if profile.receivedAt then values.receive_to_work_queue = profile.queuedAt - profile.receivedAt end
+        if profile.hitDequeuedAt then
+            values.hit_queue_wait = profile.hitDequeuedAt - (profile.hitWaitStartedAt or profile.hitDequeuedAt)
+        end
+        values.frame_wait = math.max(0, finishedAt - firstWorkAt - profile.work)
+        values.work_total = profile.work
+        values.peak_work_frame = profile.peak
     end
-    values.frame_wait = math.max(0, finishedAt - firstWorkAt - profile.work)
-    values.extract = (values.extract_cache_prep or 0) + (values.extract_cells or 0) + (values.extract_assembly or 0)
-    values.work_total = profile.work
-    values.peak_work_frame = profile.peak
-    values.total = finishedAt - (profile.hitQueuedAt or profile.receivedAt or profile.queuedAt)
+    if profile.bSurface then
+        values.extract = (values.extract_cache_prep or 0) + (values.extract_cells or 0) + (values.extract_assembly or 0)
+    end
+    values.total = finishedAt - (profile.hitQueuedAt or profile.receivedAt or profile.queuedAt or finishedAt)
     local keys, phases = {}, {}
     for key in pairs(values) do keys[#keys + 1] = key end
     table.sort(keys)
@@ -717,22 +758,11 @@ function Runtime.ReportTiming(state, profile, frames)
     local counts = profile.counts
     local terrainName = UGCObjectUtility.GetObjectName(state.actor)
     local side = state.bIsServer and "server" or "client"
-    Runtime.ReportMeshSections(terrainName, side, profile)
-    local paths = profile.surfaceCellTimings
-    if #paths.fixed > 0 or #paths.zeroFallback > 0 then
-        print(string.format("[SdfSurfaceCellTiming] terrain=%s side=%s source=%s first_seq=%d seq=%d %s %s",
-            terrainName, side, profile.source, profile.firstSeq or 0, profile.lastSeq or 0,
-            Runtime.FormatSurfaceCellTiming("zero_fallback", paths.zeroFallback),
-            Runtime.FormatSurfaceCellTiming("fixed", paths.fixed)))
+    if profile.bSchedule then
+        print(string.format("[SdfSchedule] terrain=%s side=%s source=%s seq=%d frames=%d timer_arms=%d budget_yields=%d over_budget_frames=%d",
+            terrainName, side, profile.source, profile.lastSeq or 0, frames,
+            counts.timerArms or 0, counts.budgetYields or 0, counts.overBudgetFrames or 0))
     end
-    print(string.format(
-        "[SdfSurfaceTiming] terrain=%s side=%s source=%s seq=%d fixed_cells=%d mixed_cells=%d zero_cells=%d zero_fallback_cells=%d zero_endpoint_vertices=%d zero_thickness_candidates=%d zero_thickness_rejected=%d alternating_cells=%d alternating_faces=%d mask_cache_hits=%d timer_arms=%d budget_yields=%d over_budget_frames=%d class_changed_samples=%d flat_plane_cells=%d seeded_top_cells=%d seeded_bottom_cells=%d",
-        terrainName, side, profile.source, profile.lastSeq or 0,
-        counts.fixedCells or 0, counts.mixedCells or 0, counts.zeroCells or 0, counts.zeroFallbackCells or 0,
-        counts.zeroEndpointVertices or 0, counts.zeroThicknessCandidates or 0, counts.zeroThicknessRejected or 0,
-        counts.alternatingCells or 0, counts.alternatingFaces or 0, counts.maskCacheHits or 0,
-        counts.timerArms or 0, counts.budgetYields or 0, counts.overBudgetFrames or 0,
-        counts.classChangedSamples or 0, counts.flatPlaneCells or 0, counts.seededTopCells or 0, counts.seededBottomCells or 0))
     print(string.format(
         "[SdfTimingDetail] terrain=%s side=%s source=%s swing=%s first_seq=%d seq=%d frames=%d samples=%d damaged_samples=%d protected_writes=%d chunks=%d triangles=%d visited_cells=%d surface_cells=%d rebuilt_triangles=%d %s",
         terrainName, side, profile.source, profile.swing or "-", profile.firstSeq or 0, profile.lastSeq or 0, frames,
@@ -740,9 +770,59 @@ function Runtime.ReportTiming(state, profile, frames)
         profile.visitedCells or 0, profile.surfaceCells or 0, profile.rebuiltTriangles or 0, table.concat(phases, " ")))
 end
 
+-- 仅供本模块使用，汇总整次切削的表面计数和单格抽样。
+function Runtime.ReportSurfaceTiming(state, profile)
+    local terrainName = UGCObjectUtility.GetObjectName(state.actor)
+    local side = state.bIsServer and "server" or "client"
+    local counts, phases = profile.counts, profile.values
+    local lastSeq = profile.lastSeq or 0
+    print(string.format(
+        "[SdfSurfaceTiming] terrain=%s side=%s source=%s seq=%d fixed_cells=%d mixed_cells=%d zero_cells=%d zero_fallback_cells=%d zero_endpoint_vertices=%d zero_thickness_candidates=%d zero_thickness_rejected=%d alternating_cells=%d alternating_faces=%d mask_cache_hits=%d fixed_reused_cells=%d isolated_zero_cells=%d zero_template_cells=%d candidate_cells=%d rebuilt_triangles=%d class_changed_samples=%d flat_plane_cells=%d seeded_top_cells=%d seeded_bottom_cells=%d extract_cache_prep_ms=%.3f extract_cells_ms=%.3f extract_assembly_ms=%.3f",
+        terrainName, side, profile.source, lastSeq,
+        counts.fixedCells or 0, counts.mixedCells or 0, counts.zeroCells or 0, counts.zeroFallbackCells or 0,
+        counts.zeroEndpointVertices or 0, counts.zeroThicknessCandidates or 0, counts.zeroThicknessRejected or 0,
+        counts.alternatingCells or 0, counts.alternatingFaces or 0, counts.maskCacheHits or 0,
+        counts.reusedFixedCells or 0, counts.isolatedZeroCells or 0, counts.zeroTemplateCells or 0,
+        profile.visitedCells or 0, profile.rebuiltTriangles or 0, counts.classChangedSamples or 0, counts.flatPlaneCells or 0, counts.seededTopCells or 0, counts.seededBottomCells or 0,
+        (phases.extract_cache_prep or 0) * 1000, (phases.extract_cells or 0) * 1000, (phases.extract_assembly or 0) * 1000))
+    local zero = profile.zeroSamples
+    if zero then
+        print(string.format("[SdfZeroFallbackTiming] terrain=%s side=%s source=%s first_seq=%d seq=%d edge_hits=%d edge_misses=%d gradient_recomputes=%d %s %s %s",
+            terrainName, side, profile.source, profile.firstSeq or 0, lastSeq,
+            counts.zeroEdgeHits or 0, counts.zeroEdgeMisses or 0, counts.zeroGradientRecomputes or 0,
+            Runtime.FormatSurfaceCellTiming("zero_fallback", zero.total),
+            Runtime.FormatSurfaceCellTiming("edge_and_gradient", zero.edges),
+            Runtime.FormatSurfaceCellTiming("checks_and_triangles", zero.remainder)))
+        Runtime.ReportZeroMasks(terrainName,side,lastSeq,zero.masks)
+    end
+    if profile.fixedSamples then
+        print(string.format("[SdfFixedTemplateTiming] terrain=%s side=%s source=%s first_seq=%d seq=%d vertex_hits=%d new_vertices=%d triangles=%d %s",
+            terrainName, side, profile.source, profile.firstSeq or 0, lastSeq,
+            counts.fixedVertexHits or 0, counts.fixedNewVertices or 0, counts.fixedTriangles or 0,
+            Runtime.FormatSurfaceCellTiming("fixed", profile.fixedSamples)))
+    end
+end
+
+-- 仅供本模块使用，按掩码输出次数和累计抽样耗时。
+function Runtime.ReportZeroMasks(terrainName, side, seq, masks)
+    local keys = {}
+    for key in pairs(masks) do keys[#keys+1] = key end
+    table.sort(keys)
+    for first=1,#keys,24 do
+        local values = {}
+        for index=first,math.min(first+23,#keys) do
+            local key = keys[index]
+            local row = masks[key]
+            values[#values+1] = string.format("%04X:%d:%d:%.3f",key,row.cells,row.samples,row.seconds*1000)
+        end
+        print(string.format("[SdfZeroMaskTiming] terrain=%s side=%s seq=%d masks_key_cells_samples_ms=%s",
+            terrainName,side,seq,table.concat(values,",")))
+    end
+end
+
 -- The log prefix provides the local clock; the synchronized world clock is an estimate across endpoints.
 function Runtime.LogSync(actor, event, firstIndex, lastIndex)
-    if actor.bEnableSdfTiming ~= true then return end
+    if not Runtime.IsSyncTimingEnabled(actor) then return end
     local gameState = UGCGameSystem.GetGameState()
     local serverWorldMs = UE.IsValid(gameState) and gameState:GetServerWorldTimeSeconds() * 1000 or -1
     print(string.format("[SdfTiming] terrain=%s event=%s seq=%d first_seq=%d server_world_ms=%.3f",
@@ -801,7 +881,7 @@ function Runtime.CalibrateFrameSchedule(state)
     local rawSliceMs = totalSeconds * 1000 / schedule.frameCount
     local sliceMs = math.max(frameEstimateStepMs, math.ceil(rawSliceMs / frameEstimateStepMs) * frameEstimateStepMs)
     schedule.frameEstimateSeconds = sliceMs / 1000
-    if state.bEnableSdfTiming then
+    if state.bEnableSdfTiming and state.timingOptions.bSchedule then
         print(string.format("[SdfTerrain] frame calibration frames=%d radius_cm=%.3f chunks=%d estimated_total_ms=%.3f estimated_frame_ms=%.3f",
             schedule.frameCount, radiusCm, #edit.chunks, totalSeconds * 1000, sliceMs))
     end
@@ -816,7 +896,7 @@ function Runtime.CompleteWork(state, job)
         Runtime.LogSync(state.actor, "client_rebuild_complete", firstIndex, job.snapshotCount)
     else
         Runtime.CommitHit(state, job.operations[1])
-        if state.bEnableSdfTiming then
+        if job.profile and job.profile.bSchedule then
             print(string.format("[SdfTerrain] cut samples=%d chunks=%d triangles=%d radius_cm=%.3f work_frames=%d mode=%d",
                 job.samples, #job.dirty, job.triangles, job.worldRadius, job.frames, schedule.mode))
         end
@@ -833,19 +913,16 @@ function Runtime.AdvanceScheduledWork(state)
     if not job then return end
 
     local profile = job.profile
-    local startedAt = profile and profile.clock()
-    if profile and not profile.firstWorkAt then profile.firstWorkAt = startedAt end
-    local deadline = Runtime.ProcessScheduledWork(state, job, profile, startedAt or Runtime.WorkClock(state))
-    if profile then
+    local startedAt = Runtime.WorkClock(state)
+    if profile and profile.bOverall and not profile.firstWorkAt then profile.firstWorkAt = startedAt end
+    local deadline = Runtime.ProcessScheduledWork(state, job, profile, startedAt)
+    if profile and profile.bSchedule then
         Runtime.CountWorkFrame(profile, startedAt)
         local counts = profile.counts
         if profile.lastWorkAt > deadline then counts.overBudgetFrames = (counts.overBudgetFrames or 0) + 1 end
-        if schedule.jobs[index] == job then
-            counts.budgetYields = (counts.budgetYields or 0) + 1
-        else
-            Runtime.ReportTiming(state, profile, job.frames)
-        end
+        if schedule.jobs[index] == job then counts.budgetYields = (counts.budgetYields or 0) + 1 end
     end
+    if profile and schedule.jobs[index] ~= job then Runtime.ReportTiming(state, profile, job.frames) end
 end
 
 -- 仅供本模块推进游戏线程上的工作，诊断开关不参与预算判定。
@@ -944,10 +1021,10 @@ function Runtime.Subtract(state, worldShapes, hitPoint, hitNormal, swing, vertex
     if not UGCGameSystem.IsServer() then return false, "server_only" end
     local shapes, worldRadius = Runtime.LocalizeShapes(state, worldShapes)
     if not shapes then return false,"invalid_brush_shapes" end
-    profile = state.bEnableSdfTiming and (profile or Runtime.NewTiming(state.actor, "authority")) or nil
+    profile = state.bEnableSdfTiming and (profile or Runtime.NewTiming(state.actor, "authority", state.timingOptions)) or nil
     if profile then
         profile.swing = swing
-        profile.queuedAt = profile.clock()
+        if profile.bOverall then profile.queuedAt = profile.clock() end
     end
     local operation = {shapes=shapes,swing=swing,profile=profile}
     if state.vertexMaxHealth then
@@ -958,7 +1035,9 @@ function Runtime.Subtract(state, worldShapes, hitPoint, hitNormal, swing, vertex
         operation.hitEffect = {x=hitPoint.X, y=hitPoint.Y, z=hitPoint.Z, nx=hitNormal.X, ny=hitNormal.Y, nz=hitNormal.Z,
             bInterior=not Runtime.IsOuterSurfaceHit(state, hitPoint, hitNormal)}
     end
-    if profile then profile.values.brush_prep = profile.queuedAt - (profile.hitQueuedAt or profile.queuedAt) end
+    if profile and profile.bHit then
+        profile.values.brush_prep = profile.queuedAt - (profile.hitQueuedAt or profile.queuedAt)
+    end
     state.acceptedHitCount = (state.acceptedHitCount or #state.edits) + 1
     operation.hitId = state.acceptedHitCount
     state.pendingHits = state.pendingHits or {}
@@ -981,7 +1060,9 @@ function Runtime.FinalizeHitField(state, operation, edit)
     if operation.profile then
         operation.profile.firstSeq, operation.profile.lastSeq = operation.hitId, operation.hitId
     end
-    if operation.hitEffect and edit.changedSamples > 0 then state.actor:BroadcastSdfDigEffect(operation.hitEffect) end
+    if operation.hitEffect and (edit.changedSamples > 0 or edit.damagedSamples > 0) then
+        state.actor:BroadcastSdfDigEffect(operation.hitEffect, edit.changedSamples == 0)
+    end
 end
 
 -- 仅供服务端按序保留结果，正式快照同时补齐提前批次中缺失的命中。
@@ -995,9 +1076,9 @@ end
 function Runtime.RunPreparedHit(state, operation, worldRadius)
     if not UGCGameSystem.IsServer() then return end
     local profile = operation.profile
-    if profile then
+    if profile and profile.bOverall then
         profile.queuedAt = profile.clock()
-        if profile.hitQueuedAt then
+        if profile.bSchedule and profile.hitQueuedAt then
             profile.hitDequeuedAt = profile.queuedAt
         end
     end
@@ -1010,10 +1091,12 @@ function Runtime.RunPreparedHit(state, operation, worldRadius)
     Runtime.FlushGeometry(state, profile)
     Runtime.CommitHit(state, operation)
     if profile then
-        Runtime.CountWorkFrame(profile, profile.firstWorkAt)
+        if profile.bSchedule then
+            Runtime.CountWorkFrame(profile, profile.firstWorkAt)
+            print(string.format("[SdfTerrain] cut samples=%d chunks=%d triangles=%d radius_cm=%.3f",
+                samples, chunks, triangles, worldRadius))
+        end
         Runtime.ReportTiming(state, profile, 1)
-        print(string.format("[SdfTerrain] cut samples=%d chunks=%d triangles=%d radius_cm=%.3f",
-            samples, chunks, triangles, worldRadius))
     end
     return true
 end
@@ -1091,17 +1174,21 @@ function Runtime.ReplayEdits(state, edits, total, source, receipt, decodeStarted
     local schedule = state.schedule
     local profile
     if state.bEnableSdfTiming then
-        profile = state.immediateTiming or Runtime.NewTiming(state.actor, source)
-        local now = profile.clock()
-        if not profile.queuedAt then
-            profile.queuedAt = now
-            profile.receivedAt = receipt and receipt.time or decodeStartedAt or now
+        profile = state.immediateTiming or Runtime.NewTiming(state.actor, source, state.timingOptions)
+        if not profile.firstSeq then
             profile.firstSeq = total - #edits + 1
         elseif profile.source ~= source then
             profile.source = "mixed"
         end
         profile.lastSeq = total
-        if decodeStartedAt then profile.values.decode = (profile.values.decode or 0) + now - decodeStartedAt end
+        if profile.bOverall then
+            local now = profile.clock()
+            if not profile.queuedAt then
+                profile.queuedAt = now
+                profile.receivedAt = receipt and receipt.time or decodeStartedAt or now
+            end
+            if decodeStartedAt then profile.values.decode = (profile.values.decode or 0) + now - decodeStartedAt end
+        end
     end
     if schedule then
         Runtime.EnqueueWork(state, edits, nil, total, profile)
@@ -1111,7 +1198,7 @@ function Runtime.ReplayEdits(state, edits, total, source, receipt, decodeStarted
         return
     end
     if profile then
-        profile.firstWorkAt = profile.firstWorkAt or profile.clock()
+        if profile.bOverall then profile.firstWorkAt = profile.firstWorkAt or profile.clock() end
         state.immediateTiming = profile
     end
 
@@ -1218,7 +1305,7 @@ function Runtime.ApplySnapshot(state, snapshot)
     local confirmed = state.confirmedHitCount or 0
     local bNewPacket = snapshot and snapshot ~= state.snapshot
     if not bNewPacket and not (state.authorityInbox and state.authorityInbox[confirmed + 1]) then return end
-    local startedAt = state.bEnableSdfTiming and Runtime.TimingNow(state.actor)
+    local startedAt = state.bEnableSdfTiming and state.timingOptions.bSync and Runtime.TimingNow(state.actor)
     if bNewPacket then
         Runtime.BufferSnapshot(state, snapshot)
         state.snapshot = snapshot
@@ -1258,7 +1345,7 @@ function Runtime.ApplySnapshot(state, snapshot)
     local receipt = state.snapshotReceipt
     Runtime.ReplayEdits(state, edits, total, "snapshot", receipt and receipt.payload == snapshot and receipt,
         startedAt, restoredChunks)
-    if state.bEnableSdfTiming and receipt and receipt.payload == snapshot and total <= received then
+    if state.bEnableSdfTiming and state.timingOptions.bSync and receipt and receipt.payload == snapshot and total <= received then
         Runtime.LogSync(state.actor, "client_snapshot_already_queued", receipt.firstSeq, total)
     end
 end
@@ -1272,7 +1359,7 @@ function Runtime.ApplyPendingEdit(state, pending)
     local received = Runtime.GetReceivedEditCount(state)
     -- 正式快照补齐前序命中后，再处理重复携带的提前操作。
     if index > received + 1 then return end
-    local startedAt = state.bEnableSdfTiming and Runtime.TimingNow(state.actor)
+    local startedAt = state.bEnableSdfTiming and state.timingOptions.bSync and Runtime.TimingNow(state.actor)
     local edits = {}
     state.predictions = state.predictions or {}
     for record in string.gmatch(records, "[^;]+") do
@@ -1326,6 +1413,7 @@ function Runtime.TryShovelDig(attacker, shovel, chunkActor, point, normal, swing
     if not UE.IsValid(chunkActor) then return false,"invalid_hit_actor" end
     local terrain = UGCActorComponentUtility.GetOwner(chunkActor)
     if not UE.IsValid(terrain) or not terrain.QueueSdfShovelHit then return false,"hit_other_actor" end
+    if profile then profile.bHit = terrain.bEnableSdfTiming == true and terrain.bMonitorSdfHit ~= false end
     return terrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, normal, swing, digSettings, profile)
 end
 

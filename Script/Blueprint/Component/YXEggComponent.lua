@@ -397,8 +397,6 @@ function YXEggComponent:TryPickEgg()
     end
 
     if Nearest:PickUpByPawn(Pawn) then
-        local controller = self:GetOwnerController()
-        if UE.IsValid(controller) then controller:AdvanceSdfGuardianArrow() end
         ugcprint("[YXEggComponent] 拾取蛋成功")
     end
 end
