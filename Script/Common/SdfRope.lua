@@ -528,6 +528,7 @@ function Rope.FindLanding(actor, pawn, preferredPosition)
         if (p.X-ropeLocation.X)^2 + (p.Y-ropeLocation.Y)^2 >= minDistance^2 then
             local landing = tryCandidate(p)
             if landing then return landing end
+        end
         if lo and hi > lo then
             local surfaceZ = Rope.SurfaceHeight(terrain,p.X,p.Y)
             local bHit, hit = UGCSceneQueryUtility.QueryByLineSingle(terrain,Vector.New(p.X,p.Y,hi),

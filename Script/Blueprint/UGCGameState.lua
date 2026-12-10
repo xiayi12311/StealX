@@ -21,9 +21,6 @@ function UGCGameState:GetVoxelPawnEnteredTrigger()
     return self.VoxelPawnEnteredTrigger
 end
 
--- function UGCGameState:ReceiveBeginPlay()
-
--- end
 -- function UGCGameState:ReceiveTick(DeltaTime)
 
 -- end
