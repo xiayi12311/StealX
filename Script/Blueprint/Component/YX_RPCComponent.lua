@@ -261,14 +261,14 @@ function YX_RPCComponent:C2S_StopRunning(InSenderKey)
     PC.YXRunningMachineComponent:TryStopRunning()
 end
 
--- S2C：每走一步（纯表现 → 不可靠）：把本步获得的速度广播给本机 UI
-function YX_RPCComponent:S2C_RunningStep(StepSpeed)
+-- S2C：每走一步（纯表现 → 不可靠）：把本步增加的面板速度广播给本机 UI
+function YX_RPCComponent:S2C_RunningStep(StepPanelSpeed)
     if UGCGameSystem.IsServer() then return end -- 仅客户端执行
     local PlayerState = UGCGameSystem.GetLocalPlayerState()
     if PlayerState == nil or PlayerState.RunningMachineStepDelegate == nil then
         return
     end
-    PlayerState.RunningMachineStepDelegate:Broadcast(StepSpeed)
+    PlayerState.RunningMachineStepDelegate:Broadcast(StepPanelSpeed)
 end
 
 -- S2C：开始/停止跑步状态变化（可靠）：供 UI 切换按钮状态

@@ -9,6 +9,8 @@ local UGCPlayerController = {}
 local Delegate = require("common.Delegate")
 local Rope = UGCGameSystem.UGCRequire("Script.Common.SdfRope")
 local RopeGuardianArrow = UGCGameSystem.UGCRequire("Script.UI.RopeGuardianArrow")
+-- 面板速度 → 倍率 的换算纯函数（GM 打印当前倍率用）；组件实例上不一定能取到静态函数，统一走模块
+local RunningMachineComp = UGCGameSystem.UGCRequire("Script.Blueprint.Component.YXRunningMachineComponent")
 local arrivalCheckInterval = 0.1
 local ropeRiseSpeed = 300
 local ropeRiseMargin = 2
@@ -570,6 +572,70 @@ function UGCPlayerController:SetMaxAcceleration(Value)
     return true
 end
 
+-- GM：改变本玩家的面板速度（面板速度 → 分段对数公式 → 实际移动速度倍率），一条命令三种用法：
+--   SetPanelSpeed            不带参数：打印当前面板速度与倍率
+--   SetPanelSpeed <非负数>    设为绝对值（如 SetPanelSpeed 1145 → 倍率约 1.0）
+--   SetPanelSpeed <负数>      在当前值上减（如 SetPanelSpeed -500），结果不会低于 0
+-- 面板速度是服务端权威值：客户端调用时先做参数校验，再转发服务端执行
+---@param Value number|nil 面板速度（绝对值或负数增量），不传只打印
+---@return boolean 需要转发服务端为 true（本机已处理完或参数非法为 false）
+function UGCPlayerController:SetPanelSpeed(Value)
+    -- 不带参数：只打印当前值，不转发服务端
+    if Value == nil then
+        if UGCGameSystem.IsServer() then
+            local Comp = self.YXRunningMachineComponent
+            if Comp == nil then
+                ugcprint("[GM] 本玩家 PC 上没有 YXRunningMachineComponent")
+                return false
+            end
+            local Cur = Comp.PanelSpeed or 0
+            local Scale = 0
+            if RunningMachineComp ~= nil and RunningMachineComp.CalcSpeedScaleByPanelSpeed ~= nil then
+                Scale = RunningMachineComp.CalcSpeedScaleByPanelSpeed(Cur)
+            end
+            ugcprint(string.format("[GM] 面板速度=%.2f, 倍率=%.4f", Cur, Scale))
+        else
+            -- 客户端读复制属性（面板速度）与本机 Pawn 属性（倍率）
+            local PlayerState = UGCGameSystem.GetLocalPlayerState()
+            local PlayerPawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
+            local Cur = PlayerState and tonumber(PlayerState.PlayerPanelSpeed) or 0
+            local Scale = 0
+            if PlayerPawn ~= nil and UGCObjectUtility.IsObjectValid(PlayerPawn) then
+                Scale = tonumber(UGCAttributeSystem.GetGameAttributeValue(PlayerPawn, "UGCGeneralMoveSpeedScale")) or 0
+            end
+            ugcprint(string.format("[GM] 面板速度=%.2f, 倍率=%.4f", Cur, Scale))
+        end
+        return false
+    end
+
+    local Target = tonumber(Value)
+    if Target == nil then
+        ugcprint("[GM] 无效的面板速度: " .. tostring(Value)
+            .. "（用法: SetPanelSpeed [面板速度绝对值 | 负数增量]，不带参数只打印）")
+        return false
+    end
+
+    if not self:HasAuthority() then
+        -- 客户端只做校验，实际改值转发服务端
+        return true
+    end
+
+    local Comp = self.YXRunningMachineComponent
+    if Comp == nil then
+        ugcprint("[GM] 设置面板速度失败：本玩家 PC 上没有 YXRunningMachineComponent")
+        return false
+    end
+
+    -- 负数按「增量」处理（减），非负数按「绝对值」处理（设）
+    if Target < 0 then
+        Comp:AddPanelSpeed(Target)
+    else
+        Comp:SetPanelSpeed(Target)
+    end
+    -- 服务端已执行完，不需要再转发
+    return false
+end
+
 -- 示例：注册现有的GM函数
 function UGCPlayerController:RegisterDefaultGMCommands()
     local function ShowFunction(InData)        
@@ -695,6 +761,13 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                 end
             else
                 UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "StartRunning", InData)
+            end
+        end,
+        -- 面板速度：SetPanelSpeed [绝对值 | 负数增量]，不带参数只打印当前值
+        -- 服务端按分段对数公式重算倍率；参数非法或只打印时本机已处理完，不再往服务端转发
+        ["SetPanelSpeed"] = function(self, InData)
+            if self:SetPanelSpeed(InData and InData[1]) and not self:HasAuthority() then
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "SetPanelSpeed", InData)
             end
         end,
         -- 跑步机自测：停止跑步
