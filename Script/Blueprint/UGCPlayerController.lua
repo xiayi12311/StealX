@@ -591,7 +591,7 @@ function UGCPlayerController:SetPanelSpeed(Value)
             local Cur = Comp.PanelSpeed or 0
             local Scale = 0
             if RunningMachineComp ~= nil and RunningMachineComp.CalcSpeedScaleByPanelSpeed ~= nil then
-                Scale = RunningMachineComp.CalcSpeedScaleByPanelSpeed(Cur)
+                Scale = RunningMachineComp:CalcSpeedScaleByPanelSpeed(Cur)
             end
             ugcprint(string.format("[GM] 面板速度=%.2f, 倍率=%.4f", Cur, Scale))
         else

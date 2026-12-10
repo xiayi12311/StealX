@@ -17,47 +17,47 @@
 local YXRunningMachineComponent = {}
 
 -- 跑步机配置表路径
-local RunningMachineTablePath = 'Asset/Data/Table/YX_RunningMachineTable.YX_RunningMachineTable'
+YXRunningMachineComponent.RunningMachineTablePath = 'Asset/Data/Table/YX_RunningMachineTable.YX_RunningMachineTable'
 
 -- 表数据为进程内只读：用模块级变量缓存，同一进程里所有玩家的组件实例共用一份（服务器、客户端各自缓存）
-local RunningMachineConfig = nil
-local ConfigByID = nil
-local ConfigLoadFailedLog = false
+YXRunningMachineComponent.RunningMachineConfig = nil
+YXRunningMachineComponent.ConfigByID = nil
+YXRunningMachineComponent.ConfigLoadFailedLog = false
 
 -- 复活后检测新 Pawn 的轮询间隔（秒）
-local NewPawnCheckInterval = 0.5
+YXRunningMachineComponent.NewPawnCheckInterval = 0.5
 
--- 外显速度监听的 Pawn 轮询间隔（秒）：Pawn 可能晚于组件生成，复活还会换新 Pawn
-local SpeedWatchInterval = 0.5
+-- 倍率监听的 Pawn 轮询间隔（秒）：Pawn 可能晚于组件生成，复活还会换新 Pawn
+YXRunningMachineComponent.SpeedWatchInterval = 0.5
 
 -- 基础步间隔（秒）：速度倍率为 1 时走一步的时长。由角色冲刺动画折算而来：
 -- Unarmed_Stand_Sprint_F 一个循环约 0.5s、含 2 步 → 单步 0.25s
-local BaseStepInterval = 0.25
+YXRunningMachineComponent.BaseStepInterval = 0.25
 
 -- 单步间隔下限（秒）：速度倍率无限增长时，防止定时器退化成每帧触发
-local MinStepInterval = 0.1
+YXRunningMachineComponent.MinStepInterval = 0.1
 
 -- 停止时把玩家移出 Box 范围的安全余量（单位：世界坐标），在 Box 边缘外再多推一点
-local ExitExtraMargin = 150
+YXRunningMachineComponent.ExitExtraMargin = 150
 
 -- 传送后屏蔽 overlap 抖动的时长（秒）：传送会让 Pawn 位置突变，引擎可能把 EndOverlap
 -- 排到下一帧甚至更晚，用一段时间窗口才能可靠罩住抖动，不会被误判为「玩家离开」
-local SnapGuardDuration = 0.3
+YXRunningMachineComponent.SnapGuardDuration = 0.3
 
 -- 吸附后纠偏窗口（秒）：锁输入的 RPC 有一个往返延迟，这期间客户端仍在跑，
 -- 清速度解决不了这段位移，靠吸附后短时间内反复对齐中心把它压回来
-local SnapPinDuration = 0.3
+YXRunningMachineComponent.SnapPinDuration = 0.3
 
 -- 纠偏轮询间隔（秒）
-local SnapPinInterval = 0.05
+YXRunningMachineComponent.SnapPinInterval = 0.05
 
 -- 纠偏阈值：水平偏差超过这个距离（单位：世界坐标）才回拉，避免无意义的传送抖动
-local SnapPinTolerance = 20
+YXRunningMachineComponent.SnapPinTolerance = 20
 
 -- 控制锁定时禁用的动作状态（GameplayTag 名）：跳跃、下蹲、开火、近战
 -- 用 SetDynamicStateDisabled 做禁用计数（+1 / -1 配对），不会干扰其他系统对同一状态的禁用；
 -- bInterrupt 传 true 会连同「正在跳 / 正在蹲 / 正在开火」的当前状态一起打断
-local BlockedStateTagNames = {
+YXRunningMachineComponent.BlockedStateTagNames = {
     "PawnState.Action.Jump",
     "PawnState.Pose.Crouch",
     "PawnState.Gun.GunFire",
@@ -65,21 +65,17 @@ local BlockedStateTagNames = {
 }
 
 -- 解析后的 GameplayTag（全部取到才缓存；有缺失就下次再试，避免时机没到时把空表永久缓存住）
-local BlockedStateTags = nil
-local BlockedStateTagWarned = false
+YXRunningMachineComponent.BlockedStateTags = nil
+YXRunningMachineComponent.BlockedStateTagWarned = false
 
--- 核心速度倍率属性名：真正影响移动速度的唯一属性，外显速度由它换算
-local CoreSpeedAttrName = "UGCGeneralMoveSpeedScale"
-
--- 外显速度基准值：外显速度 = DisplayBaseSpeed × 核心倍率
--- 倍率 1.0 → 100；倍率 1.5 → 150。改口径只改这一个数
-local DisplayBaseSpeed = 100
+-- 核心速度倍率属性名：真正影响移动速度的唯一属性（由面板速度按分段对数公式推算后写入）
+YXRunningMachineComponent.CoreSpeedAttrName = "UGCGeneralMoveSpeedScale"
 
 -- ⭐ 面板速度 → 实际速度倍率的分段对数锚点表（策划文档 3.3.1「玩家速度成长模型」）⭐
 -- 每项 = { 面板速度 S, 实际倍率 M }，按 S 升序；相邻两锚点之间用 M = A·ln(S) + B
 -- A、B 不用手填，由相邻两点自动算出，保证曲线过每个锚点且处处连续（斜率在锚点处会拐折）
 -- 「区域」只是策划标定锚点用的命名：玩家实际速度只由自己的面板速度决定，进区域不会突变
-local SpeedAnchorPoints = {
+YXRunningMachineComponent.SpeedAnchorPoints = {
     { 400, 0.50 },               -- 森林
     { 900, 0.90 },               -- 湖泊
     { 10000, 1.90 },             -- 沙漠
@@ -95,22 +91,22 @@ local SpeedAnchorPoints = {
 }
 
 -- 实际倍率的钳制区间：公式在低端外推会算出负倍率（面板速度 10 → -1.32），必须兜底
-local MinSpeedScale = 0.5
-local MaxSpeedScale = 20
+YXRunningMachineComponent.MinSpeedScale = 0.5
+YXRunningMachineComponent.MaxSpeedScale = 20
 
 -- 玩家初始面板速度（低于第一个锚点 400，倍率被钳在 MinSpeedScale）
-local InitPanelSpeed = 10
+YXRunningMachineComponent.InitPanelSpeed = 10
 
 -- 分段系数缓存：锚点表是常量，进程内只算一次（双端各自缓存）
-local SpeedSegments = nil
+YXRunningMachineComponent.SpeedSegments = nil
 
 -- 死亡状态标签（首次使用时获取并缓存）
-local DeadTag = nil
+YXRunningMachineComponent.DeadTag = nil
 
 --- 当前服务器世界时间（秒）：取不到 GameState 时返回 nil，调用方按「不屏蔽」降级
 --- 执行端：双端可用（仅服务端调用）
 ---@return number|nil 服务器世界时间（秒），取不到返回 nil
-local function GetServerTimeSeconds()
+function YXRunningMachineComponent:GetServerTimeSeconds()
     local GameState = UGCGameSystem.GetGameState()
     if GameState == nil then
         return nil
@@ -121,24 +117,24 @@ end
 --- 取需要禁用的动作状态 Tag（全部取到才缓存；取不到的只警告一次，下次调用重试）
 --- 执行端：双端可用（仅服务端调用）
 ---@return table GameplayTag 数组（可能不足 4 个）
-local function GetBlockedStateTags()
-    if BlockedStateTags ~= nil then
-        return BlockedStateTags
+function YXRunningMachineComponent:GetBlockedStateTags()
+    if self.BlockedStateTags ~= nil then
+        return self.BlockedStateTags
     end
 
     local Tags = {}
-    for _, TagName in ipairs(BlockedStateTagNames) do
+    for _, TagName in ipairs(self.BlockedStateTagNames) do
         local Tag = UGCGameplayTagSystem.RequestGameplayTag(TagName)
         if Tag ~= nil and UGCGameplayTagSystem.IsValidTag(Tag) then
             Tags[#Tags + 1] = Tag
-        elseif not BlockedStateTagWarned then
-            BlockedStateTagWarned = true
+        elseif not self.BlockedStateTagWarned then
+            self.BlockedStateTagWarned = true
             ugcprint("[YXRunningMachineComponent] 取不到动作状态Tag: " .. tostring(TagName))
         end
     end
 
-    if #Tags == #BlockedStateTagNames then
-        BlockedStateTags = Tags
+    if #Tags == #self.BlockedStateTagNames then
+        self.BlockedStateTags = Tags
     end
     return Tags
 end
@@ -146,21 +142,21 @@ end
 --- 取分段系数表（首次调用时按锚点表算好并缓存）
 --- 执行端：双端可用（纯计算）
 ---@return table 分段数组，每项 = { S1, S2, A, B }
-local function GetSpeedSegments()
-    if SpeedSegments == nil then
-        SpeedSegments = {}
-        for i = 1, #SpeedAnchorPoints - 1 do
-            local S1 = SpeedAnchorPoints[i][1]
-            local M1 = SpeedAnchorPoints[i][2]
-            local S2 = SpeedAnchorPoints[i + 1][1]
-            local M2 = SpeedAnchorPoints[i + 1][2]
+function YXRunningMachineComponent:GetSpeedSegments()
+    if self.SpeedSegments == nil then
+        self.SpeedSegments = {}
+        for i = 1, #self.SpeedAnchorPoints - 1 do
+            local S1 = self.SpeedAnchorPoints[i][1]
+            local M1 = self.SpeedAnchorPoints[i][2]
+            local S2 = self.SpeedAnchorPoints[i + 1][1]
+            local M2 = self.SpeedAnchorPoints[i + 1][2]
             -- 两点定一条直线（横轴取对数）：A 是斜率，B 让直线正好穿过左锚点
             local A = (M2 - M1) / math.log(S2 / S1)
             local B = M1 - A * math.log(S1)
-            SpeedSegments[i] = { S1 = S1, S2 = S2, A = A, B = B }
+            self.SpeedSegments[i] = { S1 = S1, S2 = S2, A = A, B = B }
         end
     end
-    return SpeedSegments
+    return self.SpeedSegments
 end
 
 -- ⭐ 面板速度 → 实际速度倍率（纯函数，双端共用）⭐
@@ -170,13 +166,13 @@ end
 --- 执行端：双端可用（纯函数，静态调用）
 ---@param PanelSpeed number 面板速度 S
 ---@return number 实际移动速度倍率 M（已钳制在 [MinSpeedScale, MaxSpeedScale]）
-function YXRunningMachineComponent.CalcSpeedScaleByPanelSpeed(PanelSpeed)
+function YXRunningMachineComponent:CalcSpeedScaleByPanelSpeed(PanelSpeed)
     local S = tonumber(PanelSpeed) or 0
     if S <= 0 then
-        return MinSpeedScale
+        return self.MinSpeedScale
     end
 
-    local Segments = GetSpeedSegments()
+    local Segments = self:GetSpeedSegments()
     local First = Segments[1]
     local Last = Segments[#Segments]
 
@@ -199,29 +195,16 @@ function YXRunningMachineComponent.CalcSpeedScaleByPanelSpeed(PanelSpeed)
         end
     end
 
-    if Scale < MinSpeedScale then
-        Scale = MinSpeedScale
-    elseif Scale > MaxSpeedScale then
-        Scale = MaxSpeedScale
+    if Scale < self.MinSpeedScale then
+        Scale = self.MinSpeedScale
+    elseif Scale > self.MaxSpeedScale then
+        Scale = self.MaxSpeedScale
     end
     return Scale
 end
 
--- ⭐ 外显速度换算（纯函数，双端共用：服务端算 PlayerCurSpeed）⭐
---- 外显速度 = DisplayBaseSpeed × 核心倍率；倍率非正时按 0 兜底，避免算出负速度
---- 执行端：双端可用（纯函数，静态调用）
----@param Scale number 核心速度倍率
----@return number 外显速度（100 基准）
-function YXRunningMachineComponent.CalcDisplaySpeed(Scale)
-    local Value = tonumber(Scale) or 0
-    if Value < 0 then
-        Value = 0
-    end
-    return DisplayBaseSpeed * Value
-end
-
---- 引擎回调：初始化本玩家跑步机的全部实例状态（当前机器、计时器、重叠计数、速度补回记录），服务端另起外显速度监听轮询
---- 执行端：双端可用（外显速度监听只在服务端）
+--- 引擎回调：初始化本玩家跑步机的全部实例状态（当前机器、计时器、重叠计数、面板速度），服务端另起倍率监听轮询
+--- 执行端：双端可用（倍率监听只在服务端）
 function YXRunningMachineComponent:ReceiveBeginPlay()
     YXRunningMachineComponent.SuperClass.ReceiveBeginPlay(self)
     -- 注意：必须初始化为实例级表（不能放类定义处，否则所有玩家实例共享一份数据会互相污染）
@@ -237,7 +220,7 @@ function YXRunningMachineComponent:ReceiveBeginPlay()
     self.bControlLocked = false    -- 是否已锁定玩家控制（移动 + 跳跃/蹲下/开火/近战），配对解除用
     self.EnterLocation = nil      -- 入场位置（停止时沿这个方向把玩家移出 Box）
 
-    -- 外显速度同步：监听核心倍率属性变化，属性变了就重算 PlayerCurSpeed
+    -- 倍率监听：核心倍率属性变化时同步面板速度到 PlayerState
     self.SpeedWatchPawn = nil      -- 当前已挂监听的 Pawn
     self.SpeedWatchDelegate = nil  -- 属性变化委托句柄
 
@@ -246,14 +229,14 @@ function YXRunningMachineComponent:ReceiveBeginPlay()
 
     -- 面板速度（永久值，服务端权威）：Lua number 是 double，累加不丢精度
     -- 不挂 Pawn 属性，玩家死亡换 Pawn 不会丢；倍率由它推算后 Set 到 Pawn 上
-    self.PanelSpeed = InitPanelSpeed
+    self.PanelSpeed = self.InitPanelSpeed
 
     self.DeadPawn = nil            -- 最近一次死亡的Pawn，用于识别复活后的新Pawn
     self.NewPawnCheckTimer = nil   -- 等待复活后新Pawn的轮询计时器句柄
 
-    -- 外显速度：Pawn 可能晚于组件生成，且复活会换新 Pawn，用低频轮询保证监听始终挂在当前 Pawn 上
+    -- 倍率监听：Pawn 可能晚于组件生成，且复活会换新 Pawn，用低频轮询保证监听始终挂在当前 Pawn 上
     if UGCGameSystem.IsServer() then
-        self.SpeedWatchTimer = UGCTimerUtility.CreateLuaTimer(SpeedWatchInterval, function()
+        self.SpeedWatchTimer = UGCTimerUtility.CreateLuaTimer(self.SpeedWatchInterval, function()
             self:BindSpeedWatch()
         end, true)
     end
@@ -263,7 +246,7 @@ end
 --     YXRunningMachineComponent.SuperClass.ReceiveTick(self, DeltaTime)
 -- end
 
---- 引擎回调：清理全部计时器、兜底解除控制锁定并解绑外显速度监听
+--- 引擎回调：清理全部计时器、兜底解除控制锁定并解绑倍率监听
 --- 执行端：双端可用
 function YXRunningMachineComponent:ReceiveEndPlay()
     -- 清理计时器
@@ -281,9 +264,9 @@ function YXRunningMachineComponent:ReceiveEndPlay()
     YXRunningMachineComponent.SuperClass.ReceiveEndPlay(self)
 end
 
--- ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐ 外显速度同步（仅服务端） ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
---- 同步外显速度与面板速度到 PlayerState（复制属性，UI 直接显示它们）
---- 唯一写入点：别处不要再写 PlayerCurSpeed / PlayerPanelSpeed
+-- ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐ 面板速度同步（仅服务端） ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
+--- 同步面板速度到 PlayerState（复制属性，UI 直接显示它）
+--- 唯一写入点：别处不要再写 PlayerPanelSpeed
 --- 执行端：仅服务端
 function YXRunningMachineComponent:SyncDisplaySpeed()
     if not UGCGameSystem.IsServer() then
@@ -295,18 +278,11 @@ function YXRunningMachineComponent:SyncDisplaySpeed()
         return
     end
 
-    local Pawn = self:GetOwnerPawn()
-    local Scale = 0
-    if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
-        Scale = tonumber(UGCAttributeSystem.GetGameAttributeValue(Pawn, CoreSpeedAttrName)) or 0
-    end
-
-    PlayerState.PlayerCurSpeed = YXRunningMachineComponent.CalcDisplaySpeed(Scale)
     -- 面板速度复制属性只用于显示（float 精度有限），权威值是组件里的 self.PanelSpeed
-    PlayerState.PlayerPanelSpeed = self.PanelSpeed or InitPanelSpeed
+    PlayerState.PlayerPanelSpeed = self.PanelSpeed or self.InitPanelSpeed
 end
 
---- 把核心倍率属性的变化监听挂到当前 Pawn 上（Pawn 换了要重挂），挂上后立即同步一次外显速度
+--- 把核心倍率属性的变化监听挂到当前 Pawn 上（Pawn 换了要重挂），挂上后立即推一次倍率
 --- 执行端：仅服务端
 function YXRunningMachineComponent:BindSpeedWatch()
     if not UGCGameSystem.IsServer() then
@@ -320,7 +296,7 @@ function YXRunningMachineComponent:BindSpeedWatch()
 
     self:UnbindSpeedWatch()
     self.SpeedWatchPawn = Pawn
-    self.SpeedWatchDelegate = UGCAttributeSystem.AddGameAttributeChangedDelegate(Pawn, CoreSpeedAttrName, function()
+    self.SpeedWatchDelegate = UGCAttributeSystem.AddGameAttributeChangedDelegate(Pawn, self.CoreSpeedAttrName, function()
         -- 任何来源改属性（跑步机每步 / GM / 购买 / 道具）都重算外显
         self:SyncDisplaySpeed()
     end)
@@ -334,7 +310,7 @@ end
 function YXRunningMachineComponent:UnbindSpeedWatch()
     if self.SpeedWatchPawn ~= nil and self.SpeedWatchDelegate ~= nil
         and UGCObjectUtility.IsObjectValid(self.SpeedWatchPawn) then
-        UGCAttributeSystem.RemoveGameAttributeChangedDelegate(self.SpeedWatchPawn, CoreSpeedAttrName, self.SpeedWatchDelegate)
+        UGCAttributeSystem.RemoveGameAttributeChangedDelegate(self.SpeedWatchPawn, self.CoreSpeedAttrName, self.SpeedWatchDelegate)
     end
     self.SpeedWatchPawn = nil
     self.SpeedWatchDelegate = nil
@@ -345,14 +321,14 @@ end
 --- 执行端：双端可用
 ---@return table|nil 配置表数据，加载失败返回 nil
 function YXRunningMachineComponent:GetRunningMachineConfig()
-    if RunningMachineConfig == nil then
-        RunningMachineConfig = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(RunningMachineTablePath))
-        if RunningMachineConfig == nil and not ConfigLoadFailedLog then
-            ConfigLoadFailedLog = true
+    if self.RunningMachineConfig == nil then
+        self.RunningMachineConfig = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(self.RunningMachineTablePath))
+        if self.RunningMachineConfig == nil and not self.ConfigLoadFailedLog then
+            self.ConfigLoadFailedLog = true
             ugcprint("[YXRunningMachineComponent] 加载表失败: YX_RunningMachineTable")
         end
     end
-    return RunningMachineConfig
+    return self.RunningMachineConfig
 end
 
 --- 按 ID 取配置行（首次调用时建一次 ID → Row 索引，之后直接查表）
@@ -372,17 +348,17 @@ function YXRunningMachineComponent:GetConfigByID(InID)
     end
 
     -- 首次取行时建一次 ID -> Row 的索引，之后直接查表
-    if ConfigByID == nil then
-        ConfigByID = {}
+    if self.ConfigByID == nil then
+        self.ConfigByID = {}
         for _, Row in pairs(TableData) do
             local RowID = tonumber(Row.ID)
             if RowID ~= nil then
-                ConfigByID[RowID] = Row
+                self.ConfigByID[RowID] = Row
             end
         end
     end
 
-    local Row = ConfigByID[ID]
+    local Row = self.ConfigByID[ID]
     if Row == nil then
         -- 打印表内可用ID：跑步机ID没配（读到0）或配错时，一眼能看出该填什么
         ugcprint("[YXRunningMachineComponent] 表中未配置ID: " .. tostring(InID) .. ", 表内可用ID: " .. self:GetConfiguredIDText())
@@ -394,12 +370,12 @@ end
 --- 执行端：双端可用
 ---@return string ID 列表文本
 function YXRunningMachineComponent:GetConfiguredIDText()
-    if ConfigByID == nil then
+    if self.ConfigByID == nil then
         return "(空)"
     end
 
     local Texts = {}
-    for ID, _ in pairs(ConfigByID) do
+    for ID, _ in pairs(self.ConfigByID) do
         table.insert(Texts, tostring(ID))
     end
     if #Texts == 0 then
@@ -492,14 +468,14 @@ function YXRunningMachineComponent:GetStepInterval(Cfg)
         return 0
     end
 
-    local Scale = YXRunningMachineComponent.CalcSpeedScaleByPanelSpeed(self.PanelSpeed)
+    local Scale = self:CalcSpeedScaleByPanelSpeed(self.PanelSpeed)
     if Scale <= 0 then
-        return BaseStepInterval
+        return self.BaseStepInterval
     end
 
-    local Interval = BaseStepInterval / Scale
-    if Interval < MinStepInterval then
-        Interval = MinStepInterval
+    local Interval = self.BaseStepInterval / Scale
+    if Interval < self.MinStepInterval then
+        Interval = self.MinStepInterval
     end
     return Interval
 end
@@ -671,8 +647,8 @@ end
 --- 用一段时间窗口罩住抖动，期间 OnPawnLeave 一律忽略，避免重叠计数被误清
 --- 执行端：仅服务端
 function YXRunningMachineComponent:BeginSnapGuard()
-    local Now = GetServerTimeSeconds()
-    self.SnapGuardUntil = (Now ~= nil) and (Now + SnapGuardDuration) or nil
+    local Now = self:GetServerTimeSeconds()
+    self.SnapGuardUntil = (Now ~= nil) and (Now + self.SnapGuardDuration) or nil
 end
 
 --- 当前是否仍在传送屏蔽期内（屏蔽期内的 EndOverlap 一律忽略）
@@ -682,7 +658,7 @@ function YXRunningMachineComponent:IsSnapGuarded()
     if self.SnapGuardUntil == nil then
         return false
     end
-    local Now = GetServerTimeSeconds()
+    local Now = self:GetServerTimeSeconds()
     if Now == nil then
         return false
     end
@@ -714,13 +690,13 @@ end
 function YXRunningMachineComponent:StartSnapPin()
     self:StopSnapPin()
 
-    local Now = GetServerTimeSeconds()
+    local Now = self:GetServerTimeSeconds()
     if Now == nil then
         return
     end
-    self.SnapPinEndTime = Now + SnapPinDuration
+    self.SnapPinEndTime = Now + self.SnapPinDuration
 
-    self.SnapPinTimer = UGCTimerUtility.CreateLuaTimer(SnapPinInterval, function()
+    self.SnapPinTimer = UGCTimerUtility.CreateLuaTimer(self.SnapPinInterval, function()
         self:OnSnapPinTick()
     end, true)
 end
@@ -744,7 +720,7 @@ function YXRunningMachineComponent:OnSnapPinTick()
         return
     end
 
-    local Now = GetServerTimeSeconds()
+    local Now = self:GetServerTimeSeconds()
     if Now == nil or self.SnapPinEndTime == nil or Now >= self.SnapPinEndTime then
         self:StopSnapPin()
         return
@@ -760,7 +736,7 @@ function YXRunningMachineComponent:OnSnapPinTick()
     local DirX = (PawnLoc.X or 0) - (MachineLoc.X or 0)
     local DirY = (PawnLoc.Y or 0) - (MachineLoc.Y or 0)
     local Dist = math.sqrt(DirX * DirX + DirY * DirY)
-    if Dist <= SnapPinTolerance then
+    if Dist <= self.SnapPinTolerance then
         return
     end
 
@@ -796,7 +772,7 @@ function YXRunningMachineComponent:LockPawnControl(Pawn)
     end
 
     -- 禁用动作状态：计数 +1，bInterrupt 把正在进行的动作一起打断
-    for _, Tag in ipairs(GetBlockedStateTags()) do
+    for _, Tag in ipairs(self:GetBlockedStateTags()) do
         UGCPersistEffectSystem.SetDynamicStateDisabled(Pawn, Tag, true, true)
     end
 
@@ -824,7 +800,7 @@ function YXRunningMachineComponent:UnlockPawnControl(Pawn)
     end
     if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
         -- 配对减计数（bInterrupt 传 false）：只减回自己加的那一次，不动别的系统的禁用
-        for _, Tag in ipairs(GetBlockedStateTags()) do
+        for _, Tag in ipairs(self:GetBlockedStateTags()) do
             UGCPersistEffectSystem.SetDynamicStateDisabled(Pawn, Tag, false, false)
         end
     end
@@ -909,7 +885,7 @@ function YXRunningMachineComponent:MovePawnOutOfBox()
     DirX, DirY = DirX / Len, DirY / Len
 
     -- 距离：Box 在该方向上的半径 + 安全余量
-    local Dist = self:GetBoxRadiusAlong(Machine, DirX, DirY) + ExitExtraMargin
+    local Dist = self:GetBoxRadiusAlong(Machine, DirX, DirY) + self.ExitExtraMargin
 
     -- 传送会引发 overlap 抖动，开屏蔽期罩住 OnPawnLeave
     self:BeginSnapGuard()
@@ -1059,7 +1035,7 @@ function YXRunningMachineComponent:OnStep()
     local StepPanelSpeed = self:GetStepPanelSpeed(self.ActiveCfg)
     if StepPanelSpeed ~= 0 then
         -- 面板速度永久累加（组件实例字段，double 不丢精度），再重算倍率 Set 到 Pawn 上
-        self.PanelSpeed = (self.PanelSpeed or InitPanelSpeed) + StepPanelSpeed
+        self.PanelSpeed = (self.PanelSpeed or self.InitPanelSpeed) + StepPanelSpeed
         self:ApplySpeedScale(self.ActivePawn)
     end
 
@@ -1084,7 +1060,7 @@ end
 ---@param PC UGCPlayerController 目标玩家控制器
 ---@param DelegateName string PlayerState 上的委托字段名
 ---@param ... any 透传给委托的参数
-local function BroadcastToPlayerState(PC, DelegateName, ...)
+function YXRunningMachineComponent:BroadcastToPlayerState(PC, DelegateName, ...)
     if PC == nil then
         return
     end
@@ -1110,7 +1086,7 @@ function YXRunningMachineComponent:NotifyStep(StepPanelSpeed)
     -- IsLocalController 双端可用（不能用 GetLocalPlayerKey/GetLocalPlayerController：它们只在客户端生效，DS 上调用会刷环境错误）
     -- 主机（Listen Server）玩家：本机直接广播委托，不走 RPC
     if UGCPlayerControllerSystem.IsLocalController(PC) then
-        BroadcastToPlayerState(PC, "RunningMachineStepDelegate", StepPanelSpeed)
+        self:BroadcastToPlayerState(PC, "RunningMachineStepDelegate", StepPanelSpeed)
         return
     end
 
@@ -1144,7 +1120,7 @@ function YXRunningMachineComponent:NotifyRunningState(bRunning)
     end
     -- 主机玩家（Listen Server）：本机直接广播委托，不走 RPC
     if UGCPlayerControllerSystem.IsLocalController(PC) then
-        BroadcastToPlayerState(PC, "RunningMachineStateDelegate", bRunning)
+        self:BroadcastToPlayerState(PC, "RunningMachineStateDelegate", bRunning)
         return
     end
 
@@ -1229,8 +1205,8 @@ function YXRunningMachineComponent:ApplySpeedScale(Pawn)
         return false
     end
 
-    local Scale = YXRunningMachineComponent.CalcSpeedScaleByPanelSpeed(self.PanelSpeed)
-    UGCAttributeSystem.SetGameAttributeValue(Pawn, CoreSpeedAttrName, Scale)
+    local Scale = self:CalcSpeedScaleByPanelSpeed(self.PanelSpeed)
+    UGCAttributeSystem.SetGameAttributeValue(Pawn, self.CoreSpeedAttrName, Scale)
 
     -- 属性值可能没变（被钳制区间压住），属性变化委托不一定触发，这里显式同步一次
     self:SyncDisplaySpeed()
@@ -1253,7 +1229,7 @@ function YXRunningMachineComponent:AddPanelSpeed(Delta)
         return false
     end
 
-    local Target = (self.PanelSpeed or InitPanelSpeed) + D
+    local Target = (self.PanelSpeed or self.InitPanelSpeed) + D
     if Target < 0 then
         Target = 0
     end
@@ -1278,7 +1254,7 @@ function YXRunningMachineComponent:SetPanelSpeed(Value)
     self.PanelSpeed = Target
     self:ApplySpeedScale()
     ugcprint(string.format("[YXRunningMachineComponent] 面板速度=%.2f, 倍率=%.4f",
-        self.PanelSpeed, YXRunningMachineComponent.CalcSpeedScaleByPanelSpeed(self.PanelSpeed)))
+        self.PanelSpeed, self:CalcSpeedScaleByPanelSpeed(self.PanelSpeed)))
     return true
 end
 
@@ -1314,7 +1290,7 @@ function YXRunningMachineComponent:StartNewPawnCheck()
         return
     end
 
-    self.NewPawnCheckTimer = UGCTimerUtility.CreateLuaTimer(NewPawnCheckInterval, function()
+    self.NewPawnCheckTimer = UGCTimerUtility.CreateLuaTimer(self.NewPawnCheckInterval, function()
         self:CheckNewPawn()
     end, true)
 end
@@ -1353,11 +1329,11 @@ function YXRunningMachineComponent:IsPawnUsable(Pawn)
         return false
     end
 
-    if DeadTag == nil then
-        DeadTag = UGCGameplayTagSystem.RequestGameplayTag("PawnState.Dead")
+    if self.DeadTag == nil then
+        self.DeadTag = UGCGameplayTagSystem.RequestGameplayTag("PawnState.Dead")
     end
-    if DeadTag ~= nil and UGCGameplayTagSystem.IsValidTag(DeadTag) then
-        return not UGCPersistEffectSystem.HasDynamicState(Pawn, DeadTag)
+    if self.DeadTag ~= nil and UGCGameplayTagSystem.IsValidTag(self.DeadTag) then
+        return not UGCPersistEffectSystem.HasDynamicState(Pawn, self.DeadTag)
     end
     return true
 end
