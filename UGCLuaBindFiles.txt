@@ -1,4 +1,6 @@
 [LuaFiles]
+Script/Art/Room/Crowd.lua
+Script/Art/Room/professer.lua
 Script/Blueprint/Attributes/UGCAttributeGroup_Base.lua
 Script/Blueprint/Attributes/UGCAttributeGroup_Character.lua
 Script/Blueprint/Attributes/UGCGlobalDamageCalculation.lua
@@ -26,6 +28,9 @@ Script/Blueprint/Voxel/BP_SdfBrush.lua
 Script/Blueprint/Voxel/BP_SdfReturnRope.lua
 Script/Blueprint/Voxel/BP_SdfTerrain.lua
 Script/Blueprint/YXBlueprint/Area/BP_Area_Base.lua
+Script/Blueprint/YXBlueprint/Audience/BP_Crowd_Base.lua
+Script/Blueprint/YXBlueprint/Audience/BP_Professer_Base.lua
+Script/Blueprint/YXBlueprint/DisplayTable/BP_DisplayTable_Base.lua
 Script/Blueprint/YXBlueprint/Egg/BP_Egg_Base.lua
 Script/Blueprint/YXBlueprint/Egg/BP_SpawnEggArea_Base.lua
 Script/Blueprint/YXBlueprint/RunningMachine/BP_RunningMachine_Base.lua
