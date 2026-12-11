@@ -48,11 +48,13 @@ Script/Common/YX_Res.lua
 Script/GameAttribute/game_attribute_type.lua
 Script/gamemode/Action_PlayerLeave.lua
 Script/gamemode/Action_SendEvent.lua
+Script/UI/BPWidget_AuthenticateProgress.lua
 Script/UI/BPWidget_CurSpeed.lua
 Script/UI/BPWidget_FloatText.lua
 Script/UI/BPWidget_InGame.lua
 Script/UI/BPWidget_IteractionButtons.lua
 Script/UI/BPWidget_PopupTips.lua
+Script/UI/BPWidget_ProfesserSign.lua
 Script/UI/BPWidget_ViewZooming.lua
 Script/UI/EnemyArrow/BP_EnemyArrowComponent.lua
 Script/UI/EnemyArrow/WBP_HTEnemyArrow.lua
