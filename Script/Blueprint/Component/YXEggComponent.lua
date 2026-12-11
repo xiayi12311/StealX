@@ -8,6 +8,9 @@
 -- 持有关系不在本组件里缓存：唯一真相是蛋自己同步的 HolderKey，需要时按 Key 反查（FindMyHeldEgg）。
 local YXEggComponent = {}
 
+-- 区域基类（类级查询：IsInLobby 按区域注册表判点，供「大厅内不放蛋」使用）
+local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
+
 -- 可调参数
 YXEggComponent.PickRange = 300          -- 拾取距离（以玩家为圆心）
 
@@ -359,9 +362,12 @@ function YXEggComponent:IsLocalPlayerHoldingEgg()
 end
 
 --- 供交互 UI 查询（本机玩家组件的，主机也适用）的交互状态
---- 返回值："PutIn"（鉴定展演中、产物已出现）/ "FinishHatch"（附近有自己的孵化完成蛋，等待完成鉴定）
+--- 返回值："Display"（抱着产物、站在展台里）/ "TakeFromTable"（站在有展品的展台里）/
+---         "PutIn"（鉴定展演中、产物已出现）/ "FinishHatch"（附近有自己的孵化完成蛋，等待完成鉴定）
 ---         / "Incubate"（已持有蛋且在自己领地内）
----         / "Drop"（已持有蛋）/ "Pick"（附近有可拾取蛋）/ "None"
+---         / "Drop"（已持有蛋、且不在大厅与自家领地内）
+---         / "None"（已持有蛋但身处大厅 → 大厅内不放蛋，按钮整体不显示）
+---         / "Pick"（附近有可拾取蛋）/ "None"
 --- 完成鉴定排在最前：手里正拿着别的蛋、身旁又有自己孵化完成的蛋时，优先提示去完成鉴定
 --- 执行端：仅客户端（主机 Listen Server 同样适用）
 ---@return string 交互状态枚举
@@ -370,6 +376,22 @@ function YXEggComponent:GetInteractionState()
     -- 早退会让主机玩家永远拿不到状态、交互按钮不显示。只按「是否本机玩家组件」判断即可。
     if not self:IsLocalPlayerComponent() then
         return "None"
+    end
+
+    -- 抱着产物：站在展台里就显示「展示」，否则什么都不显示（产物不能随手放下）
+    local HeldTreasure = self:FindMyHeldTreasure()
+    if HeldTreasure ~= nil then
+        local Table = self:FindNearbyDisplayTable()
+        if Table ~= nil and self:FindDisplayedTreasureOfTable(Table) == nil then
+            return "Display"
+        end
+        return "None"
+    end
+
+    -- 空手站在有展品的展台里 → 可以拿起
+    local TableUnderFeet = self:FindNearbyDisplayTable()
+    if TableUnderFeet ~= nil and self:FindDisplayedTreasureOfTable(TableUnderFeet) ~= nil then
+        return "TakeFromTable"
     end
 
     -- 鉴定展演：产物已生成、蛋已隐藏，等玩家收进展馆 → 只显示「收入展馆」
@@ -389,6 +411,10 @@ function YXEggComponent:GetInteractionState()
     if self:IsLocalPlayerHoldingEgg() then
         if self:IsLocalPlayerInOwnTerritory() then
             return "Incubate"
+        end
+        -- 大厅内不放蛋：手上有蛋进了大厅，整个交互按钮都不显示（野外区域照旧显示「放下」）
+        if self:IsLocalPlayerInLobby() then
+            return "None"
         end
         return "Drop"
     end
@@ -501,6 +527,25 @@ function YXEggComponent:IsLocalPlayerInOwnTerritory()
     end
 
     return Controller.YXTerritoryComponent:IsPlayerInOwnTerritory(UGCGameSystem.GetLocalPlayerKey(), PawnLoc)
+end
+
+--- 本机玩家当前是否在「大厅区域」范围内（AreaID = 0 的区域盒）
+--- 判定与区域系统同源（BP_Area_Base 的注册表 + 盒体判定），不另存一份坐标
+--- 执行端：仅客户端（主机 Listen Server 同样适用）
+---@return boolean 在大厅内为 true
+function YXEggComponent:IsLocalPlayerInLobby()
+    local Pawn = UGCGameSystem.GetLocalPlayerPawn()
+    if Pawn == nil or not UGCObjectUtility.IsObjectValid(Pawn) then
+        return false
+    end
+
+    local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
+    if PawnLoc == nil then
+        return false
+    end
+
+    -- 类级方法：IsInLobby 只读区域注册表，不依赖具体区域实例
+    return AreaBase:IsInLobby(PawnLoc) == true
 end
 
 -- ⭐ 放下（仅服务端）：把当前携带的蛋放回地面（回到 Free，任何玩家可再拾取）⭐
@@ -750,6 +795,255 @@ function YXEggComponent:TryEndHatchShowcase()
 
     if Egg:EndShowcase() then
         ugcprint("[YXEggComponent] 收入展馆：视角归位中，切换结束后销毁蛋")
+    end
+end
+
+-- ⭐ 产物携带 / 展台陈列 ⭐
+-- 客户端查状态决定按钮，服务端执行放置与拿起
+
+-- 宝物蓝图类路径（改宝物蓝图位置时同步改这里）
+YXEggComponent.TreasureClassPath = 'Asset/Blueprint/YXBlueprint/Treasure/BP_Treasure_Base.BP_Treasure_Base_C'
+-- 展台蓝图类路径
+YXEggComponent.DisplayTableClassPath = 'Asset/Blueprint/YXBlueprint/DisplayTable/BP_DisplayTable_Base.BP_DisplayTable_Base_C'
+-- 判断「展台上有没有产物」的距离（cm）：产物与摆放点距离小于它就归这个展台
+YXEggComponent.DisplayedTreasureRange = 200
+
+--- 按路径取类（缓存一次）
+--- 执行端：双端可用
+---@param ClassPath string 蓝图类路径
+---@return UClass|nil 加载失败返回 nil
+function YXEggComponent:GetClassByPath(ClassPath)
+    if self.PathClassCache == nil then
+        self.PathClassCache = {}
+    end
+
+    local Cached = self.PathClassCache[ClassPath]
+    if Cached ~= nil then
+        return Cached
+    end
+
+    local Class = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(ClassPath))
+    if Class == nil then
+        ugcprint("[YXEggComponent] 加载类失败: " .. tostring(ClassPath))
+        return nil
+    end
+
+    self.PathClassCache[ClassPath] = Class
+    return Class
+end
+
+--- 取场景内全部宝物（带 0.2s 缓存：交互 UI 每 0.1s 查一次）
+--- 执行端：双端可用
+---@return table|nil 宝物列表
+function YXEggComponent:GetTreasureList()
+    local Now = UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())
+    if Now ~= nil and self.TreasureListCache ~= nil
+        and (Now - (tonumber(self.TreasureListCacheTime) or -1000)) < (tonumber(self.EggListCacheInterval) or 0.2) then
+        return self.TreasureListCache
+    end
+
+    local Class = self:GetClassByPath(self.TreasureClassPath)
+    if Class == nil then
+        return nil
+    end
+
+    local List = UGCActorComponentUtility.GetAllActorsOfClass(UGCGameSystem.GetGameState(), Class)
+    self.TreasureListCache = List
+    self.TreasureListCacheTime = Now
+    return List
+end
+
+--- 取场景内全部展台（带 0.2s 缓存）
+--- 执行端：双端可用
+---@return table|nil 展台列表
+function YXEggComponent:GetDisplayTableList()
+    local Now = UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())
+    if Now ~= nil and self.DisplayTableListCache ~= nil
+        and (Now - (tonumber(self.DisplayTableListCacheTime) or -1000)) < (tonumber(self.EggListCacheInterval) or 0.2) then
+        return self.DisplayTableListCache
+    end
+
+    local Class = self:GetClassByPath(self.DisplayTableClassPath)
+    if Class == nil then
+        return nil
+    end
+
+    local List = UGCActorComponentUtility.GetAllActorsOfClass(UGCGameSystem.GetGameState(), Class)
+    self.DisplayTableListCache = List
+    self.DisplayTableListCacheTime = Now
+    return List
+end
+
+--- 本玩家正抱着的产物
+--- 执行端：双端可用
+---@return AActor|nil 抱着的产物，没有返回 nil
+function YXEggComponent:FindMyHeldTreasure()
+    local MyKey = self:GetOwnerPlayerKey()
+    if MyKey == nil or MyKey <= 0 then
+        return nil
+    end
+
+    local List = self:GetTreasureList()
+    if List == nil then
+        return nil
+    end
+
+    for _, Treasure in ipairs(List) do
+        if UGCObjectUtility.IsObjectValid(Treasure) and Treasure:IsHeldByKey(MyKey) then
+            return Treasure
+        end
+    end
+
+    return nil
+end
+
+--- 本玩家脚下（Box 内）最近的展台
+--- 执行端：双端可用
+---@return AActor|nil 站着的展台，没站在展台里返回 nil
+function YXEggComponent:FindNearbyDisplayTable()
+    local Pawn = self:GetOwnerPawn()
+    if Pawn == nil then
+        return nil
+    end
+
+    local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
+    if PawnLoc == nil then
+        return nil
+    end
+
+    local List = self:GetDisplayTableList()
+    if List == nil then
+        return nil
+    end
+
+    local Nearest, NearestDist = nil, nil
+    for _, Table in ipairs(List) do
+        if UGCObjectUtility.IsObjectValid(Table) and Table:IsPawnInsideBox(Pawn) then
+            local Dist = 0
+            local TableLoc = UGCActorComponentUtility.GetActorLocation(Table)
+            if TableLoc ~= nil then
+                local DX = TableLoc.X - PawnLoc.X
+                local DY = TableLoc.Y - PawnLoc.Y
+                local DZ = TableLoc.Z - PawnLoc.Z
+                Dist = DX * DX + DY * DY + DZ * DZ
+            end
+
+            if Nearest == nil or Dist < NearestDist then
+                Nearest, NearestDist = Table, Dist
+            end
+        end
+    end
+
+    return Nearest
+end
+
+--- 取展台上的产物（没有返回 nil）
+--- 执行端：双端可用
+---@param Table AActor 展台
+---@return AActor|nil 摆在展台上的产物
+function YXEggComponent:FindDisplayedTreasureOfTable(Table)
+    if Table == nil or not UGCObjectUtility.IsObjectValid(Table) then
+        return nil
+    end
+
+    local TableLoc = Table:GetDisplayLocation()
+    if TableLoc == nil then
+        return nil
+    end
+
+    local List = self:GetTreasureList()
+    if List == nil then
+        return nil
+    end
+
+    local Range = tonumber(self.DisplayedTreasureRange) or 200
+    for _, Treasure in ipairs(List) do
+        if UGCObjectUtility.IsObjectValid(Treasure) and Treasure:IsPlaced() then
+            local Loc = UGCActorComponentUtility.GetActorLocation(Treasure)
+            if Loc ~= nil then
+                local DX = Loc.X - TableLoc.X
+                local DY = Loc.Y - TableLoc.Y
+                local DZ = Loc.Z - TableLoc.Z
+                if (DX * DX + DY * DY + DZ * DZ) <= (Range * Range) then
+                    return Treasure
+                end
+            end
+        end
+    end
+
+    return nil
+end
+
+--- 展示：把手里抱着的产物摆到脚下的展台上
+--- 执行端：仅服务端
+function YXEggComponent:TryDisplayTreasure()
+    if not UGCGameSystem.IsServer() then
+        return
+    end
+    if not self:PassActionInterval() then
+        ugcprint("[YXEggComponent] 操作过于频繁，忽略本次展示")
+        return
+    end
+
+    local Treasure = self:FindMyHeldTreasure()
+    if Treasure == nil then
+        ugcprint("[YXEggComponent] 当前没有抱着产物，无法展示")
+        return
+    end
+
+    local Table = self:FindNearbyDisplayTable()
+    if Table == nil then
+        ugcprint("[YXEggComponent] 没有站在展台范围内，无法展示")
+        return
+    end
+
+    -- 一个展台只摆一件：摆放点重合会互相穿插
+    if self:FindDisplayedTreasureOfTable(Table) ~= nil then
+        ugcprint("[YXEggComponent] 这个展台已经有展品了")
+        return
+    end
+
+    if Treasure:PlaceOnTable(Table) then
+        ugcprint("[YXEggComponent] 已把产物摆到展台")
+    end
+end
+
+--- 拿起：把站着的展台上的产物抱起来
+--- 执行端：仅服务端
+function YXEggComponent:TryTakeFromTable()
+    if not UGCGameSystem.IsServer() then
+        return
+    end
+    if not self:PassActionInterval() then
+        ugcprint("[YXEggComponent] 操作过于频繁，忽略本次拿起")
+        return
+    end
+
+    local Table = self:FindNearbyDisplayTable()
+    if Table == nil then
+        ugcprint("[YXEggComponent] 没有站在展台范围内，无法拿起")
+        return
+    end
+
+    local Treasure = self:FindDisplayedTreasureOfTable(Table)
+    if Treasure == nil then
+        ugcprint("[YXEggComponent] 这个展台上没有展品")
+        return
+    end
+
+    local Pawn = self:GetOwnerPawn()
+    if Pawn == nil then
+        return
+    end
+
+    -- 手里已经抱着别的产物就不拿了（一双手只抱一个）
+    if self:FindMyHeldTreasure() ~= nil then
+        ugcprint("[YXEggComponent] 手里已经抱着产物，无法再拿")
+        return
+    end
+
+    if Treasure:PickUpByPawn(Pawn) then
+        ugcprint("[YXEggComponent] 已从展台拿起产物")
     end
 end
 

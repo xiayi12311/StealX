@@ -1,4 +1,5 @@
 ---@class BPWidget_IteractionButtons_C:UUserWidget
+---@field Button_Display UButton
 ---@field Button_Drop UButton
 ---@field Button_FinishAuthenticate UButton
 ---@field Button_Incubate UButton
@@ -6,6 +7,7 @@
 ---@field Button_SdfRope UButton
 ---@field Button_Steal UButton
 ---@field Button_StopRunning UButton
+---@field Button_Take UButton
 ---@field ProgressBar_Pick UProgressBar
 ---@field Text_SdfRope UTextBlock
 ---@field WidgetSwitcher_PickDrop UWidgetSwitcher
@@ -14,11 +16,14 @@ local BPWidget_IteractionButtons = { bInitDoOnce = false }
 local Rope = UGCGameSystem.UGCRequire("Script.Common.SdfRope")
 -- 交互按钮 UI：控制蛋的拾取、放下、孵化与完成鉴定
 --   WidgetSwitcher_PickDrop：index 0 = 偷取(pick)，index 1 = 放下(drop)，index 2 = 孵化(incubate)，
---                            index 3 = 完成鉴定(finish hatch)，index 4 = 收入展馆(put in)
+--                            index 3 = 完成鉴定(finish hatch)，index 4 = 收入展馆(put in)，
+--                            index 5 = 展示(display)，index 6 = 拿起(take)
+--   抱着产物站在展台里 → 显示 展示（把产物摆到展台上）；站在有展品的展台里 → 显示 拿起；
 --   鉴定展演中（相机已拉到蛋前、产物还没出） → 不显示按钮；
---   产物已出现、等玩家收进展馆 → 显示 收入展馆（点它只把相机归位）；
+--   产物已出现、等玩家收进展馆 → 显示 收入展馆（点它相机归位并把产物抱起来）；
 --   附近有自己孵化完成、等待领取的蛋 → 显示 完成鉴定（优先级最高，点它蛋消失并孵出宠物）；
---   持有蛋且在自己领地内 → 显示 孵化；持有蛋但不在自己的领地内 → 显示 放下；
+--   持有蛋且在自己领地内 → 显示 孵化；持有蛋但在野外区域 → 显示 放下；
+--   持有蛋且身处大厅区域 → 不显示任何按钮（大厅内不放蛋）；
 --   未持有且附近有可拾取的蛋 → 显示 偷取；都没有 → 折叠
 --   长按 pick 满 HoldDuration 秒才真正拾取，ProgressBar_Pick 显示长按进度
 --   返程绳按钮为点按：点击即请求返程，上升中点击即松手
@@ -67,6 +72,8 @@ function BPWidget_IteractionButtons:LuaInit()
 	self.Button_Incubate.OnClicked:Add(self.Button_Incubate_OnClicked, self);
 	self.Button_FinishAuthenticate.OnClicked:Add(self.Button_FinishAuthenticate_OnClicked, self);
 	self.Button_PutIn.OnClicked:Add(self.Button_PutIn_OnClicked, self);
+	self.Button_Display.OnClicked:Add(self.Button_Display_OnClicked, self);
+	self.Button_Take.OnClicked:Add(self.Button_Take_OnClicked, self);
 	self.Button_StopRunning.OnClicked:Add(self.Button_StopRunning_OnClicked, self);
 	-- [Editor Generated Lua] BindingEvent End;
 	self.bHoldingPick = false
@@ -109,13 +116,25 @@ function BPWidget_IteractionButtons:Button_FinishAuthenticate_OnClicked()
 	local GameState = UGCGameSystem.GetGameState()
 	GameState.YX_RPCComponent:SendToServerWithKey("C2S_FinishHatchEgg")
 end
--- 「收入展馆」按钮：只把展演相机与视角归位，产物留在原地
+-- 「收入展馆」按钮：把展演相机归位，并把产物抱起来
 function BPWidget_IteractionButtons:Button_PutIn_OnClicked()
 	local controller = self:GetInteractionController()
 	local eggComponent = controller and controller.YXEggComponent
 	if UE.IsValid(eggComponent) then
 		eggComponent:StopHatchShowcase()
 	end
+end
+-- 「展示」按钮：把手里的产物摆到脚下的展台上
+function BPWidget_IteractionButtons:Button_Display_OnClicked()
+	ugcprint("[BPWidget_IteractionButtons] 点击展示按钮")
+	local GameState = UGCGameSystem.GetGameState()
+	GameState.YX_RPCComponent:SendToServerWithKey("C2S_DisplayTreasure")
+end
+-- 「拿起」按钮：把脚下展台上的产物抱起来
+function BPWidget_IteractionButtons:Button_Take_OnClicked()
+	ugcprint("[BPWidget_IteractionButtons] 点击拿起按钮")
+	local GameState = UGCGameSystem.GetGameState()
+	GameState.YX_RPCComponent:SendToServerWithKey("C2S_TakeFromTable")
 end
 -- 「离开」按钮：请求服务端停止跑步（停止时服务端会解锁移动并把玩家移出 Box）
 function BPWidget_IteractionButtons:Button_StopRunning_OnClicked()
@@ -191,7 +210,13 @@ function BPWidget_IteractionButtons:RefreshState()
 			or ESlateVisibility.Collapsed)
 	end
 	local State = self:GetInteractionState()
-	if State == "PutIn" then
+	if State == "Display" then
+		self.WidgetSwitcher_PickDrop:SetActiveWidgetIndex(5)
+		self.WidgetSwitcher_PickDrop:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
+	elseif State == "TakeFromTable" then
+		self.WidgetSwitcher_PickDrop:SetActiveWidgetIndex(6)
+		self.WidgetSwitcher_PickDrop:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
+	elseif State == "PutIn" then
 		self.WidgetSwitcher_PickDrop:SetActiveWidgetIndex(4)
 		self.WidgetSwitcher_PickDrop:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
 	elseif State == "FinishHatch" then
