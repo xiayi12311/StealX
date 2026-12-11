@@ -4,6 +4,8 @@ local UGCPlayerPawn = {
     -- 第三人称转身速度（度/秒）；第一人称角色 Yaw 硬跟镜头，不使用该速率
     MoveOrientRotationRate = 720,
 }
+local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
+local WorldGuideCompletion = UGCGameSystem.UGCRequire("Script.Common.WorldGuideCompletion")
  
 function UGCPlayerPawn:ReceiveBeginPlay()
     UGCPlayerPawn.SuperClass.ReceiveBeginPlay(self)
@@ -21,7 +23,7 @@ function UGCPlayerPawn:ReceiveBeginPlay()
     if UGCGameSystem.IsServer() then
         self:InitInServer()
     else
-        -- self:OnRep_CoverAllAvatarMeshInfo()
+        NewGuide.OnPawnReady(self)
     end
 
     UGCAttributeSystem.AddGameAttributeChangedDelegate(self, "UGCGeneralMoveSpeedScale", function()
@@ -103,11 +105,23 @@ function UGCPlayerPawn:ReceiveEndPlay()
 end
 --]]
 
---[[
-function UGCPlayerPawn:GetAvailableServerRPlayerControllers()
-    return
+function UGCPlayerPawn:GetAvailableServerRPCs()
+    return "RPC_RequestWorldGuideGoal"
 end
---]]
+
+-- C2S 仅上报关卡路线和到达轮次。身份取自 RPC 所属 Pawn，目标和距离由专服复核。
+function UGCPlayerPawn:RPC_RequestWorldGuideGoal(route, runId)
+    if not UGCGameSystem.IsServer() then return end
+    local now = UGCGameSystem.GetTimeSeconds(self)
+    if now < (self.WorldGuideRequestAt or 0) then return end
+    self.WorldGuideRequestAt = now + 0.15
+    local bAccepted, reason = WorldGuideCompletion.ReceiveArrival(route, self, runId)
+    if not bAccepted and now >= (self.WorldGuideRejectLogAt or 0) then
+        self.WorldGuideRejectLogAt = now + 3
+        print(string.format("[WorldGuide] goal_rejected player=%s run=%s reason=%s",
+            tostring(UGCGameSystem.GetPlayerKeyByPlayerPawn(self)), tostring(runId), tostring(reason)))
+    end
+end
 
 function UGCPlayerPawn:GetReplicatedProperties()
     return

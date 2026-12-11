@@ -9,6 +9,7 @@
 -- 刷新语义：同一轮调用中先生成新的，再清掉本点位上一轮留下的蛋，反复调用不会越叠越多。
 -- 放下规则：本点位生成的蛋，若在「AreaID 对应的区域」内被放下 → 传回原生成点；在区域外放下则留在原地。
 local BP_SpawnEggArea_Base = {}
+local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
 
 -- 蛋表路径（与 BP_Egg_Base 共用同一张表）
 BP_SpawnEggArea_Base.EggTablePath = 'Asset/Data/Table/YX_EggTable.YX_EggTable'
@@ -218,6 +219,7 @@ function BP_SpawnEggArea_Base:SpawnEggByAreaID()
     -- 记录出生信息（仅服务端，不需要同步）：放下时若在对应区域内，蛋会传回这个位置
     Egg.EggSpawnArea = self
     Egg.EggSpawnLocation = SpawnLoc
+    NewGuide.Notify("egg",Egg)
 
     ugcprint("[BP_SpawnEggArea_Base] 生成蛋：AreaID=" .. tostring(self.AreaID)
         .. " TypeID=" .. tostring(TypeID) .. " Name=" .. tostring(Row.Name))

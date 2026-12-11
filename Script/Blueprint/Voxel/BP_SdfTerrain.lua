@@ -65,6 +65,7 @@ local BP_SdfTerrain = {}
 
 local Runtime = UGCGameSystem.UGCRequire("Script.Common.SdfTerrainRuntime")
 local Rope = UGCGameSystem.UGCRequire("Script.Common.SdfRope")
+local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
 local hitQueueInterval = 0.01
 local workFrameInterval = 0.001
 local historyRequestInterval = 0.25
@@ -109,7 +110,7 @@ function BP_SdfTerrain:OnSdfPawnEntered(box, pawn, otherComponent, bodyIndex, bF
     if not owner or owner <= 0 then return end
     local gameState = UGCGameSystem.GetGameState()
     if UE.IsValid(gameState) then
-        gameState:GetVoxelPawnEnteredTrigger():Broadcast(owner, pawn)
+        gameState:GetVoxelPawnEnteredTrigger():Broadcast(owner, pawn, self)
     end
 
     if not self.bEnableReturnRope then return end
@@ -130,11 +131,14 @@ function BP_SdfTerrain:OnSdfPawnEntered(box, pawn, otherComponent, bodyIndex, bF
     if feet < top-math.max(10,math.abs(velocity.Z)*0.12) or feet > top+10 then return end
     local ropeContact = Vector.New(contact.X,contact.Y,top)
     -- 触发点落在已有绳的触发盒内就直接复用，绳索保留到区域刷新才销毁。
-    if Rope.FindReusable(self,ropeContact,transform,extent) then
+    local existing = Rope.FindReusable(self,ropeContact,transform,extent)
+    if existing then
+        NewGuide.Notify("rope",existing,owner)
         print(string.format("[SdfRopeSpawn] player=%d result=reused",owner))
         return
     end
-    local bCreated, reason = Rope.Create(self,pawn,ropeContact,transform,extent)
+    local bCreated, reason, actor = Rope.Create(self,pawn,ropeContact,transform,extent)
+    if bCreated then NewGuide.Notify("rope",actor,owner) end
     print(string.format("[SdfRopeSpawn] player=%d result=%s",owner,bCreated and "created" or (reason or "rejected")))
 end
 
@@ -348,6 +352,15 @@ function BP_SdfTerrain:SubtractBrush(shapes, hitPoint, hitNormal, swing, vertexD
     if not UGCGameSystem.IsServer() or not self:HasAuthority() then return false end
     local state = self.SdfRuntime
     if not state then return false end
+    -- 区域外只发瞬时表面特效，不占用命中序号。直接传入形状时以首个中心为准。
+    local point = hitPoint or (shapes and shapes[1] and shapes[1].center)
+    if not Runtime.IsDigPointAllowed(state, point) then
+        if Runtime.IsValidShovelContact(point, hitNormal) then
+            self:BroadcastSdfDigEffect({x=point.X, y=point.Y, z=point.Z,
+                nx=hitNormal.X, ny=hitNormal.Y, nz=hitNormal.Z, bInterior=false}, false)
+        end
+        return false, "outside_dig_region"
+    end
     return Runtime.Subtract(state, shapes, hitPoint, hitNormal, swing, vertexDamage, profile)
 end
 

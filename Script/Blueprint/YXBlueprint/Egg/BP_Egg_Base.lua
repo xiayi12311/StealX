@@ -17,6 +17,7 @@
 --                 才兑现成宠物（蛋此时不可拾取、不可再次孵化）
 --   Showcase(4)   展演中：产物已生成、蛋已隐藏，等玩家点「收入展馆」把视角归位后再销毁
 local BP_Egg_Base = {}
+local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
 
 -- 蛋状态常量
 BP_Egg_Base.STATE_FREE = 0
@@ -159,6 +160,7 @@ function BP_Egg_Base:ReceiveEndPlay()
     self:StopHatchTimer()
     self:StopShowcaseTimer()
     self:SetHolderKey(0)
+    if UGCGameSystem.IsServer() and self.EggSpawnArea then NewGuide.Notify("lost",self,self.EggSpawnArea) end
     -- 蛋在孵化途中被销毁（清场 / 重开 / 玩家离开）：围观教授必须一并清掉，不能残留在场上
     self:ClearIncubateProfessers()
     BP_Egg_Base.SuperClass.ReceiveEndPlay(self)
@@ -760,15 +762,25 @@ function BP_Egg_Base:PickUpByPawn(Pawn)
         return false
     end
 
-    -- 附着到玩家，并把蛋摆到头顶位置
-    UGCActorComponentUtility.AttachToActor(self, Pawn, 0, 0, 0, "")
+    -- ⚠️ 顺序很重要：**先把蛋摆到头顶，再附着**（KeepWorld）。
+    -- 反过来（先 Attach 再 SetActorLocation）时，附着关系复制给客户端的是「附着那一刻」的相对变换(0,0,0)，
+    -- 随后那次位移不会跟着复制，客户端就会看到蛋贴在角色原点而不是头顶（产物那边实测过这个症状）。
     local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
     if PawnLoc then
         UGCActorComponentUtility.SetActorLocation(self, Vector.New(PawnLoc.X, PawnLoc.Y, PawnLoc.Z + (tonumber(self.CarryOffsetZ) or 100)))
     end
 
+    -- KeepWorld(1)：附着瞬间保持世界变换，于是相对变换正好是「角色头顶」
+    UGCActorComponentUtility.AttachToActor(self, Pawn, 1, 1, 1, "")
+
     self:SetHolderKey(HolderKey)
     self:SetState(self.STATE_HELD)
+    NewGuide.Notify("egg",self,HolderKey)
+
+    local NowLoc = UGCActorComponentUtility.GetActorLocation(self)
+    ugcprint(string.format("[BP_Egg_Base] 蛋已被拾取 HolderKey=%s 位置=(%.0f,%.0f,%.0f)",
+        tostring(HolderKey),
+        NowLoc and NowLoc.X or -1, NowLoc and NowLoc.Y or -1, NowLoc and NowLoc.Z or -1))
 
     return true
 end
@@ -809,9 +821,8 @@ function BP_Egg_Base:DropByPawn(Pawn, bSkipSettle)
 
     -- 落点结算：在「AreaID 对应的区域」内放下 → 传回原生成点；区域外留在原地
     -- 关卡里手摆的蛋没有生成点，SettleDroppedEgg 会直接跳过
-    if not bSkipSettle then
-        self:SettleDroppedEgg()
-    end
+    if not bSkipSettle then self:SettleDroppedEgg() end
+    NewGuide.Notify(bSkipSettle and "lost" or "egg",self,bSkipSettle and self.EggSpawnArea or nil)
 end
 
 -- ⭐ 落点结算（唯一对外接口，仅服务端）⭐
@@ -857,6 +868,7 @@ function BP_Egg_Base:ReleaseInPlace()
 
     -- 落点结算：同区域回生成点，跨区域留原地
     self:SettleDroppedEgg()
+    NewGuide.Notify("egg",self)
 end
 
 -- ⭐ 孵蛋围观教授（仅服务端）：孵化开始时在蛋周围环绕生成，孵化结束/蛋销毁时清理 ⭐
@@ -1118,6 +1130,9 @@ function BP_Egg_Base:SpawnPet()
         end
     end
 
+    -- 记下来：后面「收入展馆」要把它交到玩家手里抱着
+    self.HatchedTreasure = Pet
+
     ugcprint("[BP_Egg_Base] 生成宝物 Scale=" .. tostring(Scale) .. " Yaw=" .. tostring(Yaw) .. " OwnerKey=" .. tostring(self.IncubateOwnerKey)
         .. " TreasurePath=" .. tostring(TreasurePath) .. " Pet=" .. tostring(Pet))
 
@@ -1353,6 +1368,7 @@ function BP_Egg_Base:BlendViewBackToPawn()
 end
 
 --- 清掉 ViewTarget 覆盖（此时视角已经回到角色身上，清掉不会跳）
+--- ⚠️ TargetActor 不能传 nil：API 内部会先校验 TargetActor，nil 直接报 'TargetActor is not valid' 并中断调用
 --- 执行端：仅服务端
 function BP_Egg_Base:ClearShowcaseView()
     if not UGCGameSystem.IsServer() then
@@ -1365,7 +1381,8 @@ function BP_Egg_Base:ClearShowcaseView()
         return
     end
 
-    UGCPlayerPawnSystem.SetUpSubViewTargetServer(Pawn, false, nil, 0)
+    -- bSetUp=false 表示撤销覆盖；TargetActor 仍要塞角色本体，传 nil 会被 API 拒掉
+    UGCPlayerPawnSystem.SetUpSubViewTargetServer(Pawn, false, Pawn, 0)
 end
 
 --- 回滚：平滑切回角色并立刻解锁（产物生成失败时用，不需要等过渡结束）
@@ -1380,6 +1397,32 @@ function BP_Egg_Base:RestoreShowcaseView()
         self:ClearShowcaseView()
     end
     self:SetOwnerControlLock(false)
+end
+
+--- 把本蛋产出的产物交给孵化主人抱着
+--- 执行端：仅服务端
+---@return boolean 抱起成功为 true
+function BP_Egg_Base:GiveTreasureToOwner()
+    if not UGCGameSystem.IsServer() then
+        return false
+    end
+
+    local Treasure = self.HatchedTreasure
+    if Treasure == nil or not UGCObjectUtility.IsObjectValid(Treasure) then
+        return false
+    end
+
+    if Treasure.PickUpByPawn == nil then
+        return false
+    end
+
+    local OwnerKey = tonumber(self.IncubateOwnerKey) or 0
+    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(OwnerKey)
+    if Pawn == nil or not UGCObjectUtility.IsObjectValid(Pawn) then
+        return false
+    end
+
+    return Treasure:PickUpByPawn(Pawn) == true
 end
 
 --- 停止收尾计时器（视角归位后销毁蛋用）
@@ -1411,6 +1454,9 @@ function BP_Egg_Base:EndShowcase()
     -- 归位同样走一次平滑切换；过渡期间不解锁，避免镜头还在飞玩家就能操作
     local bBlending = self:BlendViewBackToPawn()
 
+    -- 顺手把产物交到玩家手里抱着（镜头飞回去的同一时间抱起来，落地时正好拿在手上）
+    self:GiveTreasureToOwner()
+
     local Blend = tonumber(self.ShowcaseBlendTime) or 0.6
     self:StopShowcaseTimer()
     if Blend <= 0 or not bBlending then
@@ -1422,9 +1468,10 @@ function BP_Egg_Base:EndShowcase()
 
     self.ShowcaseTimer = UGCTimerUtility.CreateLuaTimer(Blend, function()
         self.ShowcaseTimer = nil
+        -- 先解锁：后面任何一步出错都不能把玩家锁在原地
+        self:SetOwnerControlLock(false)
         -- 过渡结束：视角已经回到角色身上，这时清覆盖不会跳
         self:ClearShowcaseView()
-        self:SetOwnerControlLock(false)
         if UGCObjectUtility.IsObjectValid(self) then
             UGCActorComponentUtility.DestroyActor(self)
         end

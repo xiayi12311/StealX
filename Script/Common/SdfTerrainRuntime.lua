@@ -68,6 +68,10 @@ function Runtime.Create(actor)
     assert(UE.IsValid(chunkClass) and UE.IsValid(componentClass), "SDF terrain mesh classes unavailable")
     local grid = Grid.Create(actor.CellsX, actor.CellsY, actor.CellsZ, actor.CellSizeCm,
         Runtime.GetSurfaceMask(actor), actor.bEnableSdfInterpolation)
+    if actor.bEnableDigRegion == true then
+        grid.digRegion = Grid.CreateDigRegion(grid, actor.DigRegionCellsX, actor.DigRegionCellsY, actor.DigRegionCellsZ,
+            actor.DigRegionOffsetX, actor.DigRegionOffsetY, actor.DigRegionOffsetZ)
+    end
     local bIsServer = UGCGameSystem.IsServer()
     local bRenderMeshes = not bIsServer
     local bVertexHealthEnabled = actor.bEnableVertexHealth == true
@@ -387,6 +391,19 @@ function Runtime.ToLocal(state, worldPoint)
     local localPoint = KismetMathLibrary.InverseTransformLocation(state.actor:GetTransform(),
         Vector.New(worldPoint.X, worldPoint.Y, worldPoint.Z))
     return {X=localPoint.X, Y=localPoint.Y, Z=localPoint.Z}
+end
+
+-- 命中判定使用地形局部厘米坐标，容差仅用于抵消世界坐标变换的浮点误差。
+function Runtime.IsDigPointAllowed(state, worldPoint)
+    local region = state.grid.digRegion
+    if not region then return true end
+    if region.bEmpty or not Grid.IsFiniteVector(worldPoint) then return false end
+    local point = Runtime.ToLocal(state, worldPoint)
+    local lower, upper = region.lower, region.upper
+    local tolerance = 0.01
+    return point.X >= lower[1] - tolerance and point.X <= upper[1] + tolerance
+        and point.Y >= lower[2] - tolerance and point.Y <= upper[2] + tolerance
+        and point.Z >= lower[3] - tolerance and point.Z <= upper[3] + tolerance
 end
 
 -- A cut wall can face upwards. It is part of the original surface only on an enabled outer plane.

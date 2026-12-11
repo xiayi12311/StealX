@@ -27,6 +27,9 @@ Script/Blueprint/UGCPlayerState.lua
 Script/Blueprint/Voxel/BP_SdfBrush.lua
 Script/Blueprint/Voxel/BP_SdfReturnRope.lua
 Script/Blueprint/Voxel/BP_SdfTerrain.lua
+Script/Blueprint/WorldGuide/BP_NewPlayerGuide.lua
+Script/Blueprint/WorldGuide/BP_WorldGuideDisplay.lua
+Script/Blueprint/WorldGuide/BP_WorldGuideRoute.lua
 Script/Blueprint/YXBlueprint/Area/BP_Area_Base.lua
 Script/Blueprint/YXBlueprint/Area/BP_Area_Field.lua
 Script/Blueprint/YXBlueprint/Area/BP_Area_Lobby.lua
@@ -38,6 +41,7 @@ Script/Blueprint/YXBlueprint/Egg/BP_SpawnEggArea_Base.lua
 Script/Blueprint/YXBlueprint/RunningMachine/BP_RunningMachine_Base.lua
 Script/Blueprint/YXBlueprint/Territory/BP_Territory_Base.lua
 Script/Blueprint/YXBlueprint/Treasure/BP_Treasure_Base.lua
+Script/Common/NewPlayerGuide.lua
 Script/Common/SdfRope.lua
 Script/Common/SdfTerrainGrid.lua
 Script/Common/SdfTerrainRuntime.lua
@@ -46,6 +50,10 @@ Script/Common/ue_enum_custom.lua
 Script/Common/ue_struct_custom.lua
 Script/Common/VectorHelper.lua
 Script/Common/VoxelMineMesh.lua
+Script/Common/WorldGuideCompletion.lua
+Script/Common/WorldGuideGraph.lua
+Script/Common/WorldGuideMonitor.lua
+Script/Common/WorldGuideRouting.lua
 Script/Common/YX_Res.lua
 Script/GameAttribute/game_attribute_type.lua
 Script/gamemode/Action_PlayerLeave.lua
@@ -64,6 +72,8 @@ Script/UI/BPWidget_ViewZooming.lua
 Script/UI/EnemyArrow/BP_EnemyArrowComponent.lua
 Script/UI/EnemyArrow/WBP_HTEnemyArrow.lua
 Script/UI/RopeGuardianArrow.lua
+Script/UI/WorldGuideDisplay.lua
+Script/UI/WorldGuideMarkers.lua
 Script/UI/YX_GMUI.lua
 [AssetRoots]
 ../../../ShadowTrackerExtra/UGCProjects/StealX/Asset|/StealX/Asset
