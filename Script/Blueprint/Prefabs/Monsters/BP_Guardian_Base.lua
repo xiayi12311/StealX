@@ -1,4 +1,5 @@
 ---@class BP_Guardian_Base_C:BP_GenericMonster_Base_C
+---@field SleepParticleSystem UParticleSystemComponent
 --Edit Below--
 -- 区域门卫：由区域推目标，自己只认黑板（追击/回位/移动由行为树负责）
 -- 框架不会自动继承父类 Lua 方法，必须显式 require + 元表
@@ -128,7 +129,9 @@ function BP_Guardian_Base:UpdateReturnHomeFlag()
     end
 
     local bNeed = false
-    if not self.SdfRopeRise and not self.SdfReturnRope and not self.SdfRopeDescend then
+    if self.SdfReturnRope or self.SdfRopeDescend then
+        bNeed = true -- 回位绳阶段仍算回位中，不能让「待机脱战」提前脱战
+    elseif not self.SdfRopeRise then
         local Target = Blackboard:GetValueAsObject(BP_Guardian_Base.BlackboardTargetKey)
         if not UGCObjectUtility.IsObjectValid(Target) then
             local Delta = UGCMathUtility.SubtractVector(self:K2_GetActorLocation(), self.HomeLocation)
@@ -204,6 +207,7 @@ function BP_Guardian_Base:ClearChaseTarget()
     self:NotifyGuardianChaseTarget(self.ChaseTargetKey, false)
     self.ChaseTargetKey = 0
     GuardianLog("目标清空")
+    self:UpdateReturnHomeFlag() -- 立刻补写回位标志，避免扫描间隙里被提前脱战
 end
 
 -- 当前目标的 PlayerKey（0 = 无目标）
@@ -711,21 +715,40 @@ function BP_Guardian_Base:BPDie(KillingDamage, EventInstigator, DamageCauser, Da
     end
 end
 
--- ---状态进入事件
--- ---生效范围：服务器&客户端
--- ---@param DynamicState FGameplayTag 进入的状态
--- function BP_Guardian_Base:OnEnterTagState_BP(DynamicState)
---     local Tag = BlueprintGameplayTagLibrary.GetTagName(DynamicState)
---     ugcprint('OnEnterTagState_BP: ' .. Tag)
--- end
+-- 睡觉特效只在休闲 Idle 播；战斗状态按层计数，统一按当前是否在战斗中判定
+function BP_Guardian_Base:RefreshSleepParticle()
+    if UGCGameSystem.IsServer() then return end -- 特效开关只在客户端有效
+    local Particle = self.SleepParticleSystem
+    if not UE.IsValid(Particle) then return end
+    local bActive = not self:IsInBattleState()
+    if self.bSleepParticleActive == bActive then return end
+    self.bSleepParticleActive = bActive
+    if bActive then Particle:K2_Activate(true) else Particle:K2_Deactivate() end
+    GuardianLog("睡觉特效 " .. (bActive and "开" or "关"))
+end
 
--- ---状态退出事件
--- ---生效范围：服务器&客户端
--- ---@param DynamicState FGameplayTag 退出的状态
--- function BP_Guardian_Base:OnLeaveTagState_BP(DynamicState)
---     local Tag = BlueprintGameplayTagLibrary.GetTagName(DynamicState)
---     ugcprint('OnLeaveTagState_BP: ' .. Tag)
--- end
+function BP_Guardian_Base:IsInBattleState()
+    if self.BattleStateTag == nil then
+        self.BattleStateTag = UGCGameplayTagSystem.RequestGameplayTag("PawnState.Action.Battle")
+    end
+    local Tag = self.BattleStateTag
+    if Tag == nil or not UGCGameplayTagSystem.IsValidTag(Tag) then return false end
+    return UGCPersistEffectSystem.HasDynamicState(self, Tag)
+end
+
+---状态进入事件
+---生效范围：服务器&客户端
+---@param DynamicState FGameplayTag 进入的状态
+function BP_Guardian_Base:OnEnterTagState_BP(DynamicState)
+    self:RefreshSleepParticle()
+end
+
+---状态退出事件
+---生效范围：服务器&客户端
+---@param DynamicState FGameplayTag 退出的状态
+function BP_Guardian_Base:OnLeaveTagState_BP(DynamicState)
+    self:RefreshSleepParticle()
+end
 
 -- ---状态打断事件
 -- ---生效范围：服务器&客户端
