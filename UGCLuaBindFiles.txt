@@ -56,6 +56,7 @@ Script/UI/BPWidget_FloatText.lua
 Script/UI/BPWidget_InGame.lua
 Script/UI/BPWidget_IteractionButtons.lua
 Script/UI/BPWidget_PopupTips.lua
+Script/UI/BPWidget_ProfesserBubble.lua
 Script/UI/BPWidget_ProfesserSign.lua
 Script/UI/BPWidget_ProfesserSign_1.lua
 Script/UI/BPWidget_ProfesserSign_2.lua

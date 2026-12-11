@@ -11,12 +11,16 @@
 --   Free(0)       在地上，任何玩家可拾取
 --   Held(1)       被玩家持有，可随地放下回到 Free
 --   Incubating(2) 在自家领地内放下后开始孵化，放下后不可取回
+--   Hatched(3)    孵化完成，围观教授立即消失、蛋留在原地；孵化主人靠近点「完成鉴定」
+--                 才兑现成宠物（蛋此时不可拾取、不可再次孵化）
 local BP_Egg_Base = {}
 
 -- 蛋状态常量
 BP_Egg_Base.STATE_FREE = 0
 BP_Egg_Base.STATE_HELD = 1
 BP_Egg_Base.STATE_INCUBATING = 2
+-- 孵化完成，等待孵化主人点「完成鉴定」领取：不可拾取、不可再孵化
+BP_Egg_Base.STATE_HATCHED = 3
 
 -- 蛋表/稀有度表路径
 BP_Egg_Base.EggTablePath = 'Asset/Data/Table/YX_EggTable.YX_EggTable'
@@ -71,7 +75,8 @@ BP_Egg_Base.Weight = 1
 -- 持有该蛋的玩家 Key（0 = 无人持有）；同步给客户端，用于判断“我是否已持有蛋”
 BP_Egg_Base.HolderKey = 0
 
--- 孵化主人（领地主人）的玩家 Key（0 = 未知）；仅服务端使用，用于给孵化出的宠物记录归属
+-- 孵化主人（领地主人）的玩家 Key（0 = 未知）：服务端用于给孵化出的宠物记录归属，
+-- 同步给客户端后交互按钮据此判断「我是不是这颗蛋的孵化主人」（只有主人能完成鉴定）
 BP_Egg_Base.IncubateOwnerKey = 0
 
 -- 生成这颗蛋的点位 Actor（仅服务端；关卡里手摆的蛋为 nil）：放下时据此判断是否传回生成点
@@ -146,7 +151,7 @@ end
 --- 执行端：双端可用（引擎在类注册时调用）
 ---@return string 复制属性名列表
 function BP_Egg_Base:GetReplicatedProperties()
-    return "EggState", "IncubateTime", "HolderKey", "EggMeshPath", "EggScale"
+    return "EggState", "IncubateTime", "HolderKey", "EggMeshPath", "EggScale", "IncubateOwnerKey"
 end
 
 --- 声明本类可用的服务端 RPC（当前没有）
@@ -449,6 +454,14 @@ function BP_Egg_Base:IsIncubating()
     return self.EggState == self.STATE_INCUBATING
 end
 
+--- 蛋是否处于 Hatched 状态（孵化完成，等待主人点「完成鉴定」）
+--- 该状态的蛋不会被拾取、不会被放下逻辑打回 Free，也不会再次进入孵化
+--- 执行端：双端可用
+---@return boolean 孵化完成为 true
+function BP_Egg_Base:IsHatched()
+    return self.EggState == self.STATE_HATCHED
+end
+
 -- ⭐ 属性同步回调 ⭐
 --- 蛋状态同步到客户端后的回调（当前只打日志）
 --- 执行端：仅客户端（复制属性回调）
@@ -496,7 +509,7 @@ end
 
 -- 标牌只在本地玩家**角色**距蛋这个距离（cm）内显示
 -- （按角色算而非相机：第三人称拉远视角时角色仍站在蛋旁，标牌不该因此消失）
-BP_Egg_Base.WidgetShowDistance = 800
+BP_Egg_Base.WidgetShowDistance = 500
 
 --- 本端是否存在本地玩家
 --- 不能简单按 IsServer() 早退：蛋由服务端 SpawnActor 生成，Listen Server 主机上 IsServer() 为真，
@@ -587,7 +600,7 @@ function BP_Egg_Base:IsLocalPawnNearEgg()
     local DX = PawnLocation.X - EggLocation.X
     local DY = PawnLocation.Y - EggLocation.Y
     local DZ = PawnLocation.Z - EggLocation.Z
-    local MaxDistance = tonumber(self.WidgetShowDistance) or 800
+    local MaxDistance = tonumber(self.WidgetShowDistance) or 500
 
     return (DX * DX + DY * DY + DZ * DZ) <= (MaxDistance * MaxDistance)
 end
@@ -935,7 +948,8 @@ function BP_Egg_Base:StartIncubate(OwnerKey)
         return
     end
 
-    if self:IsIncubating() then
+    -- 孵化完成（等待完成鉴定）的蛋同样不能再进孵化：它的唯一出口是 HatchOut
+    if self:IsIncubating() or self:IsHatched() then
         return
     end
 
@@ -974,51 +988,56 @@ function BP_Egg_Base:CalcIncubateTime()
     return BaseTime * (Weight / (tonumber(self.WeightBase) or 1))
 end
 
---- 宠物体型 = 随机体重 × 稀有度体型系数
+--- 宠物体型 = 蛋表 Scale（与蛋外观同一个字段，XYZ 统一缩放）
+--- 没配 / 填了 0 或负数按 1 处理（缩放 0 会让宠物隐形、碰撞退化）
 --- 执行端：仅服务端
 ---@return number 宠物的 XYZ 统一缩放
 function BP_Egg_Base:CalcPetScale()
-    local Weight = tonumber(self.Weight) or 1
-    local RarityRow = self:GetRarityRow()
-    local Coef = tonumber(RarityRow and RarityRow.PetSizeCoef) or 1
+    local Scale = self.Config and tonumber(self.Config.Scale)
+    if Scale == nil or Scale <= 0 then
+        Scale = 1
+    end
 
-    return Weight * Coef
+    return Scale
 end
 
---- 孵化到点：停计时器、生成宠物并销毁蛋（蛋已失效时只清理不生成）
+--- 孵化到点：停计时器、清掉围观教授，并把蛋转成「孵化完成」状态
+--- 蛋不在这里销毁、宠物也不在这里生成：等孵化主人靠近点「完成鉴定」（见 HatchOut）再兑现
 --- 执行端：仅服务端
 function BP_Egg_Base:FinishIncubate()
     if not UGCGameSystem.IsServer() then
         return
     end
 
-    -- 蛋可能在孵化期间已被销毁（清场 / 重开）：对象失效时不再生成宠物
+    -- 蛋可能在孵化期间已被销毁（清场 / 重开）：对象失效时只清理，不再推进状态
     if not UGCObjectUtility.IsObjectValid(self) then
         self:StopIncubateTimer()
         self:ClearIncubateProfessers()
-        ugcprint("[BP_Egg_Base] 孵化结束时蛋已失效，跳过生成宠物")
+        ugcprint("[BP_Egg_Base] 孵化结束时蛋已失效，跳过完成处理")
         return
     end
 
     self:StopIncubateTimer()
+    -- 围观教授在孵化完成时立即消失（蛋留在原地等主人来领）
     self:ClearIncubateProfessers()
-    self:SpawnPet()
-    UGCActorComponentUtility.DestroyActor(self)
+    self:SetState(self.STATE_HATCHED)
+    ugcprint("[BP_Egg_Base] 孵化完成，等待主人完成鉴定 EggTypeID=" .. tostring(self.EggTypeID)
+        .. " OwnerKey=" .. tostring(self.IncubateOwnerKey))
 end
 
---- 生成宠物（占位 BP，路径由蛋表 PetClass 指定，后补造型时改表即可），并写入归属 OwnerKey
+--- 生成宠物（类由蛋表 PetClass 指定，后补造型时改表即可），并写入归属 OwnerKey
 --- 执行端：仅服务端
+---@return AActor|nil 生成的宠物，失败返回 nil
 function BP_Egg_Base:SpawnPet()
     if self.Config == nil then
         ugcprint("[BP_Egg_Base] 没有蛋配置，无法生成宠物 EggTypeID=" .. tostring(self.EggTypeID))
-        return
+        return nil
     end
 
     local PetClass = self.Config.PetClass
-    if PetClass == nil then
-        ugcprint("[BP_Egg_Base] 加载宠物类失败: " .. tostring(PetClass))
-        
-        return
+    if PetClass == nil or not UE.IsValid(PetClass) then
+        ugcprint("[BP_Egg_Base] 宠物类无效（蛋表 PetClass 未配置）: " .. tostring(PetClass))
+        return nil
     end
 
     local Loc = UGCActorComponentUtility.GetActorLocation(self)
@@ -1029,7 +1048,40 @@ function BP_Egg_Base:SpawnPet()
         Pet.OwnerKey = tonumber(self.IncubateOwnerKey) or 0
     end
 
-    ugcprint("[BP_Egg_Base] 孵化完成，生成宠物 Scale=" .. tostring(Scale) .. " OwnerKey=" .. tostring(self.IncubateOwnerKey) .. " Pet=" .. tostring(Pet))
+    ugcprint("[BP_Egg_Base] 生成宠物 Scale=" .. tostring(Scale) .. " OwnerKey=" .. tostring(self.IncubateOwnerKey) .. " Pet=" .. tostring(Pet))
+
+    return Pet
+end
+
+--- 完成鉴定：把「孵化完成」的蛋兑现成宠物，并销毁蛋本身
+--- 只有孵化主人会走到这里（交互按钮的可见性与服务端入口都按 IncubateOwnerKey 过滤）
+--- 执行端：仅服务端
+---@return boolean 已生成宠物并销毁蛋为 true
+function BP_Egg_Base:HatchOut()
+    if not UGCGameSystem.IsServer() then
+        return false
+    end
+
+    if not UGCObjectUtility.IsObjectValid(self) then
+        return false
+    end
+
+    if not self:IsHatched() then
+        ugcprint("[BP_Egg_Base] 蛋尚未孵化完成，不能完成鉴定 EggState=" .. tostring(self.EggState))
+        return false
+    end
+
+    -- 生成失败就保留蛋：宁可让主人再点一次，也不能把蛋吞掉却不给宠物
+    if self:SpawnPet() == nil then
+        ugcprint("[BP_Egg_Base] 生成宠物失败，蛋保留等待重试 EggTypeID=" .. tostring(self.EggTypeID))
+        return false
+    end
+
+    self:StopIncubateTimer()
+    self:ClearIncubateProfessers()
+    UGCActorComponentUtility.DestroyActor(self)
+
+    return true
 end
 
 return BP_Egg_Base
