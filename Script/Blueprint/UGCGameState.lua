@@ -1,5 +1,6 @@
 ---@class UGCGameState_C:BP_UGCGameState_C
 ---@field YX_RPCComponent YX_RPCComponent_C
+---@field SpecialBlockingVolume TSoftObjectPtr<ABlockingVolume>
 --Edit Below--
 local UGCGameState = {}
 local Delegate = require("common.Delegate")
@@ -19,6 +20,70 @@ function UGCGameState:GetVoxelPawnEnteredTrigger()
     if not UGCGameSystem.IsServer() then return end
     if not self.VoxelPawnEnteredTrigger then self.VoxelPawnEnteredTrigger = Delegate.New() end
     return self.VoxelPawnEnteredTrigger
+end
+
+-- 地表特殊阻挡体积：玩家常驻忽略，怪物按需切换；体积不移动，单向忽略即可。
+function UGCGameState:GetSpecialBlockingVolume()
+    local cached = self.SpecialBlockingVolumeActor
+    if cached ~= nil and UE.IsValid(cached) then return cached end
+    local soft = self.SpecialBlockingVolume
+    -- 解析必须兜住，绝不抛错中断调用方。
+    local okLoad, loaded = pcall(STExtraBlueprintFunctionLibrary.LoadObjectFromSoftObjectPtr, self, soft)
+    local actor = okLoad and loaded or nil
+    if not UE.IsValid(actor) then actor = soft end
+    if not pcall(function() return actor:K2_GetActorLocation() end) then actor = nil end
+    if not UE.IsValid(actor) then
+        if not self.bSpecialVolumeMissing then
+            self.bSpecialVolumeMissing = true
+            ugcprint('[SpecialVolume] 未取到体积，检查 GameState 的 SpecialBlockingVolume 引用')
+        end
+        return nil
+    end
+    self.SpecialBlockingVolumeActor = actor
+    -- UGC 的 GetActorBounds 给的是包围盒中心，半高只能从根组件包围盒取。
+    local centerZ = actor:K2_GetActorLocation().Z
+    local halfZ
+    local root = UGCActorComponentUtility.GetRootComponent(actor)
+    if root then
+        local ok, ext = pcall(function() return root:GetBoundsBoxExtent() end)
+        if ok and ext and ext.Z and ext.Z > 0 and ext.Z ~= centerZ then halfZ = ext.Z end
+    end
+    if not halfZ then
+        local _, ext = UGCActorComponentUtility.GetActorBounds(actor, true)
+        if ext and ext.Z and ext.Z > 0 and ext.Z ~= centerZ then halfZ = ext.Z end
+    end
+    self.SpecialBlockingVolumeTopZ = halfZ and (centerZ + halfZ) or nil
+    self.SpecialBlockingVolumeBottomZ = halfZ and (centerZ - halfZ) or nil
+    ugcprint('[SpecialVolume] 体积已解析 ' .. tostring(UGCObjectUtility.GetObjectName(actor))
+        .. ' 中心Z=' .. tostring(centerZ) .. ' 半高=' .. tostring(halfZ)
+        .. ' 底面Z=' .. tostring(self.SpecialBlockingVolumeBottomZ) .. ' 顶面Z=' .. tostring(self.SpecialBlockingVolumeTopZ))
+    return actor
+end
+
+-- 体积底面高度；取不到半高时返回 nil，调用方不做位置判定。
+function UGCGameState:GetSpecialBlockingVolumeBottomZ()
+    if not self:GetSpecialBlockingVolume() then return nil end
+    return self.SpecialBlockingVolumeBottomZ
+end
+
+-- 忽略列表是弱引用，Pawn 销毁自动清理，不需要在 EndPlay 里移除。
+function UGCGameState:SetPawnIgnoreSpecialVolume(Pawn, bIgnore)
+    local ok, applied = pcall(function()
+        local volume = self:GetSpecialBlockingVolume()
+        if not volume or not UE.IsValid(Pawn) then return false end
+        local root = UGCActorComponentUtility.GetRootComponent(Pawn)
+        if not root then return false end
+        root:IgnoreActorWhenMoving(volume, bIgnore)
+        return true
+    end)
+    if not ok then
+        if not self.bSpecialVolumeApplyFailed then
+            self.bSpecialVolumeApplyFailed = true
+            ugcprint('[SpecialVolume] 设置忽略失败 ' .. tostring(applied))
+        end
+        return false
+    end
+    return applied
 end
 
 -- function UGCGameState:ReceiveTick(DeltaTime)

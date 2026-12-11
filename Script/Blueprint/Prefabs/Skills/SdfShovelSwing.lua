@@ -47,12 +47,12 @@ end
 
 -- 仅供本技能记录服务端挥击判定。
 function SdfShovelSwing.ReportDig(swing,result,actor,profile)
-    if not profile or profile.bHit == false then return end
+    if profile and profile.bHit == false then return end
     local name = UE.IsValid(actor) and UGCObjectUtility.GetObjectName(actor) or "-"
-    local phases = profile.values
+    local phases = profile and profile.values or {}
     print(string.format("[SdfMelee] swing=%s result=%s hit=%s windup_ms=%.3f sweep_ms=%.3f sweep_count=%d",
         swing, result, name, phases.windup and phases.windup * 1000 or -1,
-        phases.sweep and phases.sweep * 1000 or -1, profile.sweepCount or 0))
+        phases.sweep and phases.sweep * 1000 or -1, profile and profile.sweepCount or 0))
 end
 
 function SdfShovelSwing:SdfDigImpact()
@@ -83,6 +83,10 @@ function SdfShovelSwing:SdfDigImpact()
     local rotation = attacker:GetControlRotation()
     local aim = UGCMathUtility.GetForwardVector(rotation)
     local ignoredActors = {attacker, shovel}
+    -- 体积只挡移动不挡查询，挖掘扫掠必须排除它，否则命中体积会被判成非地形。
+    local gameState = UGCGameSystem.GetGameState()
+    local volume = UE.IsValid(gameState) and gameState:GetSpecialBlockingVolume() or nil
+    if volume then ignoredActors[#ignoredActors+1] = volume end
     local endpoint = Vector.New(origin.X + aim.X * reach, origin.Y + aim.Y * reach, origin.Z + aim.Z * reach)
     local sweepStart = profile and profile.clock()
     local bHit, hit = UGCSceneQueryUtility.QueryBySphereSingle(

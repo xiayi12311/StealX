@@ -1,2 +1,0 @@
-StealX/Script/Art/Room/Stage.lua
-StealX/Asset/Art/Room/Stage.uasset

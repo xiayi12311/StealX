@@ -26,7 +26,7 @@ BP_Area_Base.PlayerPawnClass = nil
 BP_Area_Base.EnableEnterTips = true
 
 -- 调试打印开关（验收完置 false，不删开关）
-BP_Area_Base.DebugPrint = true
+BP_Area_Base.DebugPrint = false
 
 -- 表缓存：AreaID(number) → 行；读失败不缓存，允许后续重试
 BP_Area_Base.AreaRowCache = nil

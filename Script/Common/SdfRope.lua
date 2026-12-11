@@ -188,8 +188,13 @@ function Rope.Create(terrain, pawn, contact, triggerTransform, triggerExtent)
     local surface = Vector.New(contact.X,contact.Y,surfaceZ)
     local start = Vector.New(surface.X,surface.Y,surface.Z-1)
     local limit = Vector.New(surface.X,surface.Y,surface.Z-longest.length-1)
+    local game = UGCGameSystem.GetGameState()
+    if not UE.IsValid(game) then return false,"game_state_unavailable" end
+    local ignored = {pawn}
+    local volume = game:GetSpecialBlockingVolume()
+    if volume then ignored[#ignored+1] = volume end
     local bHit, hit = UGCSceneQueryUtility.QueryByLineSingle(terrain,start,limit,
-        ESceneQueryType.PlayerPawn,{pawn},true)
+        ESceneQueryType.PlayerPawn,ignored,true)
     local bottom = bHit and hit and hit.bBlockingHit and hit.ImpactPoint.Z or limit.Z
     if surface.Z-bottom < 1 then return false,"no_clearance_below_anchor" end
     -- 绳子必须垂到洞底：选档只决定用哪个网格资源，长度不够时由绳索按 needLength 拉伸。
@@ -200,8 +205,6 @@ function Rope.Create(terrain, pawn, contact, triggerTransform, triggerExtent)
     local top = math.min(surface.Z,lowerPlane)
     local minimum = math.max(bottom,top-math.max(1,terrain.InteractionHeightCm))
     if top <= minimum then return false,"no_interactable_rope_segment" end
-    local game = UGCGameSystem.GetGameState()
-    if not UE.IsValid(game) then return false,"game_state_unavailable" end
 
     local actor = UGCActorComponentUtility.SpawnActor(terrain,class,surface,Rotator.New(0,0,0),Vector.New(1,1,1),nil)
     if not UE.IsValid(actor) then return false,"spawn_failed" end
