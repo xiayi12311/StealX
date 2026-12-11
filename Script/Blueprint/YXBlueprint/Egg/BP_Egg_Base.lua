@@ -1,4 +1,6 @@
 ---@class BP_Egg_Base_C:AActor
+---@field Camera UCameraComponent
+---@field ShakeAnim UActorSequenceComponent
 ---@field Widget UWidgetComponent
 ---@field StaticMesh UStaticMeshComponent
 ---@field DefaultSceneRoot USceneComponent
@@ -13,6 +15,7 @@
 --   Incubating(2) 在自家领地内放下后开始孵化，放下后不可取回
 --   Hatched(3)    孵化完成，围观教授立即消失、蛋留在原地；孵化主人靠近点「完成鉴定」
 --                 才兑现成宠物（蛋此时不可拾取、不可再次孵化）
+--   Showcase(4)   展演中：产物已生成、蛋已隐藏，等玩家点「收入展馆」把视角归位后再销毁
 local BP_Egg_Base = {}
 
 -- 蛋状态常量
@@ -21,10 +24,21 @@ BP_Egg_Base.STATE_HELD = 1
 BP_Egg_Base.STATE_INCUBATING = 2
 -- 孵化完成，等待孵化主人点「完成鉴定」领取：不可拾取、不可再孵化
 BP_Egg_Base.STATE_HATCHED = 3
+-- 展演中：产物已生成、蛋已隐藏，等玩家点「收入展馆」把视角归位后再销毁
+BP_Egg_Base.STATE_SHOWCASE = 4
 
 -- 蛋表/稀有度表路径
 BP_Egg_Base.EggTablePath = 'Asset/Data/Table/YX_EggTable.YX_EggTable'
 BP_Egg_Base.RarityTablePath = 'Asset/Data/Table/YX_EggRarityTable.YX_EggRarityTable'
+
+-- 孵化产物的类（固定这一个）：外观网格不在代码里配，由蛋表 TreasurePath 逐蛋指定
+-- 改宝物蓝图位置时同步改这里
+BP_Egg_Base.TreasureClassPath = 'Asset/Blueprint/YXBlueprint/Treasure/BP_Treasure_Base.BP_Treasure_Base_C'
+
+-- 产物朝向（Yaw，度）：固定朝世界 +Y，不跟蛋的朝向走
+-- 蓝图的前方是 +X，Yaw = 90 时 +X 正好指到世界 +Y
+-- 若产物网格自身的正面不是 +X（而是 +Y 之类），把这里改成 0 / 180 校正
+BP_Egg_Base.TreasureYaw = 90
 
 -- 孵蛋围观教授（BP_Professer_Base）相关配置
 -- 教授蓝图类路径（改蓝图位置时同步改这里）
@@ -141,6 +155,9 @@ end
 function BP_Egg_Base:ReceiveEndPlay()
     -- 蛋在孵化途中被销毁时，必须把计时器一并清掉，否则到点会在失效对象上生成宠物
     self:StopIncubateTimer()
+    -- 完成鉴定的演出计时器同理：演出途中被清场，到点不能再动已经失效的蛋
+    self:StopHatchTimer()
+    self:StopShowcaseTimer()
     self:SetHolderKey(0)
     -- 蛋在孵化途中被销毁（清场 / 重开 / 玩家离开）：围观教授必须一并清掉，不能残留在场上
     self:ClearIncubateProfessers()
@@ -151,7 +168,7 @@ end
 --- 执行端：双端可用（引擎在类注册时调用）
 ---@return string 复制属性名列表
 function BP_Egg_Base:GetReplicatedProperties()
-    return "EggState", "IncubateTime", "HolderKey", "EggMeshPath", "EggScale", "IncubateOwnerKey"
+    return "EggState", "IncubateTime", "HolderKey", "EggMeshPath", "EggScale", "IncubateOwnerKey", "ShakeSeq"
 end
 
 --- 声明本类可用的服务端 RPC（当前没有）
@@ -462,6 +479,13 @@ function BP_Egg_Base:IsHatched()
     return self.EggState == self.STATE_HATCHED
 end
 
+--- 蛋是否处于 Showcase 状态（展演中：产物已生成、蛋已隐藏，等玩家收进展馆）
+--- 执行端：双端可用
+---@return boolean 展演中为 true
+function BP_Egg_Base:IsShowcase()
+    return self.EggState == self.STATE_SHOWCASE
+end
+
 -- ⭐ 属性同步回调 ⭐
 --- 蛋状态同步到客户端后的回调（当前只打日志）
 --- 执行端：仅客户端（复制属性回调）
@@ -479,6 +503,12 @@ end
 --- 执行端：仅客户端（复制属性回调）
 function BP_Egg_Base:OnRep_HolderKey()
 
+end
+
+--- 摇晃播次同步过来：本端播一次演出（StartPlay 不参与网络复制，只能各端自己播）
+--- 执行端：仅客户端（复制属性回调）
+function BP_Egg_Base:OnRep_ShakeSeq()
+    self:PlayShakeAnim()
 end
 
 --- 是否被指定玩家持有
@@ -1025,38 +1055,123 @@ function BP_Egg_Base:FinishIncubate()
         .. " OwnerKey=" .. tostring(self.IncubateOwnerKey))
 end
 
---- 生成宠物（类由蛋表 PetClass 指定，后补造型时改表即可），并写入归属 OwnerKey
+--- 宝物的类（缓存一次，避免每次生成都 LoadClass）
 --- 执行端：仅服务端
----@return AActor|nil 生成的宠物，失败返回 nil
+---@return UClass|nil 加载失败返回 nil
+function BP_Egg_Base:GetTreasureClass()
+    if self.TreasureClass ~= nil then
+        return self.TreasureClass
+    end
+
+    self.TreasureClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(self.TreasureClassPath))
+    if self.TreasureClass == nil then
+        ugcprint("[BP_Egg_Base] 加载宝物类失败: " .. tostring(self.TreasureClassPath))
+    end
+
+    return self.TreasureClass
+end
+
+--- 生成宝物（类固定为 TreasureClassPath，外观网格取蛋表 TreasurePath），并写入归属 OwnerKey
+--- 网格换不上不影响生成：宝物蓝图自带默认网格，先保证蛋能被兑现
+--- 执行端：仅服务端
+---@return AActor|nil 生成的宝物，失败返回 nil
 function BP_Egg_Base:SpawnPet()
     if self.Config == nil then
-        ugcprint("[BP_Egg_Base] 没有蛋配置，无法生成宠物 EggTypeID=" .. tostring(self.EggTypeID))
+        ugcprint("[BP_Egg_Base] 没有蛋配置，无法生成宝物 EggTypeID=" .. tostring(self.EggTypeID))
         return nil
     end
 
-    local PetClass = self.Config.PetClass
-    if PetClass == nil or not UE.IsValid(PetClass) then
-        ugcprint("[BP_Egg_Base] 宠物类无效（蛋表 PetClass 未配置）: " .. tostring(PetClass))
+    local TreasureClass = self:GetTreasureClass()
+    if TreasureClass == nil then
         return nil
     end
 
     local Loc = UGCActorComponentUtility.GetActorLocation(self)
     local Scale = self:CalcPetScale()
-    local Pet = UGCActorComponentUtility.SpawnActor(UGCGameSystem.GetGameState(), PetClass, Loc, Rotator.New(0, 0, 0), Vector.New(Scale, Scale, Scale), nil)
-    -- 记录宠物归属：孵化主人（领地主人）的玩家 Key
-    if Pet ~= nil then
-        Pet.OwnerKey = tonumber(self.IncubateOwnerKey) or 0
+
+    -- 朝向：固定朝世界 +Y，不随蛋的摆放角度变化
+    -- 用带字段名的表构造，避免 Rotator.New 参数顺序与注释不一致的问题
+    local Yaw = tonumber(self.TreasureYaw) or 90
+    local SpawnRot = { Roll = 0, Pitch = 0, Yaw = Yaw }
+
+    local Pet = UGCActorComponentUtility.SpawnActor(UGCGameSystem.GetGameState(), TreasureClass, Loc, SpawnRot, Vector.New(Scale, Scale, Scale), nil)
+    if Pet == nil then
+        ugcprint("[BP_Egg_Base] 生成宝物失败 EggTypeID=" .. tostring(self.EggTypeID))
+        return nil
     end
 
-    ugcprint("[BP_Egg_Base] 生成宠物 Scale=" .. tostring(Scale) .. " OwnerKey=" .. tostring(self.IncubateOwnerKey) .. " Pet=" .. tostring(Pet))
+    -- 记录宝物归属：孵化主人（领地主人）的玩家 Key
+    Pet.OwnerKey = tonumber(self.IncubateOwnerKey) or 0
+
+    -- 体型：Actor 缩放不参与网络复制，必须写进宝物的复制属性，客户端才能跟着变大变小
+    if Pet.SetTreasureScale ~= nil then
+        Pet:SetTreasureScale(Scale)
+    end
+
+    -- 外观：按蛋表 TreasurePath 换网格（路径本身走宝物的复制属性，客户端各自应用）
+    local TreasurePath = self.Config.TreasurePath
+    if Pet.SetTreasureMeshPath ~= nil then
+        if TreasurePath == nil or tostring(TreasurePath) == "" then
+            ugcprint("[BP_Egg_Base] 蛋表 TreasurePath 未配置，宝物保持蓝图默认网格 EggTypeID=" .. tostring(self.EggTypeID))
+        else
+            Pet:SetTreasureMeshPath(TreasurePath)
+        end
+    end
+
+    ugcprint("[BP_Egg_Base] 生成宝物 Scale=" .. tostring(Scale) .. " Yaw=" .. tostring(Yaw) .. " OwnerKey=" .. tostring(self.IncubateOwnerKey)
+        .. " TreasurePath=" .. tostring(TreasurePath) .. " Pet=" .. tostring(Pet))
 
     return Pet
 end
 
---- 完成鉴定：把「孵化完成」的蛋兑现成宠物，并销毁蛋本身
+-- ⭐ 完成鉴定演出（ActorSequence 组件 ShakeAnim）⭐
+-- 摇晃时长（秒）：按 ShakeAnim 里序列的实际长度填（代码读不到序列长度），
+-- 到点后才销毁蛋并展示产物；填 0 表示不等待、当帧直接出产物
+BP_Egg_Base.HatchShakeDuration = 1.2
+
+-- 摇晃播次（复制属性）：服务端自增，客户端在 OnRep_ShakeSeq 里各自 StartPlay 一次
+BP_Egg_Base.ShakeSeq = 0
+
+-- 完成鉴定进行中（仅服务端）：演出期间挡住重复点击，避免连点生成两个产物
+BP_Egg_Base.bHatchOutInProgress = false
+
+-- 展演相机：把孵化主人视角切到蛋上自带的 Camera 组件（蛋 Actor 作为 ViewTarget），线性切换时长（秒）
+BP_Egg_Base.ShowcaseBlendTime = 0.6
+
+--- 在本端播放摇晃演出（ShakeAnim 组件的 StartPlay）
+--- 每端各播一次：服务端在自增播次时直接调，客户端在 OnRep_ShakeSeq 里调
+--- 执行端：双端可用
+---@return boolean 已触发播放为 true
+function BP_Egg_Base:PlayShakeAnim()
+    local Comp = self.ShakeAnim
+    if Comp == nil or not UE.IsValid(Comp) then
+        return false
+    end
+
+    -- 播放接口是 StartPlay：拿不到就跳过演出，不能因此中断完成鉴定流程
+    if Comp.StartPlay == nil then
+        ugcprint("[BP_Egg_Base] ShakeAnim 上没有 StartPlay，跳过摇晃演出")
+        return false
+    end
+
+    Comp:StartPlay(0, true)
+    return true
+end
+
+--- 停止完成鉴定的演出计时器（蛋销毁 / 演出途中被清场时调用）
+--- 执行端：双端可用（计时器只在服务端创建，客户端调用为空操作）
+function BP_Egg_Base:StopHatchTimer()
+    if self.HatchTimer ~= nil then
+        UGCTimerUtility.RemoveLuaTimer(self.HatchTimer)
+        self.HatchTimer = nil
+    end
+end
+
+--- 完成鉴定：切相机 → 播摇晃演出 → 演出结束后隐藏蛋、生成产物（蛋不销毁）
+--- 蛋留给「收入展馆」收尾：点击后视角归位，切换结束才销毁
 --- 只有孵化主人会走到这里（交互按钮的可见性与服务端入口都按 IncubateOwnerKey 过滤）
 --- 执行端：仅服务端
----@return boolean 已生成宠物并销毁蛋为 true
+---@return boolean 已开始完成鉴定流程为 true
 function BP_Egg_Base:HatchOut()
     if not UGCGameSystem.IsServer() then
         return false
@@ -1071,15 +1186,249 @@ function BP_Egg_Base:HatchOut()
         return false
     end
 
-    -- 生成失败就保留蛋：宁可让主人再点一次，也不能把蛋吞掉却不给宠物
-    if self:SpawnPet() == nil then
-        ugcprint("[BP_Egg_Base] 生成宠物失败，蛋保留等待重试 EggTypeID=" .. tostring(self.EggTypeID))
+    if self.bHatchOutInProgress then
+        ugcprint("[BP_Egg_Base] 完成鉴定演出进行中，忽略重复请求")
         return false
+    end
+
+    self.bHatchOutInProgress = true
+
+    -- 1) 视角切到蛋上的相机，并锁住孵化主人的操作
+    local bViewSwitched = self:StartShowcaseView()
+
+    -- 2) 相机切过去之后再播摇晃；切不过去（取不到角色）就立刻播，别把流程卡住
+    local Blend = 0
+    if bViewSwitched then
+        Blend = tonumber(self.ShowcaseBlendTime) or 0
+    end
+
+    local Duration = tonumber(self.HatchShakeDuration) or 0
+    self:StopHatchTimer()
+    if Blend <= 0 then
+        self:BeginHatchShake(Duration)
+        return true
+    end
+
+    -- 等相机过渡结束：Blend 期间镜头还在飞，这时候抖起来看不清
+    self.HatchTimer = UGCTimerUtility.CreateLuaTimer(Blend, function()
+        self.HatchTimer = nil
+        self:BeginHatchShake(Duration)
+    end, false)
+
+    return true
+end
+
+--- 开始摇晃：本端先播，再把播次同步给客户端各自播；播完（HatchShakeDuration）再收尾
+--- 时长 <= 0 表示不等待，当帧直接收尾
+--- 执行端：仅服务端
+---@param Duration number 摇晃时长（秒）
+function BP_Egg_Base:BeginHatchShake(Duration)
+    if not UGCGameSystem.IsServer() then
+        return
+    end
+
+    self:PlayShakeAnim()
+    self.ShakeSeq = (tonumber(self.ShakeSeq) or 0) + 1
+
+    local Wait = tonumber(Duration) or 0
+    if Wait <= 0 then
+        self:FinishHatchOut()
+        return
+    end
+
+    self:StopHatchTimer()
+    self.HatchTimer = UGCTimerUtility.CreateLuaTimer(Wait, function()
+        self.HatchTimer = nil
+        self:FinishHatchOut()
+    end, false)
+end
+
+--- 演出结束：生成宝物、隐藏蛋并进入展演状态（生成失败则还原视角保留蛋）
+--- 执行端：仅服务端
+function BP_Egg_Base:FinishHatchOut()
+    if not UGCGameSystem.IsServer() then
+        return
+    end
+
+    if not UGCObjectUtility.IsObjectValid(self) then
+        return
+    end
+
+    self.bHatchOutInProgress = false
+
+    -- 先确认产物能生成：生成失败就把视角与操作还回去，蛋留着可以重试
+    if self:SpawnPet() == nil then
+        ugcprint("[BP_Egg_Base] 生成宝物失败，蛋保留等待重试 EggTypeID=" .. tostring(self.EggTypeID))
+        self:RestoreShowcaseView()
+        return
     end
 
     self:StopIncubateTimer()
     self:ClearIncubateProfessers()
-    UGCActorComponentUtility.DestroyActor(self)
+
+    -- 产物已经出现：蛋先隐藏（不销毁），等玩家点「收入展馆」、视角归位后再销毁
+    UGCActorComponentUtility.SetActorVisible(self, false)
+    self:SetState(self.STATE_SHOWCASE)
+end
+
+--- 取孵化主人的 PlayerController（展演只对孵化主人做）
+--- 执行端：仅服务端
+---@return UGCPlayerController|nil 取不到返回 nil
+function BP_Egg_Base:GetShowcaseController()
+    local OwnerKey = tonumber(self.IncubateOwnerKey) or 0
+    if OwnerKey <= 0 then
+        return nil
+    end
+
+    local Controller = UGCGameSystem.GetPlayerControllerByPlayerKey(OwnerKey)
+    if Controller == nil or not UGCObjectUtility.IsObjectValid(Controller) then
+        return nil
+    end
+
+    return Controller
+end
+
+--- 锁 / 解锁孵化主人的操作（SetIgnoreMoveInput 只对本端生效，必须发 S2C 让客户端自己锁）
+--- 执行端：仅服务端
+---@param bLock boolean true = 锁
+function BP_Egg_Base:SetOwnerControlLock(bLock)
+    local Controller = self:GetShowcaseController()
+    if Controller == nil then
+        return
+    end
+
+    local GameState = UGCGameSystem.GetGameState()
+    if GameState == nil or GameState.YX_RPCComponent == nil then
+        return
+    end
+
+    GameState.YX_RPCComponent:SendToClient(Controller, "S2C_SetControlLock", bLock == true)
+end
+
+--- 把孵化主人的视角切到蛋上自带的 Camera（蛋 Actor 作为 ViewTarget）
+--- 取不到角色（掉线 / 已死亡）就跳过，不影响孵化流程本身
+--- 执行端：仅服务端
+---@return boolean 已切视角为 true
+function BP_Egg_Base:StartShowcaseView()
+    if not UGCGameSystem.IsServer() then
+        return false
+    end
+
+    local OwnerKey = tonumber(self.IncubateOwnerKey) or 0
+    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(OwnerKey)
+    if Pawn == nil or not UGCObjectUtility.IsObjectValid(Pawn) then
+        ugcprint("[BP_Egg_Base] 展演：取不到孵化主人的角色，跳过切相机")
+        return false
+    end
+
+    local Blend = tonumber(self.ShowcaseBlendTime) or 0.6
+    UGCPlayerPawnSystem.SetUpSubViewTargetServer(Pawn, true, self, Blend)
+    self:SetOwnerControlLock(true)
+
+    ugcprint("[BP_Egg_Base] 展演：视角切到蛋上的相机 BlendTime=" .. tostring(Blend))
+    return true
+end
+
+--- 平滑把视角切回角色自身：把「角色自己」当成新的 ViewTarget 做线性过渡
+--- 直接清覆盖是瞬切回去的，看不到过渡，所以归位也走一次切换
+--- 执行端：仅服务端
+---@return boolean 已开始切回为 true
+function BP_Egg_Base:BlendViewBackToPawn()
+    if not UGCGameSystem.IsServer() then
+        return false
+    end
+
+    local OwnerKey = tonumber(self.IncubateOwnerKey) or 0
+    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(OwnerKey)
+    if Pawn == nil or not UGCObjectUtility.IsObjectValid(Pawn) then
+        ugcprint("[BP_Egg_Base] 展演：取不到角色，无法平滑归位")
+        return false
+    end
+
+    local Blend = tonumber(self.ShowcaseBlendTime) or 0.6
+    UGCPlayerPawnSystem.SetUpSubViewTargetServer(Pawn, true, Pawn, Blend)
+
+    ugcprint("[BP_Egg_Base] 展演：视角平滑切回角色 BlendTime=" .. tostring(Blend))
+    return true
+end
+
+--- 清掉 ViewTarget 覆盖（此时视角已经回到角色身上，清掉不会跳）
+--- 执行端：仅服务端
+function BP_Egg_Base:ClearShowcaseView()
+    if not UGCGameSystem.IsServer() then
+        return
+    end
+
+    local OwnerKey = tonumber(self.IncubateOwnerKey) or 0
+    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(OwnerKey)
+    if Pawn == nil or not UGCObjectUtility.IsObjectValid(Pawn) then
+        return
+    end
+
+    UGCPlayerPawnSystem.SetUpSubViewTargetServer(Pawn, false, nil, 0)
+end
+
+--- 回滚：平滑切回角色并立刻解锁（产物生成失败时用，不需要等过渡结束）
+--- 执行端：仅服务端
+function BP_Egg_Base:RestoreShowcaseView()
+    if not UGCGameSystem.IsServer() then
+        return
+    end
+
+    if not self:BlendViewBackToPawn() then
+        -- 取不到角色（已掉线）：直接清覆盖，别把镜头留在蛋上
+        self:ClearShowcaseView()
+    end
+    self:SetOwnerControlLock(false)
+end
+
+--- 停止收尾计时器（视角归位后销毁蛋用）
+--- 执行端：双端可用（计时器只在服务端创建）
+function BP_Egg_Base:StopShowcaseTimer()
+    if self.ShowcaseTimer ~= nil then
+        UGCTimerUtility.RemoveLuaTimer(self.ShowcaseTimer)
+        self.ShowcaseTimer = nil
+    end
+end
+
+--- 收入展馆：先把视角切回玩家并解锁，等切回结束再销毁蛋
+--- 执行端：仅服务端
+---@return boolean 已开始收尾为 true
+function BP_Egg_Base:EndShowcase()
+    if not UGCGameSystem.IsServer() then
+        return false
+    end
+
+    if not UGCObjectUtility.IsObjectValid(self) then
+        return false
+    end
+
+    if not self:IsShowcase() then
+        ugcprint("[BP_Egg_Base] 不在展演状态，忽略收入展馆 EggState=" .. tostring(self.EggState))
+        return false
+    end
+
+    -- 归位同样走一次平滑切换；过渡期间不解锁，避免镜头还在飞玩家就能操作
+    local bBlending = self:BlendViewBackToPawn()
+
+    local Blend = tonumber(self.ShowcaseBlendTime) or 0.6
+    self:StopShowcaseTimer()
+    if Blend <= 0 or not bBlending then
+        self:ClearShowcaseView()
+        self:SetOwnerControlLock(false)
+        UGCActorComponentUtility.DestroyActor(self)
+        return true
+    end
+
+    self.ShowcaseTimer = UGCTimerUtility.CreateLuaTimer(Blend, function()
+        self.ShowcaseTimer = nil
+        -- 过渡结束：视角已经回到角色身上，这时清覆盖不会跳
+        self:ClearShowcaseView()
+        self:SetOwnerControlLock(false)
+        if UGCObjectUtility.IsObjectValid(self) then
+            UGCActorComponentUtility.DestroyActor(self)
+        end
+    end, false)
 
     return true
 end

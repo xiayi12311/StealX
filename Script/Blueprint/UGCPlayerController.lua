@@ -926,7 +926,7 @@ function UGCPlayerController:GM_DumpEggTable()
     local RowCount = 0
     for RowName, Row in pairs(TableData) do
         RowCount = RowCount + 1
-        ugcprint(string.format("[GM][蛋表] 行=%s AreaID=%s TypeID=%s DropWeight=%s Rarity=%s Weight=%s Name=%s PetClass=%s",
+        ugcprint(string.format("[GM][蛋表] 行=%s AreaID=%s TypeID=%s DropWeight=%s Rarity=%s Weight=%s Name=%s TreasurePath=%s",
             tostring(RowName),
             tostring(Row.AreaID),
             tostring(Row.TypeID or Row.ID),
@@ -934,7 +934,7 @@ function UGCPlayerController:GM_DumpEggTable()
             tostring(Row.Rarity),
             tostring(Row.Weight),
             tostring(Row.Name),
-            tostring(Row.PetClass)))
+            tostring(Row.TreasurePath)))
     end
 
     ugcprint("[GM] 蛋表行数=" .. RowCount)
