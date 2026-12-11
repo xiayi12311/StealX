@@ -17,6 +17,7 @@
 --                 才兑现成宠物（蛋此时不可拾取、不可再次孵化）
 --   Showcase(4)   展演中：产物已生成、蛋已隐藏，等玩家点「收入展馆」把视角归位后再销毁
 local BP_Egg_Base = {}
+local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
 
 -- 蛋状态常量
 BP_Egg_Base.STATE_FREE = 0
@@ -159,6 +160,7 @@ function BP_Egg_Base:ReceiveEndPlay()
     self:StopHatchTimer()
     self:StopShowcaseTimer()
     self:SetHolderKey(0)
+    if UGCGameSystem.IsServer() and self.EggSpawnArea then NewGuide.Notify("lost",self,self.EggSpawnArea) end
     -- 蛋在孵化途中被销毁（清场 / 重开 / 玩家离开）：围观教授必须一并清掉，不能残留在场上
     self:ClearIncubateProfessers()
     BP_Egg_Base.SuperClass.ReceiveEndPlay(self)
@@ -773,6 +775,7 @@ function BP_Egg_Base:PickUpByPawn(Pawn)
 
     self:SetHolderKey(HolderKey)
     self:SetState(self.STATE_HELD)
+    NewGuide.Notify("egg",self,HolderKey)
 
     local NowLoc = UGCActorComponentUtility.GetActorLocation(self)
     ugcprint(string.format("[BP_Egg_Base] 蛋已被拾取 HolderKey=%s 位置=(%.0f,%.0f,%.0f)",
@@ -818,9 +821,8 @@ function BP_Egg_Base:DropByPawn(Pawn, bSkipSettle)
 
     -- 落点结算：在「AreaID 对应的区域」内放下 → 传回原生成点；区域外留在原地
     -- 关卡里手摆的蛋没有生成点，SettleDroppedEgg 会直接跳过
-    if not bSkipSettle then
-        self:SettleDroppedEgg()
-    end
+    if not bSkipSettle then self:SettleDroppedEgg() end
+    NewGuide.Notify(bSkipSettle and "lost" or "egg",self,bSkipSettle and self.EggSpawnArea or nil)
 end
 
 -- ⭐ 落点结算（唯一对外接口，仅服务端）⭐
@@ -866,6 +868,7 @@ function BP_Egg_Base:ReleaseInPlace()
 
     -- 落点结算：同区域回生成点，跨区域留原地
     self:SettleDroppedEgg()
+    NewGuide.Notify("egg",self)
 end
 
 -- ⭐ 孵蛋围观教授（仅服务端）：孵化开始时在蛋周围环绕生成，孵化结束/蛋销毁时清理 ⭐

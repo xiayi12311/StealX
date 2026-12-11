@@ -9,6 +9,9 @@ local UGCPlayerController = {}
 local Delegate = require("common.Delegate")
 local Rope = UGCGameSystem.UGCRequire("Script.Common.SdfRope")
 local GuardianArrow = UGCGameSystem.UGCRequire("Script.UI.RopeGuardianArrow")
+local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
+local GuideCompletion = UGCGameSystem.UGCRequire("Script.Common.WorldGuideCompletion")
+local GuideDisplay = UGCGameSystem.UGCRequire("Script.UI.WorldGuideDisplay")
 -- 面板速度 → 倍率 的换算纯函数（GM 打印当前倍率用）；组件实例上不一定能取到静态函数，统一走模块
 local RunningMachineComp = UGCGameSystem.UGCRequire("Script.Blueprint.Component.YXRunningMachineComponent")
 local arrivalCheckInterval = 0.1
@@ -28,6 +31,7 @@ function UGCPlayerController:ReceiveBeginPlay()
         ugcprint("[YXBackpack] 注册背包 GamePart 就绪监听")
         UGCGenericMessageSystem.ListenGlobalMessage(self, UGCGenericMessageSystem.Messages.UGC.GamePart.GamePartLoadedForPlayer, self,
             function(...) self:OnBackpackGamePartLoaded(...) end)
+        NewGuide.Register(UGCGameSystem.GetPlayerStateByPlayerController(self),false,self)
         self.GuardianArrowState = 0
         self.bGuardianChaseWarning = self.bGuardianChaseWarning == true
     else
@@ -35,6 +39,9 @@ function UGCPlayerController:ReceiveBeginPlay()
         local arrowChanged = Delegate.New()
         arrowChanged:Add(GuardianArrow.Apply, self)
         self.GuardianArrowChanged = arrowChanged
+        NewGuide.Apply(self)
+        self.NewPlayerGuideChanged = Delegate.New()
+        self.NewPlayerGuideChanged:Add(NewGuide.Apply,self)
     end
     UGCTimerUtility.CreateLuaTimer(3,
         function ()
@@ -51,6 +58,7 @@ end
 
 function UGCPlayerController:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
+        GuideCompletion.ReleasePrivate(self)
         UGCGenericMessageSystem.UnListenMessage(self, UGCGenericMessageSystem.Messages.UGC.GamePart.GamePartLoadedForPlayer)
     end
     self:ClearSdfRopeArrival()
@@ -59,6 +67,12 @@ function UGCPlayerController:ReceiveEndPlay()
         if self.GuardianArrowChanged then self.GuardianArrowChanged:Remove(GuardianArrow.Apply, self) end
         self.GuardianArrowChanged = nil
         GuardianArrow.Clear(self)
+        -- 旧控制器的会话可能仍在暂停中，不能通过新控制器查找并清理它。
+        GuideDisplay.Stop(self)
+        self.WorldGuideCompletedChanged = nil
+        NewGuide.ClearRetry(self)
+        if self.NewPlayerGuideChanged then self.NewPlayerGuideChanged:Remove(NewGuide.Apply,self) end
+        self.NewPlayerGuideChanged = nil
     end
     self.GuardianArrowPawn, self.GuardianArrowAreas = nil, nil
     self.GuardianChasers, self.GuardianChaseWarningChanged = nil, nil
@@ -66,7 +80,18 @@ function UGCPlayerController:ReceiveEndPlay()
 end
 
 function UGCPlayerController:GetReplicatedProperties()
-    return "GuardianArrowState", "bGuardianChaseWarning"
+    return "GuardianArrowState", "bGuardianChaseWarning", "NewPlayerGuideState", "WorldGuidePrivateCompleted"
+end
+
+-- 私有路线只唤醒所属控制器上的会话，公有路线使用 GameState 的委托。
+function UGCPlayerController:OnRep_WorldGuidePrivateCompleted()
+    if UGCGameSystem.IsServer() then return end
+    if self.WorldGuideCompletedChanged then self.WorldGuideCompletedChanged:Broadcast(self.WorldGuidePrivateCompleted) end
+end
+
+function UGCPlayerController:OnRep_NewPlayerGuideState()
+    if UGCGameSystem.IsServer() then return end
+    if self.NewPlayerGuideChanged then self.NewPlayerGuideChanged:Broadcast() end
 end
 
 function UGCPlayerController:SetGuardianChaseTarget(guardian, bChasing)
@@ -392,6 +417,7 @@ function UGCPlayerController:CompleteSdfRopeArrival(arrival,reason)
     end
     self:ClearSdfRopeArrival()
     self:NotifySdfRopeRiseEnd(arrival.attempt,position)
+    NewGuide.Notify("returned",actor,tonumber(UGCGameSystem.GetPlayerKeyByPlayerController(self)))
     local sound = UE.IsValid(actor) and actor.ReturnSound
     local soundPath = UE.IsValid(sound) and UGCObjectUtility.GetObjectPathName(sound)
     self:ReportSdfRopeHold(arrival.serial,reason)

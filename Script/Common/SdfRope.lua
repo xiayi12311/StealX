@@ -1,5 +1,6 @@
 local Grid = UGCGameSystem.UGCRequire("Script.Common.SdfTerrainGrid")
 local Rope = {}
+local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
 
 -- 落点允许比原始地表低多少，超过即视为洞底。
 Rope.LandingSurfaceTolerance = 100
@@ -188,8 +189,13 @@ function Rope.Create(terrain, pawn, contact, triggerTransform, triggerExtent)
     local surface = Vector.New(contact.X,contact.Y,surfaceZ)
     local start = Vector.New(surface.X,surface.Y,surface.Z-1)
     local limit = Vector.New(surface.X,surface.Y,surface.Z-longest.length-1)
+    local game = UGCGameSystem.GetGameState()
+    if not UE.IsValid(game) then return false,"game_state_unavailable" end
+    local ignored = {pawn}
+    local volume = game:GetSpecialBlockingVolume()
+    if volume then ignored[#ignored+1] = volume end
     local bHit, hit = UGCSceneQueryUtility.QueryByLineSingle(terrain,start,limit,
-        ESceneQueryType.PlayerPawn,{pawn},true)
+        ESceneQueryType.PlayerPawn,ignored,true)
     local bottom = bHit and hit and hit.bBlockingHit and hit.ImpactPoint.Z or limit.Z
     if surface.Z-bottom < 1 then return false,"no_clearance_below_anchor" end
     -- 绳子必须垂到洞底：选档只决定用哪个网格资源，长度不够时由绳索按 needLength 拉伸。
@@ -200,8 +206,6 @@ function Rope.Create(terrain, pawn, contact, triggerTransform, triggerExtent)
     local top = math.min(surface.Z,lowerPlane)
     local minimum = math.max(bottom,top-math.max(1,terrain.InteractionHeightCm))
     if top <= minimum then return false,"no_interactable_rope_segment" end
-    local game = UGCGameSystem.GetGameState()
-    if not UE.IsValid(game) then return false,"game_state_unavailable" end
 
     local actor = UGCActorComponentUtility.SpawnActor(terrain,class,surface,Rotator.New(0,0,0),Vector.New(1,1,1),nil)
     if not UE.IsValid(actor) then return false,"spawn_failed" end
@@ -219,7 +223,16 @@ function Rope.Create(terrain, pawn, contact, triggerTransform, triggerExtent)
     terrain.SdfRuntime.ropeProtection[game.SdfRopeSerial] = box
     actor.SdfRopeTriggerTransform, actor.SdfRopeTriggerExtent = triggerTransform,triggerExtent
     active[game.SdfRopeSerial] = actor
-    return true
+    return true,nil,actor
+end
+
+-- 绳索射线没有命中时 minimum 可落在地板下。引导使用洞底路线高度，交互和传送仍由原逻辑判定。
+function Rope.GetGuideLocation(actor,floorZ)
+    local info = UE.IsValid(actor) and actor.SdfRopeInfo
+    if not info or not info.minimum or info.minimum > info.top or not floorZ then return end
+    local p = actor:K2_GetActorLocation()
+    local z = math.max(info.minimum,math.min(floorZ,info.top))
+    return Vector.New(p.X,p.Y,z),info.radius
 end
 
 function Rope.Unregister(actor)
@@ -228,7 +241,10 @@ function Rope.Unregister(actor)
     local active = UE.IsValid(game) and game.SdfActiveRopes
     local info = actor.SdfRopeInfo
     local serial = info and info.serial
-    if active and serial and active[serial] == actor then active[serial] = nil end
+    if active and serial and active[serial] == actor then
+        active[serial] = nil
+        NewGuide.Notify("removed",actor,serial)
+    end
     local terrain = actor.SdfRopeTerrain
     local protections = UE.IsValid(terrain) and terrain.SdfRuntime and terrain.SdfRuntime.ropeProtection
     if protections and serial and protections[serial] == actor.SdfRopeProtection then protections[serial] = nil end
