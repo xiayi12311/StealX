@@ -1,6 +1,8 @@
 ---@class YXEggComponent_C:ActorComponent
 --Edit Below--
--- 宠物蛋系统组件（挂在 PlayerController 上）：负责拾取/放下/触发孵化/完成鉴定。
+-- 宠物蛋系统组件（挂在 PlayerController 上）：负责拾取/放下/触发孵化/完成鉴定/鉴定展演。
+-- 鉴定展演（完成鉴定的相机演出）是纯客户端表现：点按钮 → 相机移到蛋的 +Y 前方看向蛋 →
+-- 产物出现后按钮切换成「收入展馆」→ 点它把相机与视角归位。
 -- 所有会改变蛋状态的逻辑只在服务端执行；交互按键/射线与 GM 指令均可驱动。
 -- 孵化规则：只能在「持有者自己的领地」范围内孵化——玩家在自家领地内点交互按钮「孵化」时触发。
 -- 持有关系不在本组件里缓存：唯一真相是蛋自己同步的 HolderKey，需要时按 Key 反查（FindMyHeldEgg）。
@@ -43,6 +45,9 @@ function YXEggComponent:ReceiveEndPlay()
         -- 玩家离开/掉线/PC 销毁时释放持有的蛋，避免蛋被“幽灵持有”而无人可拾
         self:ReleaseHeldEggOnLeave()
     end
+    -- 展演的相机与移动锁都在服务端管，客户端这里只需丢掉抑制窗口的临时标记
+    self.PendingShowcaseEgg = nil
+    self.PendingShowcaseUntil = nil
     self:CleanupOutline()
     self:ClearOutline()
     YXEggComponent.SuperClass.ReceiveEndPlay(self)
@@ -354,7 +359,8 @@ function YXEggComponent:IsLocalPlayerHoldingEgg()
 end
 
 --- 供交互 UI 查询（本机玩家组件的，主机也适用）的交互状态
---- 返回值："FinishHatch"（附近有自己的孵化完成蛋，等待完成鉴定）/ "Incubate"（已持有蛋且在自己领地内）
+--- 返回值："PutIn"（鉴定展演中、产物已出现）/ "FinishHatch"（附近有自己的孵化完成蛋，等待完成鉴定）
+---         / "Incubate"（已持有蛋且在自己领地内）
 ---         / "Drop"（已持有蛋）/ "Pick"（附近有可拾取蛋）/ "None"
 --- 完成鉴定排在最前：手里正拿着别的蛋、身旁又有自己孵化完成的蛋时，优先提示去完成鉴定
 --- 执行端：仅客户端（主机 Listen Server 同样适用）
@@ -363,6 +369,16 @@ function YXEggComponent:GetInteractionState()
     -- 不能按 IsServer() 早退：主机（Listen Server）既是服务端又是本机玩家，
     -- 早退会让主机玩家永远拿不到状态、交互按钮不显示。只按「是否本机玩家组件」判断即可。
     if not self:IsLocalPlayerComponent() then
+        return "None"
+    end
+
+    -- 鉴定展演：产物已生成、蛋已隐藏，等玩家收进展馆 → 只显示「收入展馆」
+    if self:FindNearestShowcaseEgg() ~= nil then
+        return "PutIn"
+    end
+
+    -- 刚点过完成鉴定、产物还没出 → 把「完成鉴定」藏掉，避免重复点
+    if self:HasPendingShowcase() then
         return "None"
     end
 
@@ -600,6 +616,140 @@ function YXEggComponent:TryFinishHatchEgg()
 
     if Egg:HatchOut() then
         ugcprint("[YXEggComponent] 完成鉴定，宠物已生成")
+    end
+end
+
+-- ⭐ 鉴定展演（客户端只负责状态）：相机由服务端切到蛋上自带的 Camera，客户端不做任何相机操作 ⭐
+-- 服务端流程：点完成鉴定 → SetUpSubViewTargetServer 切到蛋的相机 → 摇晃演出 → 产物生成 + 蛋隐藏
+--            → 点「收入展馆」→ 视角切回角色 → 等切换结束才销毁蛋
+-- 客户端只做两件事：
+--   1) 点了「完成鉴定」后短时间把该按钮藏掉（蛋此时还是 Hatched，不藏会重复提示）
+--   2) 蛋进入 Showcase 状态（产物已出、蛋已隐藏）后显示「收入展馆」
+
+-- 「演出中」抑制窗口（秒）：点完完成鉴定后这么久内不再显示「完成鉴定」
+YXEggComponent.ShowcaseSuppressTime = 5
+
+--- 查找距本玩家最近、且处于展演状态的蛋（产物已生成、蛋已隐藏，等收进展馆）
+--- 只有孵化主人能收，所以按 IncubateOwnerKey 过滤
+--- 执行端：双端可用
+---@return BP_Egg_Base|nil 最近的展演蛋，范围内没有返回 nil
+function YXEggComponent:FindNearestShowcaseEgg()
+    local MyKey = self:GetOwnerPlayerKey()
+    if MyKey == nil or MyKey <= 0 then
+        return nil
+    end
+
+    local Pawn = self:GetOwnerPawn()
+    if Pawn == nil then
+        return nil
+    end
+
+    local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
+    if PawnLoc == nil then
+        return nil
+    end
+
+    local EggList = self:GetEggList()
+    if EggList == nil then
+        return nil
+    end
+
+    local Nearest, NearestDist = nil, tonumber(self.PickRange) or 300
+    for _, Egg in ipairs(EggList) do
+        if UGCObjectUtility.IsObjectValid(Egg) and Egg:IsShowcase()
+            and (tonumber(Egg.IncubateOwnerKey) or 0) == MyKey then
+            local EggLoc = UGCActorComponentUtility.GetActorLocation(Egg)
+            if EggLoc then
+                local DX = EggLoc.X - PawnLoc.X
+                local DY = EggLoc.Y - PawnLoc.Y
+                local DZ = EggLoc.Z - PawnLoc.Z
+                local Dist = math.sqrt(DX * DX + DY * DY + DZ * DZ)
+                if Dist <= NearestDist then
+                    Nearest, NearestDist = Egg, Dist
+                end
+            end
+        end
+    end
+    return Nearest
+end
+
+--- 点了「完成鉴定」：记一个抑制窗口，演出期间不再提示「完成鉴定」
+--- 相机切换由服务端在收到 C2S 后执行，这里不做任何相机操作
+--- 执行端：仅客户端
+function YXEggComponent:StartHatchShowcase()
+    local Egg = self:FindNearestHatchedEgg()
+    if Egg == nil then
+        return
+    end
+
+    self.PendingShowcaseEgg = Egg
+    local Now = tonumber(UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())) or 0
+    self.PendingShowcaseUntil = Now + (tonumber(self.ShowcaseSuppressTime) or 5)
+end
+
+--- 是否仍在「已点完成鉴定、产物还没出」的抑制窗口内
+--- 蛋变成展演状态 / 被销毁 / 超时都会自动解除
+--- 执行端：仅客户端
+---@return boolean 需要藏掉「完成鉴定」按钮为 true
+function YXEggComponent:HasPendingShowcase()
+    local Egg = self.PendingShowcaseEgg
+    if Egg == nil then
+        return false
+    end
+
+    if not UGCObjectUtility.IsObjectValid(Egg) or not Egg:IsHatched() then
+        self.PendingShowcaseEgg = nil
+        self.PendingShowcaseUntil = nil
+        return false
+    end
+
+    local Deadline = tonumber(self.PendingShowcaseUntil) or 0
+    if Deadline > 0 then
+        local Now = tonumber(UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())) or 0
+        if Now > Deadline then
+            self.PendingShowcaseEgg = nil
+            self.PendingShowcaseUntil = nil
+            return false
+        end
+    end
+
+    return true
+end
+
+--- 点「收入展馆」：请求服务端把视角切回玩家，并在切回结束后销毁蛋
+--- 执行端：仅客户端
+function YXEggComponent:StopHatchShowcase()
+    self.PendingShowcaseEgg = nil
+    self.PendingShowcaseUntil = nil
+
+    local GameState = UGCGameSystem.GetGameState()
+    if GameState == nil or GameState.YX_RPCComponent == nil then
+        return
+    end
+
+    GameState.YX_RPCComponent:SendToServerWithKey("C2S_EndHatchShowcase")
+end
+
+-- ⭐ 收入展馆（仅服务端，交互按钮「收入展馆」触发）⭐
+--- 给本玩家最近的展演蛋收尾：视角切回角色、解锁操作，切回结束后销毁蛋
+--- 执行端：仅服务端
+function YXEggComponent:TryEndHatchShowcase()
+    if not UGCGameSystem.IsServer() then
+        return
+    end
+    if not self:PassActionInterval() then
+        ugcprint("[YXEggComponent] 操作过于频繁，忽略本次收入展馆")
+        return
+    end
+
+    local Egg = self:FindNearestShowcaseEgg()
+    if Egg == nil then
+        ugcprint("[YXEggComponent] 附近没有处于展演的蛋，无法收入展馆")
+        return
+    end
+
+    if Egg:EndShowcase() then
+        ugcprint("[YXEggComponent] 收入展馆：视角归位中，切换结束后销毁蛋")
     end
 end
 

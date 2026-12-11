@@ -232,6 +232,18 @@ function YX_RPCComponent:C2S_FinishHatchEgg(InSenderKey)
     PC.YXEggComponent:TryFinishHatchEgg()
 end
 
+-- C2S：请求收入展馆（把视角切回角色并在切换结束后销毁展演蛋，服务端执行）
+function YX_RPCComponent:C2S_EndHatchShowcase(InSenderKey)
+    if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
+    local PC = self:GetSenderPC(InSenderKey)
+    if PC == nil then return end
+    if PC.YXEggComponent == nil then
+        NetLog("C2S_EndHatchShowcase 发送者 PC 上没有 YXEggComponent")
+        return
+    end
+    PC.YXEggComponent:TryEndHatchShowcase()
+end
+
 -- C2S：请求切换第一/第三人称视角（服务端执行）
 function YX_RPCComponent:C2S_SetViewMode(IsFPP, InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
@@ -617,6 +629,7 @@ function YX_RPCComponent:GetAvailableServerRPCs()
     "C2S_DropEgg",
     "C2S_IncubateEgg",
     "C2S_FinishHatchEgg",
+    "C2S_EndHatchShowcase",
     "C2S_SetViewMode",
     "C2S_StartRunning",
     "C2S_StopRunning"
