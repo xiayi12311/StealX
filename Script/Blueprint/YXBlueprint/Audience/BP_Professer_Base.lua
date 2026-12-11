@@ -1,4 +1,6 @@
 ---@class BP_Professer_Base_C:AActor
+---@field Widget2 UWidgetComponent
+---@field Widget1 UWidgetComponent
 ---@field Widget UWidgetComponent
 ---@field SkeletalMesh3 USkeletalMeshComponent
 ---@field SkeletalMesh2 USkeletalMeshComponent
@@ -6,18 +8,23 @@
 ---@field DefaultSceneRoot USceneComponent
 --Edit Below--
 ---@type Stage_C
--- 孵蛋围观教授：只负责让头顶的 Widget 标牌始终朝向本地玩家相机。
--- 朝向语义：Widget 组件的 **+X 轴** 指向相机（完整 LookAt，含俯仰）。
--- ⚠️ UWidgetComponent 渲染的正面是组件局部 **+X**（不是 +Y）：把 +Y 指向相机会让标牌侧面朝玩家。
--- 只转 Widget 组件的世界旋转，**不转 Actor 自身**——教授身体仍面向蛋（由 BP_Egg_Base 生成时决定）。
--- Widget 需为世界空间（World）模式：Screen 空间由引擎自动朝向相机，本逻辑无意义。
+-- 孵蛋围观教授：三个头顶标牌（Widget / Widget1 / Widget2）的距离显隐。
+-- 蓝图里三个 Widget 组件的 Space 都是 **Screen（屏幕空间）**：引擎自动正对相机、
+-- 不被任何 3D 物体遮挡、不受 Actor 缩放影响（不拉伸发糊）。
+-- 因此代码**不需要**再做任何朝向 / 位移 / 缩放干预，只负责按距离显隐：
+-- Screen 标牌会穿透墙体，没有距离限制的话隔着墙也能看到。
+-- 显隐条件：本地玩家**角色**离教授 ≤ WidgetShowDistance 时三个标牌一起显示，否则一起隐藏。
+-- （按角色算而非相机：第三人称拉远视角时角色仍站在教授旁，标牌不该因此消失）
 local BP_Professer_Base = {}
 
--- ⭐ 标牌朝向（仅客户端表现）⭐
+-- 标牌只在本地相机距教授这个距离（cm）内显示
+BP_Professer_Base.WidgetShowDistance = 800
+
+-- ⭐ 标牌距离显隐（仅客户端表现）⭐
 
 --- 本端是否存在本地玩家
 --- 不能简单按 IsServer() 早退：教授由服务端 SpawnActor 生成，Listen Server 主机上 IsServer() 为真，
---- 早退会让主机玩家看不到标牌朝向；纯 DS 则确实没有本地玩家，可以跳过。
+--- 早退会让主机玩家看不到标牌；纯 DS 则确实没有本地玩家，可以跳过。
 --- 执行端：双端可用
 ---@return boolean 本端有本地玩家为 true
 function BP_Professer_Base:HasLocalPlayerOnThisEnd()
@@ -41,53 +48,104 @@ function BP_Professer_Base:HasLocalPlayerOnThisEnd()
     return false
 end
 
---- 让 Widget 组件的 +Y 轴指向本地玩家相机
---- 执行端：双端可用（无本地玩家的纯 DS 早退；Widget 朝向只是本地表现，不影响同步）
-function BP_Professer_Base:FaceLocalCamera()
+--- 取本地玩家角色（Pawn）的世界位置
+--- 按**角色**而不是相机判定距离：第三人称把视角拉远时角色仍站在教授旁，标牌不该因此消失
+--- ⚠️ GetLocalPlayerPawn 是**客户端专属**，服务端路径调用会刷 API 环境错误警告：
+--- 服务端（Listen Server 主机）改为遍历 PC 找 IsLocalController 的那个，再按 PlayerKey 查 Pawn
+--- 执行端：双端可用（无本地玩家 / 角色无效时返回 nil）
+---@return Vector|nil 角色位置
+function BP_Professer_Base:GetLocalPawnLocation()
+    if not self:HasLocalPlayerOnThisEnd() then
+        return nil
+    end
+
+    if not UGCGameSystem.IsServer() then
+        -- 客户端：直接取本地 Pawn
+        local Pawn = UGCGameSystem.GetLocalPlayerPawn()
+        if not UE.IsValid(Pawn) then
+            return nil
+        end
+
+        return UGCActorComponentUtility.GetActorLocation(Pawn)
+    end
+
+    -- 服务端（Listen Server 主机）：遍历所有 PC 找本地那个，再按 PlayerKey 查 Pawn
+    local Controllers = UGCGameSystem.GetAllPlayerController()
+    if Controllers == nil then
+        return nil
+    end
+
+    for _, Controller in ipairs(Controllers) do
+        if UE.IsValid(Controller) and UGCPlayerControllerSystem.IsLocalController(Controller) then
+            local PlayerKey = tonumber(UGCGameSystem.GetPlayerKeyByPlayerController(Controller)) or 0
+            if PlayerKey <= 0 then
+                return nil
+            end
+
+            local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(PlayerKey)
+            if not UE.IsValid(Pawn) then
+                return nil
+            end
+
+            return UGCActorComponentUtility.GetActorLocation(Pawn)
+        end
+    end
+
+    return nil
+end
+
+--- 本地玩家角色是否离教授足够近（标牌的显示条件）
+--- 执行端：双端可用（无本地玩家时为 false）
+---@return boolean 在显示距离内为 true
+function BP_Professer_Base:IsLocalPawnNearSelf()
+    local PawnLocation = self:GetLocalPawnLocation()
+    if PawnLocation == nil then
+        return false
+    end
+
+    local SelfLocation = UGCActorComponentUtility.GetActorLocation(self)
+    if SelfLocation == nil then
+        return false
+    end
+
+    local DX = PawnLocation.X - SelfLocation.X
+    local DY = PawnLocation.Y - SelfLocation.Y
+    local DZ = PawnLocation.Z - SelfLocation.Z
+    local MaxDistance = tonumber(self.WidgetShowDistance) or 800
+
+    return (DX * DX + DY * DY + DZ * DZ) <= (MaxDistance * MaxDistance)
+end
+
+--- 显示/隐藏全部头顶标牌（幂等：状态没变不重复设置）
+--- 执行端：双端可用（无本地玩家时为空操作）
+---@param bVisible boolean true = 显示标牌
+function BP_Professer_Base:SetWidgetsVisible(bVisible)
     if not self:HasLocalPlayerOnThisEnd() then
         return
     end
-    if not UE.IsValid(self.Widget) then
+    if self.bWidgetsVisible == bVisible then
         return
     end
 
-    local Controller = UGCGameSystem.GetLocalPlayerController()
-    if not UE.IsValid(Controller) then
-        return
+    self.bWidgetsVisible = bVisible
+    for _, Component in ipairs({ self.Widget, self.Widget1, self.Widget2 }) do
+        if UE.IsValid(Component) then
+            UGCActorComponentUtility.SetComponentVisible(Component, bVisible)
+        end
     end
-    local Camera = Controller.PlayerCameraManager
-    if not UE.IsValid(Camera) then
-        return
-    end
-
-    local Location = self.Widget:K2_GetComponentLocation()
-    local CameraLocation = Camera:GetCameraLocation()
-    if Location == nil or CameraLocation == nil then
-        return
-    end
-
-    local DX = CameraLocation.X - Location.X
-    local DY = CameraLocation.Y - Location.Y
-    local DZ = CameraLocation.Z - Location.Z
-
-    -- 相机与标牌几乎重合：方向无意义，跳过
-    if DX * DX + DY * DY + DZ * DZ < 1 then
-        return
-    end
-    -- 相机几乎在标牌正上方/正下方：+X 与世界 Z 平行，MakeRotFromXZ 定不出稳定的 Z 轴，
-    -- 跳过本次更新，保留上一帧朝向（否则标牌会随机翻转）
-    if DX * DX + DY * DY < 1 then
-        return
-    end
-
-    -- MakeRotFromXZ：X 轴精确保持（= 标牌正面指向相机的方向），Z 轴给世界上方向并由引擎微调保持正交，
-    -- 这样标牌在完整 LookAt 的同时不会绕视线滚转
-    local Rotation = UGCMathUtility.MakeRotFromXZ(Vector.New(DX, DY, DZ), Vector.New(0, 0, 1))
-    -- 只改组件的世界旋转，不动 Actor：教授身体朝向不受影响
-    self.Widget:K2_SetWorldRotation(Rotation, false, nil, false)
 end
 
---- 引擎回调：开启 Tick 并立刻朝向一次（Widget / 相机可能晚于 BeginPlay 就绪，Tick 里会持续纠正）
+--- 每帧按距离刷新三个标牌的显隐
+--- 执行端：双端可用（无本地玩家时为空操作）
+function BP_Professer_Base:UpdateWidgetsVisible()
+    if not self:HasLocalPlayerOnThisEnd() then
+        return
+    end
+
+    self:SetWidgetsVisible(self:IsLocalPawnNearSelf())
+end
+
+--- 引擎回调：开启 Tick 并立刻按距离摆一次（相机可能晚于 BeginPlay 就绪，Tick 里会持续纠正）
 --- 执行端：双端可用
 function BP_Professer_Base:ReceiveBeginPlay()
     BP_Professer_Base.SuperClass.ReceiveBeginPlay(self)
@@ -95,15 +153,16 @@ function BP_Professer_Base:ReceiveBeginPlay()
         return
     end
     UGCActorComponentUtility.SetActorTickEnabled(self, true)
-    self:FaceLocalCamera()
+    self.bWidgetsVisible = nil
+    self:UpdateWidgetsVisible()
 end
 
---- 引擎回调：每帧刷新标牌朝向，跟上相机移动与视角转动
+--- 引擎回调：每帧刷新标牌显隐，跟上玩家走动
 --- 执行端：双端可用（无本地玩家时为空操作）
 ---@param DeltaTime number 帧间隔（秒）
 function BP_Professer_Base:ReceiveTick(DeltaTime)
     BP_Professer_Base.SuperClass.ReceiveTick(self, DeltaTime)
-    self:FaceLocalCamera()
+    self:UpdateWidgetsVisible()
 end
 
 return BP_Professer_Base

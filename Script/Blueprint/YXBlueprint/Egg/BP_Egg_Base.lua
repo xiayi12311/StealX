@@ -485,25 +485,18 @@ function BP_Egg_Base:IsOccupied()
     return (tonumber(self.HolderKey) or 0) ~= 0
 end
 
--- ⭐ 孵化进度标牌（Widget 组件，世界空间；仅客户端表现）⭐
+-- ⭐ 孵化进度标牌（Widget 组件；仅客户端表现）⭐
 -- 组件上挂的 UI 是 BPWidget_AuthenticateProgress：倒计时文本 + 孵化进度条
--- 显示条件：**孵化中** 且 **本地玩家角色离蛋足够近**（WidgetShowDistance）；其余情况一律隐藏整个 Widget 组件
--- 朝向与 BP_Professer_Base 一致：Widget 组件的 **+X 轴** 指向本地玩家相机（完整 LookAt，含俯仰）
--- 遮挡处理：标牌每帧沿「标牌→相机」方向前移到蛋包围球之外（前移量由蛋网格包围球半径决定），
--- 并按距离比反向缩放，保证屏幕上的大小与位置不变——这样蛋本体永远挡不住标牌
--- 缩放：Widget 组件继承蛋的 Actor 缩放会让标牌被拉伸发糊，所以每帧把世界缩放钉死为 WidgetWorldScale
+-- 蓝图里 Widget 组件的 Space = **Screen（屏幕空间）**：引擎自动正对相机、不会被任何 3D 物体遮挡、
+-- 也不受蛋 Actor 缩放影响（不拉伸发糊）。因此代码**不需要**再做任何朝向 / 位移 / 缩放干预：
+--   · FaceLocalCamera（每帧转组件对准相机）—— Screen 模式自动朝向，已删除
+--   · PushWidgetInFrontOfEgg（沿视线前移防遮挡）—— Screen 模式不参与深度测试，已删除
+-- 显示条件：**孵化中** 且 **本地玩家角色离蛋足够近**（WidgetShowDistance）；
+-- 距离限制必须保留：Screen 标牌会穿透墙体，否则隔着墙也能看到
 
--- 标牌只在本地玩家**角色**距蛋这个距离（cm）内显示（按角色算，拉远视角不影响）
+-- 标牌只在本地玩家**角色**距蛋这个距离（cm）内显示
+-- （按角色算而非相机：第三人称拉远视角时角色仍站在蛋旁，标牌不该因此消失）
 BP_Egg_Base.WidgetShowDistance = 800
--- 标牌前移后与蛋包围球之间额外保留的余量（cm）
-BP_Egg_Base.WidgetPushMargin = 10
--- 前移量上限占「标牌→相机」距离的比例：留出余量，避免相机贴脸时标牌被推到相机近裁面里
-BP_Egg_Base.WidgetPushMaxRatio = 0.9
--- 标牌的固定世界缩放：每帧把 Widget 组件的世界缩放钉死为这个值（再乘前移距离比），
--- 与蛋的 Actor 缩放解耦——否则蛋放大时标牌跟着被拉伸，渲染目标被放大就会发糊
-BP_Egg_Base.WidgetWorldScale = 1
--- 上一帧对 Widget 组件施加的世界位移（仅客户端）：下一帧据此还原原始位置，避免累加漂移
-BP_Egg_Base.WidgetLastPush = nil
 
 --- 本端是否存在本地玩家
 --- 不能简单按 IsServer() 早退：蛋由服务端 SpawnActor 生成，Listen Server 主机上 IsServer() 为真，
@@ -531,12 +524,28 @@ function BP_Egg_Base:HasLocalPlayerOnThisEnd()
     return false
 end
 
---- 取本端本地玩家的 PlayerController（双端可用）
---- ⚠️ 不能用 UGCGameSystem.GetLocalPlayerController：那是**客户端专属**，服务端路径调用会刷 API 环境错误警告
---- 统一遍历所有 PC 找 IsLocalController 的那个：客户端只有一个 PC，服务端（Listen Server）能找到主机自己的
---- 执行端：双端可用
----@return PlayerController|nil 本地玩家的 PC；本端没有本地玩家时返回 nil
-function BP_Egg_Base:GetLocalController()
+--- 取本地玩家角色（Pawn）的世界位置
+--- 按**角色**而不是相机判定距离：第三人称把视角拉远时角色仍站在蛋旁，标牌不该因此消失
+--- ⚠️ GetLocalPlayerPawn 是**客户端专属**，服务端路径调用会刷 API 环境错误警告：
+--- 服务端（Listen Server 主机）改为遍历 PC 找 IsLocalController 的那个，再按 PlayerKey 查 Pawn
+--- 执行端：双端可用（无本地玩家 / 角色无效时返回 nil）
+---@return Vector|nil 角色位置
+function BP_Egg_Base:GetLocalPawnLocation()
+    if not self:HasLocalPlayerOnThisEnd() then
+        return nil
+    end
+
+    if not UGCGameSystem.IsServer() then
+        -- 客户端：直接取本地 Pawn
+        local Pawn = UGCGameSystem.GetLocalPlayerPawn()
+        if not UE.IsValid(Pawn) then
+            return nil
+        end
+
+        return UGCActorComponentUtility.GetActorLocation(Pawn)
+    end
+
+    -- 服务端（Listen Server 主机）：遍历所有 PC 找本地那个，再按 PlayerKey 查 Pawn
     local Controllers = UGCGameSystem.GetAllPlayerController()
     if Controllers == nil then
         return nil
@@ -544,54 +553,24 @@ function BP_Egg_Base:GetLocalController()
 
     for _, Controller in ipairs(Controllers) do
         if UE.IsValid(Controller) and UGCPlayerControllerSystem.IsLocalController(Controller) then
-            return Controller
+            local PlayerKey = tonumber(UGCGameSystem.GetPlayerKeyByPlayerController(Controller)) or 0
+            if PlayerKey <= 0 then
+                return nil
+            end
+
+            local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(PlayerKey)
+            if not UE.IsValid(Pawn) then
+                return nil
+            end
+
+            return UGCActorComponentUtility.GetActorLocation(Pawn)
         end
     end
 
     return nil
 end
 
---- 取本地玩家相机的世界位置
---- 执行端：双端可用（无本地玩家或相机未就绪时返回 nil）
----@return Vector|nil 相机位置
-function BP_Egg_Base:GetLocalCameraLocation()
-    local Controller = self:GetLocalController()
-    if not UE.IsValid(Controller) then
-        return nil
-    end
-    local Camera = Controller.PlayerCameraManager
-    if not UE.IsValid(Camera) then
-        return nil
-    end
-
-    return Camera:GetCameraLocation()
-end
-
---- 取本地玩家角色（Pawn）的世界位置
---- ⚠️ 不用 UGCGameSystem.GetLocalPlayerPawn（客户端专属）：改由本地 PC 取 PlayerKey 再查 Pawn，双端都可用
---- 执行端：双端可用（无本地玩家 / 角色无效时返回 nil）
----@return Vector|nil 角色位置
-function BP_Egg_Base:GetLocalPawnLocation()
-    local Controller = self:GetLocalController()
-    if not UE.IsValid(Controller) then
-        return nil
-    end
-
-    local PlayerKey = tonumber(UGCGameSystem.GetPlayerKeyByPlayerController(Controller)) or 0
-    if PlayerKey <= 0 then
-        return nil
-    end
-
-    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(PlayerKey)
-    if not UE.IsValid(Pawn) then
-        return nil
-    end
-
-    return UGCActorComponentUtility.GetActorLocation(Pawn)
-end
-
---- 本地玩家角色是否离蛋足够近（标牌的显示条件之一）
---- 用**角色**而不是相机判定：第三人称把视角拉远时角色仍站在蛋旁，标牌不该因此消失
+--- 本地玩家角色是否离蛋足够近（标牌的显示条件）
 --- 执行端：双端可用（无本地玩家时为 false）
 ---@return boolean 在显示距离内为 true
 function BP_Egg_Base:IsLocalPawnNearEgg()
@@ -613,139 +592,7 @@ function BP_Egg_Base:IsLocalPawnNearEgg()
     return (DX * DX + DY * DY + DZ * DZ) <= (MaxDistance * MaxDistance)
 end
 
---- 让 Widget 组件的 +X 轴指向本地玩家相机
---- 执行端：双端可用（无本地玩家的纯 DS 早退；朝向只是本地表现，不影响同步）
----@param CameraLocation Vector 相机位置
-function BP_Egg_Base:FaceLocalCamera(CameraLocation)
-    if not UE.IsValid(self.Widget) then
-        return
-    end
-    if CameraLocation == nil then
-        return
-    end
 
-    local Location = self.Widget:K2_GetComponentLocation()
-    if Location == nil then
-        return
-    end
-
-    local DX = CameraLocation.X - Location.X
-    local DY = CameraLocation.Y - Location.Y
-    local DZ = CameraLocation.Z - Location.Z
-
-    -- 相机与标牌几乎重合：方向无意义，跳过
-    if DX * DX + DY * DY + DZ * DZ < 1 then
-        return
-    end
-    -- 相机几乎在标牌正上方/正下方：+X 与世界 Z 平行，MakeRotFromXZ 定不出稳定的 Z 轴，
-    -- 跳过本次更新，保留上一帧朝向（否则标牌会随机翻转）
-    if DX * DX + DY * DY < 1 then
-        return
-    end
-
-    -- MakeRotFromXZ：X 轴精确保持（= 标牌正面指向相机的方向），Z 轴给世界上方向并由引擎微调保持正交，
-    -- 这样标牌在完整 LookAt 的同时不会绕视线滚转
-    local Rotation = UGCMathUtility.MakeRotFromXZ(Vector.New(DX, DY, DZ), Vector.New(0, 0, 1))
-    -- 只改组件的世界旋转，不动 Actor：蛋本体朝向不受影响
-    self.Widget:K2_SetWorldRotation(Rotation, false, nil, false)
-end
-
---- 取蛋网格的世界包围球：中心与半径（半径取包围盒半对角线，偏保守，保证不会漏判）
---- 执行端：双端可用
----@return Vector|nil 包围球中心；取不到网格时返回 nil
----@return number 包围球半径（cm）
-function BP_Egg_Base:GetEggBoundingSphere()
-    if not UE.IsValid(self.StaticMesh) then
-        return nil, 0
-    end
-
-    -- GetBoundsOirgin / GetBoundsBoxExtent 返回的是组件世界空间包围盒（含 Actor 缩放）
-    local Center = self.StaticMesh:GetBoundsOirgin()
-    local Extent = self.StaticMesh:GetBoundsBoxExtent()
-    if Center == nil or Extent == nil then
-        return nil, 0
-    end
-
-    local Radius = math.sqrt(Extent.X * Extent.X + Extent.Y * Extent.Y + Extent.Z * Extent.Z)
-
-    return Center, Radius
-end
-
---- 把标牌沿「标牌→相机」方向前移到蛋包围球之外，并按距离比反向缩放
---- 沿相机视线前移不会改变屏幕上的投影位置，乘以 (原距离 - 前移量) / 原距离 的缩放则保持屏幕上大小不变，
---- 所以视觉上标牌纹丝不动，只是永远画在蛋网格前面
---- 前移量按「上一帧前移量」做差值还原，因此蛋被移动 / 缩放时标牌能自动跟上，不会漂移
---- 执行端：双端可用（无本地玩家时为空操作）
----@param CameraLocation Vector 相机位置
-function BP_Egg_Base:PushWidgetInFrontOfEgg(CameraLocation)
-    if not UE.IsValid(self.Widget) then
-        return
-    end
-    if CameraLocation == nil then
-        return
-    end
-
-    local CurrentLocation = self.Widget:K2_GetComponentLocation()
-    if CurrentLocation == nil then
-        return
-    end
-
-    -- 还原未前移时的原始位置：组件当前位置已含上一帧的前移量，减掉才是原始位置
-    local LastPush = self.WidgetLastPush
-    local BaseX, BaseY, BaseZ = CurrentLocation.X, CurrentLocation.Y, CurrentLocation.Z
-    if LastPush ~= nil then
-        BaseX = BaseX - LastPush.X
-        BaseY = BaseY - LastPush.Y
-        BaseZ = BaseZ - LastPush.Z
-    end
-
-    local DX = CameraLocation.X - BaseX
-    local DY = CameraLocation.Y - BaseY
-    local DZ = CameraLocation.Z - BaseZ
-    local Distance = math.sqrt(DX * DX + DY * DY + DZ * DZ)
-    if Distance < 1 then
-        return
-    end
-
-    -- 目标：标牌到相机的距离 ≤ 相机到蛋包围球表面的距离（减余量），
-    -- 这样沿视线方向上标牌一定比蛋的任何一点都更靠近相机
-    local Push = 0
-    local Center, Radius = self:GetEggBoundingSphere()
-    if Center ~= nil then
-        local CX = CameraLocation.X - Center.X
-        local CY = CameraLocation.Y - Center.Y
-        local CZ = CameraLocation.Z - Center.Z
-        local DistanceToCenter = math.sqrt(CX * CX + CY * CY + CZ * CZ)
-        local TargetDistance = DistanceToCenter - Radius - (tonumber(self.WidgetPushMargin) or 0)
-        Push = Distance - TargetDistance
-    end
-
-    -- 上限：相机贴脸时不把标牌推到近裁面里
-    local MaxPush = Distance * (tonumber(self.WidgetPushMaxRatio) or 0.9)
-    if Push > MaxPush then
-        Push = MaxPush
-    end
-    if Push < 0 then
-        Push = 0
-    end
-
-    local InverseDistance = 1 / Distance
-    local PushX = DX * InverseDistance * Push
-    local PushY = DY * InverseDistance * Push
-    local PushZ = DZ * InverseDistance * Push
-
-    self.Widget:K2_SetWorldLocation(Vector.New(BaseX + PushX, BaseY + PushY, BaseZ + PushZ), false, nil, false)
-    self.WidgetLastPush = { X = PushX, Y = PushY, Z = PushZ }
-
-    -- 缩放：直接写**绝对世界缩放**，不读组件当前缩放
-    -- Widget 组件挂在蛋 Actor 上，会继承蛋的 Actor 缩放 → 蛋放大时标牌被一起拉伸，渲染目标被放大所以发糊
-    -- 这里每帧把世界缩放钉死为「固定基准 × 前移距离比」，与蛋的缩放彻底解耦
-    -- 距离比的作用：沿视线前移后按比例缩小，屏幕上的大小保持不变
-    local BaseScale = tonumber(self.WidgetWorldScale) or 1
-    local Factor = (Distance - Push) / Distance
-    local Scale = BaseScale * Factor
-    self.Widget:SetWorldScale3D(Vector.New(Scale, Scale, Scale))
-end
 
 --- 显示/隐藏孵化进度标牌（幂等：状态没变不重复设置）
 --- 执行端：双端可用（无本地玩家时为空操作）
@@ -816,17 +663,15 @@ function BP_Egg_Base:TickIncubateWidget(DeltaTime)
         self.ClientIncubateRemain = 0
     end
 
-    -- 距离判定：角色离得远就隐藏，不做朝向与内容刷新（省开销）
+    -- 距离判定：角色离得远就隐藏，不做内容刷新（省开销）
+    -- Screen 模式标牌会穿透墙体，所以必须靠距离限制，避免隔着墙也看到
     if not self:IsLocalPawnNearEgg() then
         self:SetProgressWidgetVisible(false)
 
         return
     end
 
-    local CameraLocation = self:GetLocalCameraLocation()
     self:SetProgressWidgetVisible(true)
-    self:PushWidgetInFrontOfEgg(CameraLocation)
-    self:FaceLocalCamera(CameraLocation)
     self:RefreshProgressWidget(self.ClientIncubateRemain, tonumber(self.IncubateTime) or 0)
 end
 

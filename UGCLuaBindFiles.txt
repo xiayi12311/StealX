@@ -55,6 +55,8 @@ Script/UI/BPWidget_InGame.lua
 Script/UI/BPWidget_IteractionButtons.lua
 Script/UI/BPWidget_PopupTips.lua
 Script/UI/BPWidget_ProfesserSign.lua
+Script/UI/BPWidget_ProfesserSign_1.lua
+Script/UI/BPWidget_ProfesserSign_2.lua
 Script/UI/BPWidget_ViewZooming.lua
 Script/UI/EnemyArrow/BP_EnemyArrowComponent.lua
 Script/UI/EnemyArrow/WBP_HTEnemyArrow.lua
