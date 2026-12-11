@@ -1,6 +1,6 @@
 ---@class YXEggComponent_C:ActorComponent
 --Edit Below--
--- 宠物蛋系统组件（挂在 PlayerController 上）：负责拾取/放下/触发孵化。
+-- 宠物蛋系统组件（挂在 PlayerController 上）：负责拾取/放下/触发孵化/完成鉴定。
 -- 所有会改变蛋状态的逻辑只在服务端执行；交互按键/射线与 GM 指令均可驱动。
 -- 孵化规则：只能在「持有者自己的领地」范围内孵化——玩家在自家领地内点交互按钮「孵化」时触发。
 -- 持有关系不在本组件里缓存：唯一真相是蛋自己同步的 HolderKey，需要时按 Key 反查（FindMyHeldEgg）。
@@ -252,6 +252,51 @@ function YXEggComponent:FindNearestFreeEgg()
     return Nearest
 end
 
+--- 查找距本玩家最近、且孵化主人就是本玩家的「孵化完成」蛋（等待点「完成鉴定」领取）
+--- 只有孵化主人能完成鉴定，所以这里按蛋同步过来的 IncubateOwnerKey 过滤：
+--- 别人孵化完成的蛋不会让本玩家出现这个按钮
+--- 执行端：双端可用（客户端据此显示按钮，服务端据此校验领取者）
+---@return BP_Egg_Base|nil 最近的已完成蛋，范围内没有返回 nil
+function YXEggComponent:FindNearestHatchedEgg()
+    local MyKey = self:GetOwnerPlayerKey()
+    if MyKey == nil or MyKey <= 0 then
+        return nil
+    end
+
+    local Pawn = self:GetOwnerPawn()
+    if Pawn == nil then
+        return nil
+    end
+
+    local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
+    if PawnLoc == nil then
+        return nil
+    end
+
+    local EggList = self:GetEggList()
+    if EggList == nil then
+        return nil
+    end
+
+    local Nearest, NearestDist = nil, tonumber(self.PickRange) or 300
+    for _, Egg in ipairs(EggList) do
+        if UGCObjectUtility.IsObjectValid(Egg) and Egg:IsHatched()
+            and (tonumber(Egg.IncubateOwnerKey) or 0) == MyKey then
+            local EggLoc = UGCActorComponentUtility.GetActorLocation(Egg)
+            if EggLoc then
+                local DX = EggLoc.X - PawnLoc.X
+                local DY = EggLoc.Y - PawnLoc.Y
+                local DZ = EggLoc.Z - PawnLoc.Z
+                local Dist = math.sqrt(DX * DX + DY * DY + DZ * DZ)
+                if Dist <= NearestDist then
+                    Nearest, NearestDist = Egg, Dist
+                end
+            end
+        end
+    end
+    return Nearest
+end
+
 -- ⭐ 描边（仅客户端）：给最近可拾取的蛋加白色描边，让玩家知道会拾哪一个 ⭐
 --- 刷新「最近可拾取蛋」的白色描边：只对本地玩家生效，已持有蛋时清掉描边
 --- 描边只对本地玩家生效（客户端上存在所有玩家的 PC 副本，非本地的不处理）
@@ -309,7 +354,9 @@ function YXEggComponent:IsLocalPlayerHoldingEgg()
 end
 
 --- 供交互 UI 查询（本机玩家组件的，主机也适用）的交互状态
---- 返回值："Incubate"（已持有蛋且在自己领地内）/ "Drop"（已持有蛋）/ "Pick"（附近有可拾取蛋）/ "None"
+--- 返回值："FinishHatch"（附近有自己的孵化完成蛋，等待完成鉴定）/ "Incubate"（已持有蛋且在自己领地内）
+---         / "Drop"（已持有蛋）/ "Pick"（附近有可拾取蛋）/ "None"
+--- 完成鉴定排在最前：手里正拿着别的蛋、身旁又有自己孵化完成的蛋时，优先提示去完成鉴定
 --- 执行端：仅客户端（主机 Listen Server 同样适用）
 ---@return string 交互状态枚举
 function YXEggComponent:GetInteractionState()
@@ -317,6 +364,10 @@ function YXEggComponent:GetInteractionState()
     -- 早退会让主机玩家永远拿不到状态、交互按钮不显示。只按「是否本机玩家组件」判断即可。
     if not self:IsLocalPlayerComponent() then
         return "None"
+    end
+
+    if self:FindNearestHatchedEgg() ~= nil then
+        return "FinishHatch"
     end
 
     if self:IsLocalPlayerHoldingEgg() then
@@ -526,6 +577,30 @@ function YXEggComponent:TryIncubateEgg()
     Egg:DropByPawn(Pawn, true)
     local PlayerKey = self:GetOwnerPlayerKey()
     Egg:StartIncubate(PlayerKey)
+end
+
+-- ⭐ 完成鉴定（仅服务端，交互按钮「完成鉴定」触发）⭐
+--- 把本玩家最近的「孵化完成」蛋兑现成宠物并销毁蛋
+--- 只有孵化主人能领：FindNearestHatchedEgg 已按 IncubateOwnerKey 过滤过
+--- 执行端：仅服务端
+function YXEggComponent:TryFinishHatchEgg()
+    if not UGCGameSystem.IsServer() then
+        return
+    end
+    if not self:PassActionInterval() then
+        ugcprint("[YXEggComponent] 操作过于频繁，忽略本次完成鉴定")
+        return
+    end
+
+    local Egg = self:FindNearestHatchedEgg()
+    if Egg == nil then
+        ugcprint("[YXEggComponent] 附近没有自己孵化完成的蛋，无法完成鉴定")
+        return
+    end
+
+    if Egg:HatchOut() then
+        ugcprint("[YXEggComponent] 完成鉴定，宠物已生成")
+    end
 end
 
 return YXEggComponent

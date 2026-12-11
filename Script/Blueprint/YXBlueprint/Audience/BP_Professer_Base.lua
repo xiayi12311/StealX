@@ -1,4 +1,7 @@
 ---@class BP_Professer_Base_C:AActor
+---@field ParticleSystem UParticleSystemComponent
+---@field P_Team_Season1 UParticleSystemComponent
+---@field P_Team_Season UParticleSystemComponent
 ---@field Widget2 UWidgetComponent
 ---@field Widget1 UWidgetComponent
 ---@field Widget UWidgetComponent
@@ -18,7 +21,7 @@
 local BP_Professer_Base = {}
 
 -- 标牌只在本地相机距教授这个距离（cm）内显示
-BP_Professer_Base.WidgetShowDistance = 800
+BP_Professer_Base.WidgetShowDistance = 500
 
 -- ⭐ 标牌距离显隐（仅客户端表现）⭐
 
@@ -111,7 +114,7 @@ function BP_Professer_Base:IsLocalPawnNearSelf()
     local DX = PawnLocation.X - SelfLocation.X
     local DY = PawnLocation.Y - SelfLocation.Y
     local DZ = PawnLocation.Z - SelfLocation.Z
-    local MaxDistance = tonumber(self.WidgetShowDistance) or 800
+    local MaxDistance = tonumber(self.WidgetShowDistance) or 500
 
     return (DX * DX + DY * DY + DZ * DZ) <= (MaxDistance * MaxDistance)
 end
@@ -145,6 +148,20 @@ function BP_Professer_Base:UpdateWidgetsVisible()
     self:SetWidgetsVisible(self:IsLocalPawnNearSelf())
 end
 
+-- ⭐ 生成特效（仅本地玩家端表现）⭐
+-- 三个特效组件由蓝图挂在教授身上（ParticleSystem / P_Team_Season / P_Team_Season1），
+-- 代码只负责在生成时激活一次；粒子模板自身的时长、是否循环完全由蓝图决定，这里不干预。
+
+--- 激活三个特效组件（生成时播一次；蓝图里若已勾 Auto Activate，这里等于重置重播）
+--- 执行端：双端可用（仅本地玩家端播放；纯 DS 无本地玩家时为空操作）
+function BP_Professer_Base:PlaySpawnEffects()
+    for _, Component in ipairs({ self.ParticleSystem, self.P_Team_Season, self.P_Team_Season1 }) do
+        if UE.IsValid(Component) then
+            Component:Activate(true)
+        end
+    end
+end
+
 --- 引擎回调：开启 Tick 并立刻按距离摆一次（相机可能晚于 BeginPlay 就绪，Tick 里会持续纠正）
 --- 执行端：双端可用
 function BP_Professer_Base:ReceiveBeginPlay()
@@ -155,6 +172,8 @@ function BP_Professer_Base:ReceiveBeginPlay()
     UGCActorComponentUtility.SetActorTickEnabled(self, true)
     self.bWidgetsVisible = nil
     self:UpdateWidgetsVisible()
+    -- 标牌先摆好再播特效：特效调用万一失败也不影响标牌显示
+    self:PlaySpawnEffects()
 end
 
 --- 引擎回调：每帧刷新标牌显隐，跟上玩家走动
