@@ -49,6 +49,27 @@ function Grid.Create(countX, countY, countZ, cellSize, faces, bEnableInterpolati
     return field
 end
 
+-- 逻辑盒按实心格裁剪。与不可挖格共用的边界格点保持原值，外露面仍可写入。
+function Grid.CreateDigRegion(field, cellsX, cellsY, cellsZ, offsetX, offsetY, offsetZ)
+    -- 已放置的旧实例可能把新增整数字段保留为 0，与构造脚本使用相同的默认格数。
+    local size = {cellsX > 0 and cellsX or 10, cellsY > 0 and cellsY or 10, cellsZ > 0 and cellsZ or field.solid[3]}
+    local offset = {offsetX, offsetY, math.max(0, offsetZ)}
+    local region = {lower={}, upper={}, writeMin={}, writeMax={}}
+    for axis = 1, 3 do
+        local count = field.solid[axis]
+        local start = math.floor((count - size[axis]) / 2) + offset[axis]
+        if axis == 3 then start = count - offset[axis] - size[axis] end
+        local first = field.solidMin[axis] + Grid.Clamp(start, 0, count)
+        local last = field.solidMin[axis] + Grid.Clamp(start + size[axis], 0, count)
+        region.lower[axis] = field.origin[axis] + first * field.spacing
+        region.upper[axis] = field.origin[axis] + last * field.spacing
+        region.writeMin[axis] = first == field.solidMin[axis] and 0 or first + 1
+        region.writeMax[axis] = last == field.solidMax[axis] and field.counts[axis] or last - 1
+        if first >= last or region.writeMin[axis] > region.writeMax[axis] then region.bEmpty = true end
+    end
+    return region
+end
+
 function Grid.GetSizeCm(field)
     return {X = field.solid[1] * field.spacing, Y = field.solid[2] * field.spacing,
         Z = field.solid[3] * field.spacing}
@@ -317,6 +338,8 @@ function Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples, prote
         bounds = {reach + math.abs(halfX), reach + math.abs(halfY), reach + math.abs(halfZ)}
     end
 
+    local region = field.digRegion
+    if region and region.bEmpty then return end
     local coords, lower, upper = {center.X, center.Y, center.Z}, {}, {}
     for axis = 1, 3 do
         local lattice = (coords[axis] - origin[axis]) / spacing
@@ -324,6 +347,14 @@ function Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples, prote
         if not Grid.IsFinite(lattice) or not Grid.IsFinite(extent) then return end
         lower[axis] = Grid.Clamp(math.ceil(lattice - extent), 0, field.counts[axis] + 1)
         upper[axis] = Grid.Clamp(math.floor(lattice + extent), -1, field.counts[axis])
+        if region then
+            -- 偏移形状本身与区域分离时，连同窄带一起跳过。
+            local halfExtent = bounds[axis] - padding
+            if coords[axis] + halfExtent < region.lower[axis] or coords[axis] - halfExtent > region.upper[axis] then return end
+            lower[axis] = math.max(lower[axis], region.writeMin[axis])
+            upper[axis] = math.min(upper[axis], region.writeMax[axis])
+            if lower[axis] > upper[axis] then return end
+        end
     end
 
     local boxes

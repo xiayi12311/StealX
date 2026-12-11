@@ -2,6 +2,7 @@
 --Edit Below--
 local UGCPlayerState = {}
 local Delegate = require("common.Delegate")
+local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
 
 -- 玩家当前面板速度（复制属性，仅用于显示；权威值在服务端 YXRunningMachineComponent.PanelSpeed）
 -- 面板速度是永久累加值，实际移动速度倍率由它按分段对数公式推算
@@ -66,6 +67,7 @@ end
 
 function UGCPlayerState:OnPlayerEnter(_, PlayerKey)
     if UGCGameSystem.GetPlayerKeyByPlayerState(self) ~= PlayerKey then return end
+    NewGuide.Register(self)
     self:InitArchiveWhenReady(0)
 end
 
@@ -179,10 +181,12 @@ function UGCPlayerState:InitArchiveWhenReady(Elapsed)
         self.bArchiveInited = true
         ugcprint("[YXArchive] 存档就绪")
         self.ArchiveReadyDelegate:Broadcast()
+        NewGuide.Register(self)
         return
     end
     if Elapsed >= ARCHIVE_WAIT_TIMEOUT then
         ugcprint("[YXArchive] 等待存档超时, 停止轮询")
+        NewGuide.Register(self,true) -- 仅本局引导，不读写未就绪存档。
         return
     end
     -- 覆盖前先取消上一跳的定时器，避免句柄堆积
@@ -278,6 +282,8 @@ end
 
 function UGCPlayerState:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
+        local guide = NewGuide.Manager()
+        if guide then guide:ForgetPlayer(self) end
         self:FlushArchive()
         self:ClearArchiveListeners()
     end
