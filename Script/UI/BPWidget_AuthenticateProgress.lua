@@ -1,5 +1,7 @@
 ---@class BPWidget_AuthenticateProgress_C:UUserWidget
+---@field Image_0 UImage
 ---@field ProgressBar_Authenticate UProgressBar
+---@field TextBlock_0 UTextBlock
 ---@field TextBlock_CountDown UTextBlock
 --Edit Below--
 -- 孵化进度标牌（挂在 BP_Egg_Base 的世界空间 Widget 组件上）：
