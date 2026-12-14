@@ -71,10 +71,6 @@ BP_Egg_Base.RandMinScale = 1.0
 BP_Egg_Base.RandMaxScale = 1.0
 BP_Egg_Base.RandBiasExp = 2.0
 
--- 携带（拾取）时蛋相对角色原点的Z偏移。
--- 角色 Actor 原点在胶囊体中心，原点上方约 130 为“头顶”高度
-BP_Egg_Base.CarryOffsetZ = 100
-
 -- 放下时蛋相对“角色脚下地面”的额外抬高：0 = 蛋原点贴地；
 -- 若蛋模型的网格原点不在底部（放地上会陷进地面或仍略悬空），微调此值即可
 BP_Egg_Base.DropGroundOffsetZ = 0
@@ -133,6 +129,11 @@ function BP_Egg_Base:ReceiveBeginPlay()
         -- 客户端：初始复制不一定会触发 OnRep，这里补一次网格与缩放（关卡里手摆的蛋靠这个）
         self:ApplyEggMesh(self.EggMeshPath)
         self:ApplyEggScale(self.EggScale)
+        local Holder = tonumber(self.HolderKey) or 0
+        if Holder > 0 then
+            self.LastHolderKey = Holder
+            self:ApplyHeldMesh(Holder)
+        end
     end
 
     -- 标牌默认只在孵化中显示：开局先隐藏并朝向一次相机
@@ -324,8 +325,6 @@ function BP_Egg_Base:ApplyEggMesh(MeshPath)
 end
 
 --- 把网格的「底部中心」对到 Actor 原点
---- 蛋表里的模型来源不同，枢轴位置和基准点都不一样：不校正就会陷地/悬空、抱在头顶的位置也不对
---- 只调网格组件的相对位置，Actor 位置公式（CarryOffsetZ / DropGroundOffsetZ）保持原有语义
 --- 执行端：双端可用
 ---@param Mesh UStaticMesh 已换上的静态网格
 ---@return boolean 校正成功为 true
@@ -344,7 +343,10 @@ function BP_Egg_Base:AlignMeshToPivot(Mesh)
     local OffsetY = -(Box.Min.Y + Box.Max.Y) * 0.5
     local OffsetZ = -Box.Min.Z
 
-    self.StaticMesh:K2_SetRelativeLocation(Vector.New(OffsetX, OffsetY, OffsetZ), false, nil, true)
+    self.GroundMeshOffset = Vector.New(OffsetX, OffsetY, OffsetZ)
+    if not UE.IsValid(self.HandPawn) then
+        self.StaticMesh:K2_SetRelativeLocation(self.GroundMeshOffset, false, nil, true)
+    end
     return true
 end
 
@@ -373,9 +375,6 @@ function BP_Egg_Base:SetEggScale(Scale)
 
     self.EggScale = S
     self:ApplyEggScale(S)
-
-    ugcprint("[BP_Egg_Base] 蛋外观缩放 Scale=" .. tostring(S)
-        .. " EggTypeID=" .. tostring(self.EggTypeID))
 
     return true
 end
@@ -457,7 +456,6 @@ function BP_Egg_Base:SetState(NewState)
     end
 
     self.EggState = NewState
-    ugcprint("[BP_Egg_Base] EggTypeID=" .. tostring(self.EggTypeID) .. " 状态切换为 " .. tostring(NewState))
 end
 
 --- 蛋是否处于 Free 状态（在地上，任何玩家可拾取）
@@ -497,10 +495,7 @@ function BP_Egg_Base:IsShowcase()
 end
 
 -- ⭐ 属性同步回调 ⭐
---- 蛋状态同步到客户端后的回调（当前只打日志）
---- 执行端：仅客户端（复制属性回调）
 function BP_Egg_Base:OnRep_EggState()
-    ugcprint("[BP_Egg_Base] OnRep_EggState " .. tostring(self.EggState))
 end
 
 --- 孵化总时长同步到客户端：作为客户端本地倒计时的起点
@@ -731,9 +726,22 @@ function BP_Egg_Base:TickIncubateWidget(DeltaTime)
     self:RefreshProgressWidget(self.ClientIncubateRemain, tonumber(self.IncubateTime) or 0)
 end
 
--- 广播「持有者变更」全局消息（双端）：只带新旧持有者 Key，接收方自己判断要不要换动作
+function BP_Egg_Base:ApplyHeldMesh(HolderKey)
+    if UGCGameSystem.IsServer() then return end
+    local Pawn = HolderKey > 0 and UGCGameSystem.GetPlayerPawnByPlayerKey(HolderKey) or nil
+    local Previous = self.HandPawn
+    if UE.IsValid(Previous) and Previous.HandEgg and Previous.HandEgg.Egg == self then
+        if Previous == Pawn then return end
+        Previous:RestoreHandEgg()
+    end
+    if UE.IsValid(Pawn) then
+        Pawn:AttachEggToHand(self, true)
+    end
+end
+
 function BP_Egg_Base:NotifyHolderKeyChanged(NewHolderKey, PreviousHolderKey)
     UGCGenericMessageSystem.BroadcastUserDefinedGlobalMessage("YX.Egg.HolderKeyChanged", NewHolderKey, PreviousHolderKey)
+    if not UGCGameSystem.IsServer() then self:ApplyHeldMesh(NewHolderKey) end
 end
 -- ⭐ 拾取/放下（仅服务端） ⭐
 -- 在写入实际持有者后，通知涉及的两个玩家重新读取宝物持有状态。
@@ -753,7 +761,7 @@ function BP_Egg_Base:SetHolderKey(NewHolderKey)
     self:NotifyHolderKeyChanged(NewHolderKey, PreviousHolderKey)
 end
 
---- 被玩家拾取：蛋附着到玩家身上（头顶携带），进入 Held 状态
+--- 拾取后由 HolderKey 驱动各客户端的手持表现。
 --- 执行端：仅服务端
 ---@param Pawn UGCPlayerPawn 拾取者
 ---@return boolean 拾取成功为 true
@@ -778,25 +786,13 @@ function BP_Egg_Base:PickUpByPawn(Pawn)
         return false
     end
 
-    -- ⚠️ 顺序很重要：**先把蛋摆到头顶，再附着**（KeepWorld）。
-    -- 反过来（先 Attach 再 SetActorLocation）时，附着关系复制给客户端的是「附着那一刻」的相对变换(0,0,0)，
-    -- 随后那次位移不会跟着复制，客户端就会看到蛋贴在角色原点而不是头顶（产物那边实测过这个症状）。
-    local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
-    if PawnLoc then
-        UGCActorComponentUtility.SetActorLocation(self, Vector.New(PawnLoc.X, PawnLoc.Y, PawnLoc.Z + (tonumber(self.CarryOffsetZ) or 100)))
-    end
-
-    -- KeepWorld(1)：附着瞬间保持世界变换，于是相对变换正好是「角色头顶」
-    UGCActorComponentUtility.AttachToActor(self, Pawn, 1, 1, 1, "")
+    -- DS 只同步根组件跟随，骨骼插槽仅客户端可用。
+    local Keep = EAttachmentRule.KeepWorld
+    UGCActorComponentUtility.AttachToActor(self, Pawn, EAttachmentRule.SnapToTarget, Keep, Keep, "")
 
     self:SetHolderKey(HolderKey)
     self:SetState(self.STATE_HELD)
     NewGuide.Notify("egg",self,HolderKey)
-
-    local NowLoc = UGCActorComponentUtility.GetActorLocation(self)
-    ugcprint(string.format("[BP_Egg_Base] 蛋已被拾取 HolderKey=%s 位置=(%.0f,%.0f,%.0f)",
-        tostring(HolderKey),
-        NowLoc and NowLoc.X or -1, NowLoc and NowLoc.Y or -1, NowLoc and NowLoc.Z or -1))
 
     return true
 end
@@ -992,8 +988,9 @@ function BP_Egg_Base:SpawnIncubateProfessers()
     end
 
     self.SpawnedProfessers = Spawned
-    ugcprint(string.format("[BP_Egg_Base] 孵蛋围观教授已生成 数量=%d/%d 蛋缩放=%.2f 半径=%.1f 起始角=%.1f°",
-        #Spawned, Count, EggScale, Radius, math.deg(BaseAngle)))
+    if #Spawned < Count then
+        ugcprint(string.format("[BP_Egg_Base] 围观教授生成不足 %d/%d", #Spawned, Count))
+    end
 end
 
 -- ⭐ 孵化（仅服务端） ⭐
@@ -1148,9 +1145,6 @@ function BP_Egg_Base:SpawnPet()
 
     -- 记下来：后面「收入展馆」要把它交到玩家手里抱着
     self.HatchedTreasure = Pet
-
-    ugcprint("[BP_Egg_Base] 生成宝物 Scale=" .. tostring(Scale) .. " Yaw=" .. tostring(Yaw) .. " OwnerKey=" .. tostring(self.IncubateOwnerKey)
-        .. " TreasurePath=" .. tostring(TreasurePath) .. " Pet=" .. tostring(Pet))
 
     return Pet
 end
@@ -1356,7 +1350,6 @@ function BP_Egg_Base:StartShowcaseView()
     UGCPlayerPawnSystem.SetUpSubViewTargetServer(Pawn, true, self, Blend)
     self:SetOwnerControlLock(true)
 
-    ugcprint("[BP_Egg_Base] 展演：视角切到蛋上的相机 BlendTime=" .. tostring(Blend))
     return true
 end
 
@@ -1379,7 +1372,6 @@ function BP_Egg_Base:BlendViewBackToPawn()
     local Blend = tonumber(self.ShowcaseBlendTime) or 0.6
     UGCPlayerPawnSystem.SetUpSubViewTargetServer(Pawn, true, Pawn, Blend)
 
-    ugcprint("[BP_Egg_Base] 展演：视角平滑切回角色 BlendTime=" .. tostring(Blend))
     return true
 end
 

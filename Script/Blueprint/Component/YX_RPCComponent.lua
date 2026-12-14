@@ -24,7 +24,6 @@ end
 
 function YX_RPCComponent:ReceiveBeginPlay()
     YX_RPCComponent.SuperClass.ReceiveBeginPlay(self)
-    NetLog("ReceiveBeginPlay IsServer=" .. tostring(UGCGameSystem.IsServer()))
 end
 
 --[[
@@ -151,16 +150,57 @@ function YX_RPCComponent:C2S_Example(InString, InSenderKey)
     NetLog("C2S_Example 收到: " .. tostring(InString) .. " 发送者Key=" .. tostring(InSenderKey) .. " PC有效=" .. tostring(UGCObjectUtility.IsObjectValid(SenderPC)))
 end
 
--- C2S：请求拾取最近的蛋（服务端执行）
-function YX_RPCComponent:C2S_PickEgg(InSenderKey)
-    if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
+-- C2S：仅转发长按表现，持有关系仍由拾取和鉴定请求决定。
+function YX_RPCComponent:C2S_EggHoldAnim(Key, InSenderKey)
+    if not UGCGameSystem.IsServer() then return end
+    if Key ~= "EggPickUp" and Key ~= "EggPutDown" and Key ~= "Stop" then return end
+    if not self:GetSenderPC(InSenderKey) then return end
+    self:MulticastUnreliable(self, "S2C_EggHoldAnim", Key, InSenderKey)
+end
+
+-- S2C：本机已在按下时播放，仅处理其他玩家。
+function YX_RPCComponent:S2C_EggHoldAnim(Key, PlayerKey)
+    if UGCGameSystem.IsServer() then return end
+    if PlayerKey == UGCGameSystem.GetLocalPlayerKey() then return end
+    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(PlayerKey)
+    if not UE.IsValid(Pawn) then return end
+    if Key == "Stop" then
+        Pawn:StopEggHoldAnim()
+        return
+    end
+    Pawn:StartEggHoldAnim(Key)
+end
+
+function YX_RPCComponent:RequestEggHoldAction(Pawn, State)
+    if UGCGameSystem.IsServer() then return end
+    self.EggHoldSequence = (self.EggHoldSequence or 0) + 1
+    if Pawn.EggHoldAnim then
+        Pawn.EggHoldRequest = self.EggHoldSequence
+    end
+    local RPC = State == "Pick" and "C2S_PickEgg" or "C2S_IncubateEgg"
+    self:SendToServerWithKey(RPC, self.EggHoldSequence)
+end
+
+-- C2S：成功由 HolderKey 确认，失败没有属性变化，需要单独回执。
+function YX_RPCComponent:C2S_PickEgg(Request, InSenderKey)
+    if not UGCGameSystem.IsServer() then return end
     local PC = self:GetSenderPC(InSenderKey)
     if PC == nil then return end
     if PC.YXEggComponent == nil then
         NetLog("C2S_PickEgg 发送者 PC 上没有 YXEggComponent")
+    elseif PC.YXEggComponent:TryPickEgg() then
         return
     end
-    PC.YXEggComponent:TryPickEgg()
+    self:SendToClient(PC, "S2C_EggHoldFailed", Request)
+end
+
+-- S2C：迟到的失败回执不能打断下一次长按。
+function YX_RPCComponent:S2C_EggHoldFailed(Request)
+    if UGCGameSystem.IsServer() then return end
+    local Pawn = UGCGameSystem.GetLocalPlayerPawn()
+    if not UE.IsValid(Pawn) or not Request or Pawn.EggHoldRequest ~= Request then return end
+    ugcprint("[EggAttach] 操作失败，恢复动作 " .. tostring(Request))
+    Pawn:StopEggHoldAnim()
 end
 
 -- C2S：请求放下持有的蛋（服务端执行）
@@ -176,15 +216,16 @@ function YX_RPCComponent:C2S_DropEgg(InSenderKey)
 end
 
 -- C2S：请求在自家领地内孵化（服务端执行）
-function YX_RPCComponent:C2S_IncubateEgg(InSenderKey)
+function YX_RPCComponent:C2S_IncubateEgg(Request, InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
     if PC == nil then return end
     if PC.YXEggComponent == nil then
         NetLog("C2S_IncubateEgg 发送者 PC 上没有 YXEggComponent")
+    elseif PC.YXEggComponent:TryIncubateEggInTerritory() then
         return
     end
-    PC.YXEggComponent:TryIncubateEggInTerritory()
+    self:SendToClient(PC, "S2C_EggHoldFailed", Request)
 end
 
 -- C2S：请求完成鉴定（把已孵化完成的蛋兑现成宠物，服务端执行）
@@ -416,6 +457,7 @@ end
 function YX_RPCComponent:GetAvailableServerRPCs()
     return
     "C2S_Example",
+    "C2S_EggHoldAnim",
     "C2S_PickEgg",
     "C2S_DropEgg",
     "C2S_IncubateEgg",

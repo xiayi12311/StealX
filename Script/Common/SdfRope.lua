@@ -1,4 +1,5 @@
 local Grid = UGCGameSystem.UGCRequire("Script.Common.SdfTerrainGrid")
+local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
 local Rope = {}
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
 
@@ -6,6 +7,8 @@ local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
 Rope.LandingSurfaceTolerance = 100
 -- 落点与绳的水平距离下限：避开洞口边缘，防止落地后又滑回洞里。
 Rope.LandingMinRopeDistance = 300
+-- 持蛋玩家的吸附半径倍率，基础半径取场景配置。
+Rope.CarryEggRadiusMultiplier = 2
 
 
 local legacyLengths = {200,400,500,600,700,800,900,1000}
@@ -301,7 +304,7 @@ function Rope.DestroyAttached(terrain)
 end
 
 -- 交互范围用一段连续圆柱计算，绳子网格不参与重叠或阻挡。
-function Rope.DistanceIfReachable(actor,pawn)
+function Rope.DistanceIfReachable(actor,pawn,carryingEgg)
     local info = UE.IsValid(actor) and actor.SdfRopeInfo
     if not info or not UE.IsValid(pawn) then return end
     local game = UGCGameSystem.GetGameState()
@@ -313,7 +316,8 @@ function Rope.DistanceIfReachable(actor,pawn)
     local distance = (p.X-a.X)^2 + (p.Y-a.Y)^2
     local capsule = pawn.CapsuleComponent
     local half = UE.IsValid(capsule) and capsule:GetScaledCapsuleHalfHeight() or 0
-    if p.Z+half >= info.minimum and p.Z-half <= info.top and distance <= info.radius^2 then return distance end
+    local radius = carryingEgg and info.radius*Rope.CarryEggRadiusMultiplier or info.radius
+    if p.Z+half >= info.minimum and p.Z-half <= info.top and distance <= radius^2 then return distance end
 end
 
 -- 供怪物复用玩家绳：返回水平距离内最近的绳索，不校验归属。
@@ -335,16 +339,21 @@ function Rope.FindNearest(pawn,maxDistance)
     return nearest
 end
 
--- 空中与落地帧记录所有重叠绳，正常走入时选最近的一根。
-function Rope.GetReachable(pawn, excluded, excludeAll)
+-- 洞口边缘可能低于原始地表，只有离地前脚底已在交互区上沿以下才算洞内起跳。
+function Rope.CanAttachFromAir(actor,groundZ)
+    local info = actor.SdfRopeInfo
+    return groundZ ~= nil and info ~= nil and groundZ < info.top
+end
+
+function Rope.GetReachable(pawn, excluded, airborne, groundZ)
     if not UE.IsValid(pawn) then return end
     local class = Rope.GetRopeClass()
     if not UE.IsValid(class) then return end
     local nearest, nearestDistance
     for _, actor in ipairs(UGCActorComponentUtility.GetAllActorsOfClass(pawn,class) or {}) do
-        local distance = Rope.DistanceIfReachable(actor,pawn)
+        local distance = Rope.DistanceIfReachable(actor,pawn,pawn.bCarryingEgg)
         if distance and not (excluded and excluded[actor.SdfRopeInfo.serial]) then
-            if excludeAll then
+            if airborne and not Rope.CanAttachFromAir(actor,groundZ) then
                 excluded[actor.SdfRopeInfo.serial] = {actor=actor}
             elseif not nearest or distance < nearestDistance then
                 nearest, nearestDistance = actor, distance
@@ -475,6 +484,30 @@ function Rope.IsStandableHit(bHit, hit, walkable, pawnClass)
     return not UE.IsValid(hitActor) or not UGCObjectUtility.IsA(hitActor,pawnClass)
 end
 
+-- 与区域判定一致，按世界轴对齐的大厅盒寻找最近边界。
+local function lobbyDirection(origin)
+    if not UGCGameSystem.IsServer() then return end
+    local best, dx, dy
+    for _, area in ipairs(AreaBase:GetLobbyAreaList()) do
+        local box = area.Box
+        if UE.IsValid(box) then
+            local center, extent = box:K2_GetComponentLocation(), box:GetScaledBoxExtent()
+            if center and extent then
+                local x = Grid.Clamp(origin.X,center.X-extent.X,center.X+extent.X)-origin.X
+                local y = Grid.Clamp(origin.Y,center.Y-extent.Y,center.Y+extent.Y)-origin.Y
+                local d = x*x+y*y
+                if not best or d < best then
+                    best, dx, dy = d, x, y
+                    if d == 0 then dx, dy = center.X-origin.X, center.Y-origin.Y end
+                end
+            end
+        end
+    end
+    if not best then return end
+    local length = math.sqrt(dx*dx+dy*dy)
+    if length > 0 then return dx/length, dy/length end
+end
+
 function Rope.FindLanding(actor, pawn, preferredPosition)
     if not UGCGameSystem.IsServer() then return nil,"server_only" end
     local terrain = actor.SdfRopeTerrain
@@ -488,6 +521,13 @@ function Rope.FindLanding(actor, pawn, preferredPosition)
     -- 完成返程时从原候选点附近重新查找。首次查找使用玩家所在位置。
     local origin = preferredPosition or pawn:K2_GetActorLocation()
     local reference = KismetMathLibrary.InverseTransformLocation(transform,origin)
+    local ropeLocation = actor:K2_GetActorLocation()
+    local minDistance = Rope.LandingMinRopeDistance
+    local dx, dy = lobbyDirection(ropeLocation)
+    local target
+    if dx then
+        target = Vector.New(ropeLocation.X+dx*minDistance,ropeLocation.Y+dy*minDistance,ropeLocation.Z)
+    end
     local candidates, seen = {}, {}
     local x0 = Grid.Clamp(reference.X,-extent.X,extent.X)
     local y0 = Grid.Clamp(reference.Y,-extent.Y,extent.Y)
@@ -497,7 +537,16 @@ function Rope.FindLanding(actor, pawn, preferredPosition)
         local key = string.format("%.2f,%.2f",p.X,p.Y)
         if seen[key] then return end
         seen[key] = true
-        candidates[#candidates+1] = {p=p,d=(p.X-origin.X)^2+(p.Y-origin.Y)^2,n=#candidates+1}
+        local candidate = {p=p,d=(p.X-origin.X)^2+(p.Y-origin.Y)^2,n=#candidates+1}
+        if target then
+            candidate.forward = (p.X-ropeLocation.X)*dx+(p.Y-ropeLocation.Y)*dy > 0
+            candidate.toTarget = (p.X-target.X)^2+(p.Y-target.Y)^2
+        end
+        candidates[#candidates+1] = candidate
+    end
+    if target then
+        local localTarget = KismetMathLibrary.InverseTransformLocation(transform,target)
+        add(localTarget.X,localTarget.Y)
     end
     -- 入洞点周围按格长细采样，盒内其余位置均匀粗采样。
     local stride = math.max(terrain.SdfRuntime.grid.spacing,20)
@@ -507,13 +556,16 @@ function Rope.FindLanding(actor, pawn, preferredPosition)
             add(ix/4*extent.X*0.9,iy/4*extent.Y*0.9)
         end
     end
-    table.sort(candidates,function(a,b) return a.d < b.d or (a.d == b.d and a.n < b.n) end)
+    -- 先搜大厅侧，靠近离绳安全距离处，避免直接跨到搜索盒远端。
+    table.sort(candidates,function(a,b)
+        if a.forward ~= b.forward then return a.forward end
+        if a.toTarget ~= b.toTarget then return a.toTarget < b.toTarget end
+        return a.d < b.d or (a.d == b.d and a.n < b.n)
+    end)
     local pawnClass = UGCObjectUtility.FindClass("Pawn")
     -- 玩家用 STCharacterMovement，怪物只有 CharacterMovement。
     local movement = pawn.STCharacterMovement or pawn.CharacterMovement
     local walkable = UE.IsValid(movement) and movement:K2_GetWalkableFloorZ() or 0.7
-    local ropeLocation = actor:K2_GetActorLocation()
-    local minDistance = Rope.LandingMinRopeDistance
     local bWalkableFloor, bFitsInBox, bCollisionPending, bBelowSurface = false,false,false,false
     local function tryCandidate(p)
         local lo, hi = Rope.BoxZRange(transform,extent,p.X,p.Y,p.Z)
@@ -587,9 +639,9 @@ function Rope.FindLanding(actor, pawn, preferredPosition)
     local far = {}
     for _, candidate in ipairs(candidates) do
         local p = candidate.p
-        far[#far+1] = {p=p, d=(p.X-ropeLocation.X)^2+(p.Y-ropeLocation.Y)^2}
+        far[#far+1] = {p=p, d=(p.X-ropeLocation.X)^2+(p.Y-ropeLocation.Y)^2, order=#far+1}
     end
-    table.sort(far,function(a,b) return a.d > b.d end)
+    table.sort(far,function(a,b) return a.d > b.d or (a.d == b.d and a.order < b.order) end)
     for _, candidate in ipairs(far) do
         local landing = tryCandidate(candidate.p)
         if landing then return landing end

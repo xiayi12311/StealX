@@ -24,10 +24,6 @@ local BPWidget_IteractionButtons = { bInitDoOnce = false }
 --   持有蛋且在自己领地内 → 显示 孵化；持有蛋但在野外区域 → 显示 放下；
 --   持有蛋且身处大厅区域 → 不显示任何按钮（大厅内不放蛋）；
 --   未持有且附近有可拾取的蛋 → 显示 偷取；都没有 → 折叠
---   长按 pick 满 HoldDuration 秒才真正拾取，ProgressBar_Pick 显示长按进度
---   全部用 CreateLuaTimer 驱动（不使用 Tick）
--- 长按拾取所需时长（秒）
-BPWidget_IteractionButtons.HoldDuration = 1.5
 -- 交互状态刷新间隔（秒）
 BPWidget_IteractionButtons.RefreshInterval = 0.1
 -- 长按进度刷新间隔（秒）
@@ -60,42 +56,33 @@ function BPWidget_IteractionButtons:LuaInit()
 	self.Button_Steal.OnPressed:Add(self.Button_Steal_OnPressed, self);
 	self.Button_Steal.OnReleased:Add(self.Button_Steal_OnReleased, self);
 	self.Button_Drop.OnClicked:Add(self.Button_Drop_OnClicked, self);
-	self.Button_Incubate.OnClicked:Add(self.Button_Incubate_OnClicked, self);
+	self.Button_Incubate.OnPressed:Add(self.Button_Incubate_OnPressed, self);
+	self.Button_Incubate.OnReleased:Add(self.Button_Incubate_OnReleased, self);
 	self.Button_FinishAuthenticate.OnClicked:Add(self.Button_FinishAuthenticate_OnClicked, self);
 	self.Button_PutIn.OnClicked:Add(self.Button_PutIn_OnClicked, self);
 	self.Button_Display.OnClicked:Add(self.Button_Display_OnClicked, self);
 	self.Button_Take.OnClicked:Add(self.Button_Take_OnClicked, self);
 	self.Button_StopRunning.OnClicked:Add(self.Button_StopRunning_OnClicked, self);
 	-- [Editor Generated Lua] BindingEvent End;
-	self.bHoldingPick = false
-	self.HoldElapsed = 0
-	self.ProgressBar_Pick:SetPercent(0)
+	self:CancelEggHold()
 	self:RefreshState()
 	-- Construct 启动刷新，控件重新显示时也会恢复刷新。
 end
 function BPWidget_IteractionButtons:Button_Steal_OnPressed()
-	-- 开始长按：起一个循环计时器推进进度
-	self.bHoldingPick = true
-	self.HoldElapsed = 0
-	self.ProgressBar_Pick:SetPercent(0)
-	if self.ProgressTimer ~= nil then
-		UGCTimerUtility.RemoveLuaTimer(self.ProgressTimer)
-	end
-	self.ProgressTimer = UGCTimerUtility.CreateLuaTimer(self.ProgressInterval, function()
-		self:OnPickHoldProgress()
-	end, true)
+	self:StartEggHold("Pick", "EggPickUp")
 end
 function BPWidget_IteractionButtons:Button_Steal_OnReleased()
-	-- 未按满时长就松开：取消本次拾取并清空进度
-	self:CancelPickHold()
+	if self.HoldState == "Pick" then self:CancelEggHold() end
 end
 function BPWidget_IteractionButtons:Button_Drop_OnClicked()
 	local GameState = UGCGameSystem.GetGameState()
 	GameState.YX_RPCComponent:SendToServerWithKey("C2S_DropEgg")
 end
-function BPWidget_IteractionButtons:Button_Incubate_OnClicked()
-	local GameState = UGCGameSystem.GetGameState()
-	GameState.YX_RPCComponent:SendToServerWithKey("C2S_IncubateEgg")
+function BPWidget_IteractionButtons:Button_Incubate_OnPressed()
+	self:StartEggHold("Incubate", "EggPutDown")
+end
+function BPWidget_IteractionButtons:Button_Incubate_OnReleased()
+	if self.HoldState == "Incubate" then self:CancelEggHold() end
 end
 -- 「完成鉴定」按钮：先把相机拉到蛋的 +Y 前方做展演，再请求服务端把蛋兑现成宝物
 function BPWidget_IteractionButtons:Button_FinishAuthenticate_OnClicked()
@@ -136,23 +123,68 @@ function BPWidget_IteractionButtons:Button_StopRunning_OnClicked()
 	GameState.YX_RPCComponent:SendToServerWithKey("C2S_StopRunning")
 end
 -- [Editor Generated Lua] function define End;
--- 长按进度推进：进度满即拾取
-function BPWidget_IteractionButtons:OnPickHoldProgress()
-	if not self.bHoldingPick then
-		return
-	end
-	self.HoldElapsed = (self.HoldElapsed or 0) + self.ProgressInterval
-	local Percent = self.HoldElapsed / self.HoldDuration
-	if Percent > 1 then
-		Percent = 1
-	end
-	self.ProgressBar_Pick:SetPercent(Percent)
-	if self.HoldElapsed >= self.HoldDuration then
-		self:CancelPickHold()
-		local GameState = UGCGameSystem.GetGameState()
-		GameState.YX_RPCComponent:SendToServerWithKey("C2S_PickEgg")
+local function NotifyEggHold(Key)
+	if UGCGameSystem.IsServer() then return end
+	local GameState = UGCGameSystem.GetGameState()
+	if not UE.IsValid(GameState) then return end
+	local Net = GameState.YX_RPCComponent
+	if UE.IsValid(Net) then
+		Net:SendToServerUnreliable("C2S_EggHoldAnim", Key, UGCGameSystem.GetLocalPlayerKey())
 	end
 end
+
+function BPWidget_IteractionButtons:GetHoldEgg(State)
+	if UGCGameSystem.IsServer() then return end
+	local PC = self:GetInteractionController()
+	local Eggs = PC and PC.YXEggComponent
+	if not UE.IsValid(Eggs) then return end
+	if State == "Pick" then return Eggs:FindNearestFreeEgg() end
+	if State == "Incubate" then return Eggs:FindMyHeldEgg() end
+end
+
+function BPWidget_IteractionButtons:StartEggHold(State, Key)
+	if UGCGameSystem.IsServer() then return end
+	if self.HoldState or self:GetInteractionState() ~= State then return end
+	local Pawn = UGCGameSystem.GetLocalPlayerPawn()
+	if not UE.IsValid(Pawn) or Pawn.EggHoldRequest then return end
+	local Egg = self:GetHoldEgg(State)
+	if not UE.IsValid(Egg) then return end
+	local Duration = Pawn:StartEggHoldAnim(Key, Egg)
+	if not Duration then return end
+	self.HoldState = State
+	self.HoldPawn = Pawn
+	self.HoldEgg = Egg
+	NotifyEggHold(Key)
+	local StartTime = UGCGameSystem.GetTimeSeconds(self)
+	self.ProgressBar_Pick:SetPercent(0)
+	self.ProgressBar_Pick:SetVisibility(ESlateVisibility.HitTestInvisible)
+	-- 进度刷新间隔不参与完成时间的计算。
+	self.ProgressTimer = UGCTimerUtility.CreateLuaTimer(self.ProgressInterval, function()
+		local Elapsed = UGCGameSystem.GetTimeSeconds(self) - StartTime
+		self.ProgressBar_Pick:SetPercent(math.min(Elapsed / Duration, 1))
+	end, true)
+	self.HoldTimer = UGCTimerUtility.CreateLuaTimer(Duration, function()
+		self.HoldTimer = nil
+		local GameState = UGCGameSystem.GetGameState()
+		if not self:IsEggHoldValid(self:GetInteractionState()) or not UE.IsValid(GameState)
+			or not UE.IsValid(GameState.YX_RPCComponent) then
+			self:CancelEggHold()
+			return
+		end
+		local Net = GameState.YX_RPCComponent
+		local KeepPose = State == "Incubate" or (Pawn.HandEgg and Pawn.HandEgg.Egg == Egg)
+		self:EndEggHold(KeepPose)
+		Net:RequestEggHoldAction(Pawn, State)
+	end, false)
+end
+
+function BPWidget_IteractionButtons:IsEggHoldValid(State)
+	if UGCGameSystem.IsServer() then return false end
+	return self.HoldState == State and UE.IsValid(self.HoldPawn)
+		and UE.IsValid(self.HoldEgg) and self:GetHoldEgg(State) == self.HoldEgg
+		and self.HoldPawn == UGCGameSystem.GetLocalPlayerPawn() and self.HoldPawn.EggHoldAnim ~= nil
+end
+
 -- 仅供本控件使用。从控件上下文获取玩家，客户端控件可回退到本地玩家。
 function BPWidget_IteractionButtons:GetInteractionController()
 	local controller = self:GetOwningPlayer()
@@ -182,6 +214,9 @@ function BPWidget_IteractionButtons:RefreshState()
 			or ESlateVisibility.Collapsed)
 	end
 	local State = self:GetInteractionState()
+	if self.HoldState and not self:IsEggHoldValid(State) then
+		self:CancelEggHold()
+	end
 	if State == "Display" then
 		self.WidgetSwitcher_PickDrop:SetActiveWidgetIndex(5)
 		self.WidgetSwitcher_PickDrop:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
@@ -205,7 +240,6 @@ function BPWidget_IteractionButtons:RefreshState()
 		self.WidgetSwitcher_PickDrop:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
 	else
 		self.WidgetSwitcher_PickDrop:SetVisibility(ESlateVisibility.Collapsed)
-		self:CancelPickHold()
 	end
 end
 -- 从控件所属玩家的蛋组件读取当前交互状态。
@@ -215,17 +249,29 @@ function BPWidget_IteractionButtons:GetInteractionState()
 	if not UE.IsValid(eggComponent) then return "None" end
 	return eggComponent:GetInteractionState()
 end
--- 取消长按并清空进度
-function BPWidget_IteractionButtons:CancelPickHold()
-	self.bHoldingPick = false
-	self.HoldElapsed = 0
+function BPWidget_IteractionButtons:CancelEggHold()
+	self:EndEggHold(false)
+end
+
+-- 偷取和鉴定待确认时只结束读条，保留最后一帧和手中的模型。
+function BPWidget_IteractionButtons:EndEggHold(KeepPose)
+	if self.HoldState then NotifyEggHold("Stop") end
+	self.HoldState = nil
+	self.HoldEgg = nil
+	if self.HoldTimer then
+		UGCTimerUtility.RemoveLuaTimer(self.HoldTimer)
+		self.HoldTimer = nil
+	end
 	if self.ProgressTimer ~= nil then
 		UGCTimerUtility.RemoveLuaTimer(self.ProgressTimer)
 		self.ProgressTimer = nil
 	end
 	if self.ProgressBar_Pick then
+		self.ProgressBar_Pick:SetVisibility(ESlateVisibility.Collapsed)
 		self.ProgressBar_Pick:SetPercent(0)
 	end
+	if not KeepPose and UE.IsValid(self.HoldPawn) then self.HoldPawn:StopEggHoldAnim() end
+	self.HoldPawn = nil
 end
 -- 移除全部定时器
 function BPWidget_IteractionButtons:StopTimers()
@@ -233,6 +279,6 @@ function BPWidget_IteractionButtons:StopTimers()
 		UGCTimerUtility.RemoveLuaTimer(self.RefreshTimer)
 		self.RefreshTimer = nil
 	end
-	self:CancelPickHold()
+	self:CancelEggHold()
 end
 return BPWidget_IteractionButtons

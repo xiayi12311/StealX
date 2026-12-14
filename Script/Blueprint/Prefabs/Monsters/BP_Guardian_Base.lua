@@ -250,7 +250,6 @@ function BP_Guardian_Base:ResetToHome()
     end
 
     self:ClearChaseTarget()
-    GuardianLog("已复位到初始点")
 end
 
 -- 胶囊整体在体积薄板下方才算陷入，留 20 容差避免贴着底面被误判。
@@ -303,7 +302,6 @@ function BP_Guardian_Base:UpdateReturningHome()
         return
     end
     self.bReturningHome = false
-    RopeLog(string.format("回位结束 距离=%.0f 用时=%.1f", Dist, Elapsed))
 end
 
 -- 仅服务端：玩家新偷蛋时打断回位并立即追击。
@@ -334,7 +332,6 @@ function BP_Guardian_Base:BeginSdfReturnRope()
     self.ReturnPhaseStarted = KismetSystemLibrary.GetGameTimeInSeconds(self)
     self.ReturnHomeStarted = nil
     self.SdfReturnRope = { rope = rope, serial = info.serial }
-    RopeLog(string.format("开始回位：沿绳下降 serial=%s", tostring(info.serial)))
     return true
 end
 
@@ -354,7 +351,6 @@ function BP_Guardian_Base:UpdateSdfReturnRope()
         self.SdfReturnRope = nil
         self.ReturnHomeStarted = KismetSystemLibrary.GetGameTimeInSeconds(self)
         self:WriteSdfRopeBlackboard(nil)
-        RopeLog("回位：已在洞里，直接走回初始点")
         return
     end
     -- 地表上垂直判定不适用，只比水平距离。
@@ -414,8 +410,6 @@ function BP_Guardian_Base:BeginSdfRopeDescend(rope, info)
         Blackboard:SetValueAsBool(BP_Guardian_Base.BlackboardRisingKey, true)
     end
     self:SyncRopeClimbData(-1, location.Z, targetZ, location.X, location.Y)
-    RopeLog(string.format("开始下降 serial=%s targetZ=%.0f floorZ=%.0f minimum=%.0f",
-        tostring(info.serial), targetZ, floorZ, info.minimum))
 end
 
 -- 双端：按固定速度竖直下降；服务端到洞底后交给移动组件落地并走回初始点，客户端只停本地驱动。
@@ -432,7 +426,6 @@ function BP_Guardian_Base:UpdateSdfRopeDescend()
     self.SdfReturnRope = nil
     self:ResetSdfRopeBlackboard()
     self.ReturnHomeStarted = KismetSystemLibrary.GetGameTimeInSeconds(self)
-    RopeLog(string.format("下降完成，开始走回初始点 z=%.0f targetZ=%.0f", z, descend.targetZ))
 end
 
 function BP_Guardian_Base:ClearSdfRopeDescend()
@@ -544,8 +537,6 @@ function BP_Guardian_Base:BeginSdfRopeRise(rope, info)
         Blackboard:SetValueAsBool(BP_Guardian_Base.BlackboardRisingKey, true)
     end
     self:SyncRopeClimbData(1, location.Z, targetZ, location.X, location.Y)
-    RopeLog(string.format("开始上升 serial=%s targetZ=%.0f",
-        tostring(info.serial), self.SdfRopeRise.targetZ))
 end
 
 -- 双端：按固定速度竖直抬升；服务端到顶后找落点传送，客户端到顶只停本地驱动。
@@ -584,7 +575,7 @@ function BP_Guardian_Base:CompleteSdfRopeRise(rise)
     self:ResetSdfRopeBlackboard()
     -- 落地后不清目标：蛋还在玩家手上就继续追，没有持蛋目标时才由扫描启动回位。
     self:RefreshSpecialVolumeIgnore()
-    RopeLog("上升完成 result=" .. (landing and "teleported" or tostring(reason)))
+    if not landing then RopeLog("上升落点失败 result=" .. tostring(reason)) end
 end
 
 function BP_Guardian_Base:ClearSdfRopeRise()

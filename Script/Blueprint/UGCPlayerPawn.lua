@@ -1,5 +1,6 @@
 ---@class UGCPlayerPawn_C:BP_UGCPlayerPawn_C
 ---@field StealBlendSpace UBlendSpace
+---@field ExtraAnimList ULuaMapHelper<FString, UAnimSequence>
 --Edit Below--
 local UGCPlayerPawn = {
     -- 第三人称转身速度（度/秒）；第一人称角色 Yaw 硬跟镜头，不使用该速率
@@ -105,6 +106,8 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
 end
 
 function UGCPlayerPawn:ReceiveEndPlay()
+    if self.EggHoldAnim then self:ClearEggHoldVisual() end
+    if self.HandEgg then self:RestoreHandEgg() end
     UGCPlayerPawn.SuperClass.ReceiveEndPlay(self)
     UGCGenericMessageSystem.UnListenUserDefinedMessage(self, "YX.Egg.HolderKeyChanged")
 end
@@ -159,7 +162,6 @@ function UGCPlayerPawn:IsSkipSpawnDeadTombBox(EventInstigater)
 end
 
 function UGCPlayerPawn:ChangeState(CurState)
-    ugcprint("[UGCPlayerPawn:ChangeState] " .. tostring(CurState.TagName))
     -- 获取状态标签
     local DeadTag = UGCGameplayTagSystem.RequestGameplayTag("PawnState.Dead")
 
@@ -222,9 +224,22 @@ function UGCPlayerPawn:OnEggHolderChanged(_, NewHolderKey, PreviousHolderKey)
         IsNewHolder = New > 0 and UGCGameSystem.GetPlayerPawnByPlayerKey(New) == self
         IsPrevHolder = Prev > 0 and UGCGameSystem.GetPlayerPawnByPlayerKey(Prev) == self
     end
+    local Hand = self.HandEgg
+    if Hand and not Hand.Carrying and UE.IsValid(Hand.Egg) and Hand.Egg:IsOccupied() then
+        if IsNewHolder and Hand.Egg:IsHeldByKey(New) then
+            -- 保留原父组件和变换，放下时才真正解除挂接。
+            Hand.Carrying = true
+        else
+            self:StopEggHoldAnim()
+        end
+    end
     if not IsNewHolder and not IsPrevHolder then return end
     self.bCarryingEgg = IsNewHolder
-    self:ApplyCarryAnim()
+    if self.EggHoldAnim then
+        self:StopEggHoldAnim()
+    else
+        self:ApplyCarryAnim()
+    end
 end
 -- 搬运中禁掉蹲/趴（仅服务端）：单节点混合空间只有站立采样，姿态必须锁在站立；跳跃不限制
 function UGCPlayerPawn:ApplyCarryPoseBlock()
@@ -241,9 +256,138 @@ function UGCPlayerPawn:ApplyCarryPoseBlock()
     end
 end
 
+local EggHandSocket = "WeaponSocket_L"
+
+local function SetEggAbsoluteRotation(Model, Absolute)
+    if UGCGameSystem.IsServer() then return end
+    local Location = Model.bAbsoluteLocation
+    local Scale = Model.bAbsoluteScale
+    Model:SetAbsolute(Location == true or Location == 1, Absolute, Scale == true or Scale == 1)
+end
+
+local function LogEggAttachment(Stage, Model, Parent, Socket, Result)
+    local Ok, ActualParent, ActualSocket = pcall(function()
+        return Model:GetAttachParent(), Model:GetAttachSocketName()
+    end)
+    if Result and Ok and ActualParent == Parent and ActualSocket == Socket then return end
+    ugcprint("[EggAttach] " .. Stage .. "异常 返回=" .. tostring(Result)
+        .. " 父组件匹配=" .. tostring(Ok and ActualParent == Parent)
+        .. " 预期插槽=" .. tostring(Socket) .. " 实际插槽=" .. tostring(Ok and ActualSocket or "回读失败"))
+end
+
+-- 只移动模型，蛋的根组件仍留在服务端同步的位置。
+function UGCPlayerPawn:AttachEggToHand(Egg, Carrying)
+    if UGCGameSystem.IsServer() then return end
+    if not UE.IsValid(Egg) or not UE.IsValid(Egg.StaticMesh) then
+        ugcprint("[EggAttach] 跳过挂接：蛋或 StaticMesh 无效")
+        return
+    end
+    if not UE.IsValid(self.Mesh) then return end
+    if self.HandEgg then
+        if not Carrying then return end
+        self:RestoreHandEgg()
+    end
+    local Model = Egg.StaticMesh
+    local Parent = Model:GetAttachParent()
+    local Exists = UE.IsValid(Parent) and self.Mesh:DoesSocketExist(EggHandSocket)
+    if not Exists then
+        ugcprint("[EggAttach] " .. (UE.IsValid(Parent) and "插槽不可用 " .. EggHandSocket or "原父组件无效"))
+        return
+    end
+    local Socket = Model:GetAttachSocketName()
+    if Socket == EggHandSocket then return end
+    local Transform = Model:GetRelativeTransform()
+    local Absolute = Model.bAbsoluteRotation
+    local Snap = EAttachmentRule.SnapToTarget
+    local Attached = Model:K2_AttachToComponent(self.Mesh, EggHandSocket, Snap, EAttachmentRule.KeepWorld, EAttachmentRule.KeepWorld, false)
+    LogEggAttachment("挂接", Model, self.Mesh, EggHandSocket, Attached)
+    if Attached then
+        Egg.HandPawn = self
+        self.HandEgg = {Egg = Egg, Carrying = Carrying, Model = Model, Parent = Parent, Socket = Socket, Transform = Transform,
+            AbsoluteRotation = Absolute == true or Absolute == 1}
+        SetEggAbsoluteRotation(Model, true)
+        Model:K2_SetWorldRotation(UGCMathUtility.MakeRotator(0, 0, 0), false, nil, true)
+    end
+end
+
+function UGCPlayerPawn:ClearEggHoldVisual()
+    if UGCGameSystem.IsServer() then return end
+    self.EggHoldRequest = nil
+    self.EggHoldAnim = nil
+    if self.RemoteEggTimer then
+        UGCTimerUtility.RemoveLuaTimer(self.RemoteEggTimer)
+        self.RemoteEggTimer = nil
+    end
+    if self.HandEgg and not self.HandEgg.Carrying then self:RestoreHandEgg() end
+end
+
+function UGCPlayerPawn:RestoreHandEgg()
+    if UGCGameSystem.IsServer() then return end
+    local Hand = self.HandEgg
+    self.HandEgg = nil
+    if not Hand then return end
+    if UE.IsValid(Hand.Egg) and Hand.Egg.HandPawn == self then Hand.Egg.HandPawn = nil end
+    if UE.IsValid(Hand.Model) then SetEggAbsoluteRotation(Hand.Model, Hand.AbsoluteRotation) end
+    if not UE.IsValid(Hand.Model) or not UE.IsValid(Hand.Parent) then
+        ugcprint("[EggAttach] 跳过恢复：模型或原父组件无效")
+        return
+    end
+    local CurrentParent = Hand.Model:GetAttachParent()
+    if CurrentParent ~= self.Mesh then
+        ugcprint("[EggAttach] 跳过恢复：当前父组件=" .. tostring(CurrentParent) .. " 预期=" .. tostring(self.Mesh))
+        return
+    end
+    local Keep = EAttachmentRule.KeepRelative
+    local Restored = Hand.Model:K2_AttachToComponent(Hand.Parent, Hand.Socket, Keep, Keep, Keep, false)
+    LogEggAttachment("恢复", Hand.Model, Hand.Parent, Hand.Socket, Restored)
+    if Restored then
+        Hand.Model:K2_SetRelativeTransform(Hand.Transform, false, nil, true)
+        if UE.IsValid(Hand.Egg) and Hand.Egg.GroundMeshOffset then
+            Hand.Model:K2_SetRelativeLocation(Hand.Egg.GroundMeshOffset, false, nil, true)
+        end
+    end
+end
+
+function UGCPlayerPawn:StartEggHoldAnim(Key, Egg)
+    if UGCGameSystem.IsServer() then return end
+    if self.RopeAnimOn or not UE.IsValid(self.Mesh) then return end
+    local Anim = self.ExtraAnimList and self.ExtraAnimList:Get(Key)
+    if not UE.IsValid(Anim) then
+        ugcprint("[Egg] ExtraAnimList 未取到动画 " .. Key)
+        return
+    end
+    local Duration = Anim:GetPlayLength() or Anim.SequenceLength
+    if not Duration or Duration <= 0 then
+        ugcprint("[Egg] 无法读取动画时长 " .. Key)
+        return
+    end
+    if self.EggHoldAnim then self:ClearEggHoldVisual() end
+    self.EggHoldAnim = Anim
+    self.CarryAnimOn = false
+    self.Mesh:PlayAnimation(Anim, false)
+    self.Mesh:SetPlayRate(1)
+    if Key == "EggPickUp" and Egg then self:AttachEggToHand(Egg) end
+    -- 远端停止消息可能丢失，动画结束时自行还原。
+    if self ~= UGCGameSystem.GetLocalPlayerPawn() then
+        self.RemoteEggTimer = UGCTimerUtility.CreateLuaTimer(Duration, function()
+            if not UE.IsValid(self) then return end
+            self.RemoteEggTimer = nil
+            self:StopEggHoldAnim()
+        end, false)
+    end
+    return Duration
+end
+
+function UGCPlayerPawn:StopEggHoldAnim()
+    if UGCGameSystem.IsServer() then return end
+    if not self.EggHoldAnim then return end
+    self:ClearEggHoldVisual()
+    self:ApplyCarryAnim(true)
+end
+
 local RopeClimbAnim
 -- 爬绳期间仍记录持蛋变化，退出时按最新状态恢复。
-function UGCPlayerPawn:ApplyCarryAnim()
+function UGCPlayerPawn:ApplyCarryAnim(ForceRestore)
     self:ApplyCarryPoseBlock()
     if UGCGameSystem.IsServer() then return end
     local Carrying = self.bCarryingEgg == true
@@ -252,10 +396,12 @@ function UGCPlayerPawn:ApplyCarryAnim()
         State = self.LocalRopeAnimState
     end
     local Climbing = State == 1 or State == 2
-    if not Climbing and not self.RopeAnimOn and Carrying == (self.CarryAnimOn == true) then return end
+    if self.EggHoldAnim and not Climbing then return end
+    if ForceRestore ~= true and not Climbing and not self.RopeAnimOn and Carrying == (self.CarryAnimOn == true) then return end
     local Mesh = self.Mesh
     if Mesh == nil or not UGCObjectUtility.IsObjectValid(Mesh) then return end
     if Climbing then
+        if self.EggHoldAnim then self:ClearEggHoldVisual() end
         local Rate = State == 1 and 0 or 1
         if self.RopeAnimOn then
             Mesh:SetPlayRate(Rate)
@@ -274,8 +420,8 @@ function UGCPlayerPawn:ApplyCarryAnim()
         Mesh:SetPlayRate(Rate)
         return
     end
-    if Carrying and not UGCObjectUtility.IsObjectValid(self.StealBlendSpace) then
-        if not self.RopeAnimOn then return end
+    if Carrying and not UE.IsValid(self.StealBlendSpace) then
+        if not self.RopeAnimOn and ForceRestore ~= true then return end
         Carrying = false
     end
     if self.RopeAnimOn then Mesh:SetPlayRate(1) end

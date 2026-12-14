@@ -134,12 +134,13 @@ function BP_SdfTerrain:OnSdfPawnEntered(box, pawn, otherComponent, bodyIndex, bF
     local existing = Rope.FindReusable(self,ropeContact,transform,extent)
     if existing then
         NewGuide.Notify("rope",existing,owner)
-        print(string.format("[SdfRopeSpawn] player=%d result=reused",owner))
         return
     end
     local bCreated, reason, actor = Rope.Create(self,pawn,ropeContact,transform,extent)
     if bCreated then NewGuide.Notify("rope",actor,owner) end
-    print(string.format("[SdfRopeSpawn] player=%d result=%s",owner,bCreated and "created" or (reason or "rejected")))
+    if not bCreated then
+        print(string.format("[SdfRopeSpawn] player=%d result=%s",owner,reason or "rejected"))
+    end
 end
 
 function BP_SdfTerrain:GetReplicatedProperties()

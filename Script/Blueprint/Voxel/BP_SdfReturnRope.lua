@@ -63,7 +63,6 @@ function BP_SdfReturnRope:ApplySdfRopeLength(length)
     self.RopeMesh:SetRelativeScale3D(Vector.New(scale,1,1))
     local hookLocation = self.HookMesh.RelativeLocation
     self.HookMesh:K2_SetRelativeLocation(Vector.New(hookLocation.X,hookLocation.Y,hookLocation.Z*scale),false,nil,true)
-    ugcprint(string.format("[SdfRope] 绳长拉伸 mesh=%.1f need=%.1f scale=%.3f",meshLength,length,scale))
 end
 
 function BP_SdfReturnRope:OnRep_SdfRopeData()

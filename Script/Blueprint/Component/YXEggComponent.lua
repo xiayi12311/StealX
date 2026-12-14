@@ -466,32 +466,33 @@ end
 --- 执行端：仅服务端
 function YXEggComponent:TryPickEgg()
     if not UGCGameSystem.IsServer() then
-        return
+        return false
     end
-    ugcprint("[YXEggComponent] TryPickEgg")
     if not self:PassActionInterval() then
         ugcprint("[YXEggComponent] 操作过于频繁，忽略本次拾取")
-        return
+        return false
     end
     if self:FindMyHeldEgg() ~= nil then
         ugcprint("[YXEggComponent] 已持有蛋，不能再次拾取")
-        return
+        return false
     end
 
     local Pawn = self:GetOwnerPawn()
     if Pawn == nil then
-        return
+        return false
     end
 
     local Nearest = self:FindNearestFreeEgg()
     if Nearest == nil then
         ugcprint("[YXEggComponent] 附近没有可拾取的蛋")
-        return
+        return false
     end
 
     if Nearest:PickUpByPawn(Pawn) then
         ugcprint("[YXEggComponent] 拾取蛋成功")
+        return true
     end
+    return false
 end
 
 --- 落点是否在本玩家自己的领地范围内
@@ -579,36 +580,36 @@ end
 --- 执行端：仅服务端（交互按钮「孵化」触发）
 function YXEggComponent:TryIncubateEggInTerritory()
     if not UGCGameSystem.IsServer() then
-        return
+        return false
     end
     if not self:PassActionInterval() then
         ugcprint("[YXEggComponent] 操作过于频繁，忽略本次孵化")
-        return
+        return false
     end
 
     local Egg = self:FindMyHeldEgg()
     if Egg == nil then
         ugcprint("[YXEggComponent] 当前没有携带蛋，无法孵化")
-        return
+        return false
     end
 
     local Pawn = self:GetOwnerPawn()
     if Pawn == nil then
-        return
+        return false
     end
 
     -- 盒体判定只看水平足迹，用玩家位置与蛋的落点等价；不在自家领地内则不放、不孵化
     local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
     if not self:IsDropInMyTerritory(PawnLoc) then
         ugcprint("[YXEggComponent] 孵化被拒绝：不在自己的领地内")
-        return
+        return false
     end
 
     -- 孵化流程跳过落点结算：蛋要留在玩家脚下开始孵化，不能被传回生成点
     Egg:DropByPawn(Pawn, true)
     local PlayerKey = self:GetOwnerPlayerKey()
     Egg:StartIncubate(PlayerKey)
-    ugcprint("[YXEggComponent] 在自家领地内孵化，蛋开始孵化")
+    return Egg:IsIncubating()
 end
 
 -- ⭐ 触发孵化（仅服务端，GM 驱测用）⭐
