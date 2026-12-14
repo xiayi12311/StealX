@@ -385,7 +385,6 @@ function UGCPlayerPawn:StopEggHoldAnim()
     self:ApplyCarryAnim(true)
 end
 
-local RopeClimbAnim
 -- 爬绳期间仍记录持蛋变化，退出时按最新状态恢复。
 function UGCPlayerPawn:ApplyCarryAnim(ForceRestore)
     self:ApplyCarryPoseBlock()
@@ -407,16 +406,14 @@ function UGCPlayerPawn:ApplyCarryAnim(ForceRestore)
             Mesh:SetPlayRate(Rate)
             return
         end
-        if not UGCObjectUtility.IsObjectValid(RopeClimbAnim) then
-            RopeClimbAnim = UGCObjectUtility.LoadObject("/Game/Actor_Timeliness/Cable/ArtsPrint/Anim/UGC_Slip_rope_Among_Loop.UGC_Slip_rope_Among_Loop")
-        end
-        if not UGCObjectUtility.IsObjectValid(RopeClimbAnim) then
-            ugcprint("[SdfRope] Failed to load UGC_Slip_rope_Among_Loop")
+        local Anim = self.ExtraAnimList and self.ExtraAnimList:Get("RopeClimb")
+        if not UGCObjectUtility.IsObjectValid(Anim) then
+            ugcprint("[SdfRope] ExtraAnimList 未取到动画 RopeClimb")
             return
         end
         self.RopeAnimOn = true
         self.CarryAnimOn = false
-        Mesh:PlayAnimation(RopeClimbAnim, true)
+        Mesh:PlayAnimation(Anim, true)
         Mesh:SetPlayRate(Rate)
         return
     end
