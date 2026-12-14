@@ -194,7 +194,10 @@ function Display.RefreshGoal(s,now)
         return false
     end
     local threshold = r.GoalMoveThreshold
-    if s.goal and Graph.DistanceSq(s.goal,goal) < threshold*threshold then return true end
+    if s.goal then
+        local movedSq = Graph.DistanceSq(s.goal,goal)
+        if movedSq==0 or movedSq<threshold*threshold then return true end
+    end
     s.goal,s.lastDraw = goal,nil
     r:ShowWorldGuideGoal(goal)
     local distance = r.GoalRepathDistance
@@ -224,15 +227,27 @@ function Display.Draw(s,feet,now)
         end
     end
     if s.displayRadius <= 0 then return end
-    local threshold = r.MinRefreshDistance or 10
-    if s.drawReason~="waiting_for_ui" and s.lastDraw and now-s.lastDrawTime < 0.5
-        and Graph.DistanceSq(s.lastDraw,feet)<threshold*threshold then return end
+    -- 路径、目标或显示池改变时由对应入口清空 lastDraw。静止时仍检查到达、暂停和接入。
+    if s.lastDraw and s.drawReason~="waiting_for_ui" and s.drawReason~="waiting_for_display_class" then
+        local movedSq = Graph.DistanceSq(s.lastDraw,feet)
+        local threshold = r.MinRefreshDistance or 10
+        if movedSq==0 or movedSq<threshold*threshold then
+            if not s.drawReason then
+                if not s.bDisplayed or UE.IsValid(s.actor) then return end
+            elseif s.drawReason=="outside_display_radius" or now-s.lastDrawTime<0.5 then
+                return
+            end
+        end
+    end
     s.lastDraw,s.lastDrawTime = feet,now
     local stat = s.monitor and s.monitor.draw
     local started = stat and stat.clock()
     local layout = s.layout
     local budget = math.min(s.displayRadius,layout.spacing*layout.maxCount)
+    local sample = s.monitor and s.monitor.sample
+    local sampling = sample and sample.clock()
     local samples = Graph.Sample(feet,s.path,s.first,layout.spacing,budget,layout.maxCount)
+    if sample then sample:Record(sampling) end
     local count,reason = Markers.Draw(s,samples,feet)
     if stat then stat:Record(started) end
     if s.drawReason ~= reason or (not s.bDisplayed and count>0) then
@@ -380,7 +395,11 @@ function Display.Start(ctrl,r,pawn,options)
     if reason then Display.Log(r,"start_failed "..reason) return false,reason end
     s.bTryDirect = r.JoinMode=="Direct" or r.GoalJoinMode=="Direct"
     s.monitor = Monitor.New(s)
-    s.baseGraph,reason = Monitor.Measure(s.monitor and s.monitor.build,r.ReadWorldGuideGraph,r)
+    -- 出生就在起点盒内时，先启动的路线负责请求，管理器和后续路线复用同一结果。
+    if not s.game.WorldGuideDisplayLoad and r.PathDisplayRadiusCm>0 then
+        s.game.WorldGuideDisplayLoad = Markers.PreloadDisplay(s.game,Monitor.StartPreload(s.game,r))
+    end
+    s.baseGraph,reason = Monitor.Measure(s.monitor and s.monitor.build,r.ReadWorldGuideGraph,r,s.monitor)
     if not s.baseGraph and not s.bTryDirect then
         if s.monitor then Monitor.Flush(s.monitor) end
         Display.Log(r,"start_failed "..tostring(reason))

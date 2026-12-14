@@ -2,8 +2,8 @@
 local Monitor = {}
 local interval = 5
 
-function Monitor.Record(stat,started)
-    local elapsed = (stat.clock()-started)*1000
+function Monitor.Record(stat,started,finished)
+    local elapsed = ((finished or stat.clock())-started)*1000
     stat.count,stat.total = stat.count+1,stat.total+elapsed
     -- 相同读数合并，汇总时只对不同的耗时排序。
     local bins = stat.bins
@@ -23,17 +23,42 @@ function Monitor.Percentile90(stat)
     end
 end
 
-function Monitor.New(s)
-    local route = s.route
-    if route.bEnableGuideMonitor ~= true then return nil end
+-- 仅本模块使用。计时器在开启监控后按会话绑定。
+function Monitor.Clock(context)
     local timer = GameplayStatics or UE.UGameplayStatics or UE.GameplayStatics
     if not timer then
         timer = UGCObjectUtility.GetClassDefaultObject(UGCObjectUtility.FindClass("GameplayStatics"))
     end
-    local function clock()
-        local seconds,fraction = timer.GetAccurateRealTime(route,0,0)
+    return function()
+        local seconds,fraction = timer.GetAccurateRealTime(context,0,0)
         return seconds+fraction
     end
+end
+
+-- 同一客户端按局共享请求。首条路线可能早于新手管理器启动。
+function Monitor.StartPreload(context,firstRoute)
+    if UGCGameSystem.IsServer() then return end
+    local function enabled(route)
+        return UE.IsValid(route) and route.bEnableGuideMonitor and route.bMonitorGuideLoad
+    end
+    if firstRoute then
+        if not enabled(firstRoute) then return end
+    elseif not (enabled(context.EntryRoute) or enabled(context.TreasureRoute) or enabled(context.ReturnRoute)) then
+        return
+    end
+    local clock = Monitor.Clock(context)
+    local started = clock()
+    return function(result)
+        if not UE.IsValid(context) then return end
+        print(string.format("[WorldGuidePreload] shared result=%s wait_ms=%.4f source=%s",
+            result,(clock()-started)*1000,firstRoute and "route" or "manager"))
+    end
+end
+
+function Monitor.New(s)
+    local route = s.route
+    if route.bEnableGuideMonitor ~= true then return nil end
+    local clock = Monitor.Clock(route)
     local profile = {id=tostring(route.RegisteredGuideId or route.GuideId),run=s.runId}
     local function add(name,bEnabled)
         if bEnabled == false then return end
@@ -41,17 +66,32 @@ function Monitor.New(s)
         profile[name],profile[#profile+1] = stat,stat
     end
     add("join",route.bMonitorGuideJoin)
+    if route.bCheckJoinObstacle then add("trace",route.bMonitorGuideTrace) end
     add("build",route.bMonitorGuidePath)
+    add("nodes",route.bMonitorGuideNodes==true)
+    add("edges",route.bMonitorGuideEdges==true)
+    add("links",route.bMonitorGuideLinks==true)
+    add("index",route.bMonitorGuideIndex==true)
+    add("costs",route.bMonitorGuideCosts==true)
+    add("surfaceRead",route.bMonitorGuideSurface==true)
+    add("load",route.bMonitorGuideLoad==true)
+    add("spawn",route.bMonitorGuideSpawn==true)
+    add("pool",route.bMonitorGuidePool==true)
+    add("bind",route.bMonitorGuidePool==true)
     if route.GoalJoinMode == "Auto" then add("exits",route.bMonitorGuidePath) end
     add("path",route.bMonitorGuidePath)
     add("ground",route.bMonitorGuideGround)
     add("draw",route.bMonitorGuideDraw)
+    add("sample",route.bMonitorGuideSample==true)
+    add("pose",route.bMonitorGuidePose==true)
+    add("commit",route.bMonitorGuideUpdate==true)
+    add("visibility",route.bMonitorGuideUpdate==true)
     if #profile == 0 then return nil end
     profile.nextReport = UGCGameSystem.GetTimeSeconds(s.pawn)+interval
     return profile
 end
 
--- 仅包装接入与选路的外层函数。保留第二返回值中的失败原因。
+-- 包装最多返回两个值的计时环节。保留第二返回值中的失败原因。
 function Monitor.Measure(stat,fn,...)
     if not stat then return fn(...) end
     local started = stat.clock()

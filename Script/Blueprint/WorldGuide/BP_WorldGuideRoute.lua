@@ -35,25 +35,43 @@ function BP_WorldGuideRoute:WorldGuideNode(id)
     return UGCMathUtility.TransformLocation(UGCActorComponentUtility.GetActorTransform(self),self.Nodes:Get(i))
 end
 
-function BP_WorldGuideRoute:ReadWorldGuideGraph()
+function BP_WorldGuideRoute:ReadWorldGuideGraph(monitor)
     if UGCGameSystem.IsServer() then return nil end
     if self.GuideGraph then return self.GuideGraph end
-    local nodeData,edgeData,floorData = self.Nodes,self.Edges,self.NodeFloorIds
-    if not nodeData or not edgeData then return nil,"missing_arrays" end
+    local stat = monitor and monitor.nodes
+    local started = stat and stat.clock()
+    local nodeData,floorData = self.Nodes,self.NodeFloorIds
+    if not nodeData then return nil,"missing_arrays" end
     local nodes,raw,floors = {},{},{}
     -- 编辑器已将各节点同步为局部手柄。建图时只转换一次，后续路径和高度都用世界坐标。
     local trans = UGCActorComponentUtility.GetActorTransform(self)
     for i=1,nodeData:Num() do
         nodes[i] = UGCMathUtility.TransformLocation(trans,nodeData:Get(i))
     end
-    for i=1,edgeData:Num() do raw[i]=edgeData:Get(i) end
     if floorData then
         for i=1,floorData:Num() do floors[i]=floorData:Get(i) end
     end
+    if stat then stat:Record(started) end
+    stat = monitor and monitor.edges
+    started = stat and stat.clock()
+    local edgeData = self.Edges
+    if not edgeData then return nil,"missing_arrays" end
+    for i=1,edgeData:Num() do raw[i]=edgeData:Get(i) end
     local edges,reason = Graph.ParseEdges(raw,self.RouteDataVersion == 2 and 0 or 1)
+    if stat then stat:Record(started) end
     if not edges then return nil,reason end
-    self.GuideGraph,reason = Graph.Build(nodes,edges,self:WorldGuideIndex(self.EntryNode),self:WorldGuideIndex(self.GoalNode),floors)
-    if self.GuideGraph then Markers.ReadSurface(self.GuideGraph,self) end
+    local entry
+    if self.StartMode~="External" and self.StartLocationMode=="Node" then
+        if self.EntryNode==nil then return nil,"invalid_entry" end
+        entry=self:WorldGuideIndex(self.EntryNode)
+    end
+    self.GuideGraph,reason = Graph.Build(nodes,edges,entry,self:WorldGuideIndex(self.GoalNode),floors,monitor)
+    if self.GuideGraph then
+        stat = monitor and monitor.surfaceRead
+        started = stat and stat.clock()
+        Markers.ReadSurface(self.GuideGraph,self)
+        if stat then stat:Record(started) end
+    end
     return self.GuideGraph,reason
 end
 
