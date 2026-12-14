@@ -13,7 +13,6 @@
 ---@field WidgetSwitcher_PickDrop UWidgetSwitcher
 --Edit Below--
 local BPWidget_IteractionButtons = { bInitDoOnce = false }
-local Rope = UGCGameSystem.UGCRequire("Script.Common.SdfRope")
 -- 交互按钮 UI：控制蛋的拾取、放下、孵化与完成鉴定
 --   WidgetSwitcher_PickDrop：index 0 = 偷取(pick)，index 1 = 放下(drop)，index 2 = 孵化(incubate)，
 --                            index 3 = 完成鉴定(finish hatch)，index 4 = 收入展馆(put in)，
@@ -26,7 +25,6 @@ local Rope = UGCGameSystem.UGCRequire("Script.Common.SdfRope")
 --   持有蛋且身处大厅区域 → 不显示任何按钮（大厅内不放蛋）；
 --   未持有且附近有可拾取的蛋 → 显示 偷取；都没有 → 折叠
 --   长按 pick 满 HoldDuration 秒才真正拾取，ProgressBar_Pick 显示长按进度
---   返程绳按钮为点按：点击即请求返程，上升中点击即松手
 --   全部用 CreateLuaTimer 驱动（不使用 Tick）
 -- 长按拾取所需时长（秒）
 BPWidget_IteractionButtons.HoldDuration = 1.5
@@ -36,10 +34,7 @@ BPWidget_IteractionButtons.RefreshInterval = 0.1
 BPWidget_IteractionButtons.ProgressInterval = 0.05
 function BPWidget_IteractionButtons:Construct()
 	self:LuaInit()
-	if self.Button_SdfRope and not self.bSdfRopeBound then
-		self.Button_SdfRope.OnPressed:Add(self.OnRopePressed,self)
-		self.bSdfRopeBound = true
-	end
+	if self.Button_SdfRope then self.Button_SdfRope:SetVisibility(ESlateVisibility.Collapsed) end
 	self:RefreshState()
 	if not self.RefreshTimer then
 		self.RefreshTimer = UGCTimerUtility.CreateLuaTimer(self.RefreshInterval,function()
@@ -50,10 +45,6 @@ end
 -- function BPWidget_IteractionButtons:Tick(MyGeometry, InDeltaTime)
 -- end
 function BPWidget_IteractionButtons:Destruct()
-	if self.bSdfRopeBound and self.Button_SdfRope then
-		self.Button_SdfRope.OnPressed:Remove(self.OnRopePressed,self)
-	end
-	self.bSdfRopeBound, self.SdfRopeTarget = false,nil
 	self:StopTimers()
 end
 -- [Editor Generated Lua] function define Begin:
@@ -171,11 +162,6 @@ function BPWidget_IteractionButtons:GetInteractionController()
 		if UE.IsValid(controller) then return controller end
 	end
 end
--- 仅供本控件使用，判断本机玩家是否正在返程上升。
-function BPWidget_IteractionButtons:IsSdfRopeRising(controller)
-	controller = controller or self:GetInteractionController()
-	return UE.IsValid(controller) and controller.SdfRopeRise ~= nil
-end
 -- 仅供本控件使用，判断本机玩家是否正在跑步机上（读 PlayerState 的复制属性）
 function BPWidget_IteractionButtons:IsOnRunningMachine()
 	local controller = self:GetInteractionController()
@@ -190,20 +176,6 @@ function BPWidget_IteractionButtons:IsOnRunningMachine()
 end
 -- 按当前交互状态刷新显示与切换项
 function BPWidget_IteractionButtons:RefreshState()
-	if self.bSdfRopeBound then
-		local controller = self:GetInteractionController()
-		local pawn = controller and UGCGameSystem.GetPlayerPawnByPlayerController(controller)
-		local bRising = self:IsSdfRopeRising(controller)
-		self.SdfRopeTarget = Rope.GetReachable(pawn)
-		if bRising ~= self.bSdfRopeRising then
-			self.bSdfRopeRising = bRising
-			if self.Text_SdfRope then
-				self.Text_SdfRope:SetText(bRising and "松手" or "返程")
-			end
-		end
-		self.Button_SdfRope:SetVisibility((bRising or self.SdfRopeTarget) and ESlateVisibility.Visible
-			or ESlateVisibility.Collapsed)
-	end
 	-- 「离开」按钮：只在跑步机上时显示
 	if self.Button_StopRunning then
 		self.Button_StopRunning:SetVisibility(self:IsOnRunningMachine() and ESlateVisibility.Visible
@@ -235,29 +207,6 @@ function BPWidget_IteractionButtons:RefreshState()
 		self.WidgetSwitcher_PickDrop:SetVisibility(ESlateVisibility.Collapsed)
 		self:CancelPickHold()
 	end
-end
--- 仅供本控件使用，向服务端发起点按返程请求。
-function BPWidget_IteractionButtons:SendRopeUse(serial)
-	local controller = self:GetInteractionController()
-	if not controller then return end
-	if UGCGameSystem.IsServer() then
-		controller:RPC_SdfRopeHold("begin",serial)
-	else
-		UnrealNetwork.CallUnrealRPC(controller,controller,"RPC_SdfRopeHold","begin",serial)
-	end
-end
--- 点按返程绳：上升中点击即松手，否则直接请求返程。
-function BPWidget_IteractionButtons:OnRopePressed()
-	local controller = self:GetInteractionController()
-	if not controller then return end
-	if self:IsSdfRopeRising(controller) then
-		controller:ReleaseSdfRopeRise()
-		return
-	end
-	local actor = self.SdfRopeTarget
-	local info = UE.IsValid(actor) and actor.SdfRopeInfo
-	if not info then return end
-	self:SendRopeUse(info.serial)
 end
 -- 从控件所属玩家的蛋组件读取当前交互状态。
 function BPWidget_IteractionButtons:GetInteractionState()

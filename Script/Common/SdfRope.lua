@@ -335,16 +335,20 @@ function Rope.FindNearest(pawn,maxDistance)
     return nearest
 end
 
--- 返回当前可交互的绳，多根时取最近的。
-function Rope.GetReachable(pawn)
+-- 空中与落地帧记录所有重叠绳，正常走入时选最近的一根。
+function Rope.GetReachable(pawn, excluded, excludeAll)
     if not UE.IsValid(pawn) then return end
     local class = Rope.GetRopeClass()
     if not UE.IsValid(class) then return end
     local nearest, nearestDistance
     for _, actor in ipairs(UGCActorComponentUtility.GetAllActorsOfClass(pawn,class) or {}) do
         local distance = Rope.DistanceIfReachable(actor,pawn)
-        if distance and (not nearest or distance < nearestDistance) then
-            nearest, nearestDistance = actor, distance
+        if distance and not (excluded and excluded[actor.SdfRopeInfo.serial]) then
+            if excludeAll then
+                excluded[actor.SdfRopeInfo.serial] = {actor=actor}
+            elseif not nearest or distance < nearestDistance then
+                nearest, nearestDistance = actor, distance
+            end
         end
     end
     return nearest
@@ -405,7 +409,7 @@ function Rope.HasCurrentRiseCollision(terrain, bounds, position, distance)
     if not bounds then return false end
     local halfTravel = distance*0.5
     return Rope.HasCurrentCollision(state,Vector.New(position.X,position.Y,position.Z+halfTravel),
-        bounds.half+halfTravel+20)
+        bounds.half+math.abs(halfTravel)+20)
 end
 
 -- 提交碰撞前，SDF 数据与射线结果可能分别属于新旧版本。

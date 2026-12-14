@@ -4,6 +4,7 @@
 local UGCPlayerPawn = {
     -- 第三人称转身速度（度/秒）；第一人称角色 Yaw 硬跟镜头，不使用该速率
     MoveOrientRotationRate = 720,
+    RopeAnimState = 0, -- 0 脱离，1 悬停，2 升降
 }
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
 local WorldGuideCompletion = UGCGameSystem.UGCRequire("Script.Common.WorldGuideCompletion")
@@ -18,8 +19,7 @@ function UGCPlayerPawn:ReceiveBeginPlay()
     -- 玩家对地表特殊体积常驻忽略，双端都要设。
     local gameState = UGCGameSystem.GetGameState()
     if UE.IsValid(gameState) then
-        local bApplied = gameState:SetPawnIgnoreSpecialVolume(self, true)
-        ugcprint('[SpecialVolume] 玩家忽略体积 已应用=' .. tostring(bApplied))
+        gameState:SetPawnIgnoreSpecialVolume(self, true)
     end
 
     if UGCGameSystem.IsServer() then
@@ -100,7 +100,7 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
         self:EnsureMoveOrientationMode()
     end
     local controller = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
-    if UE.IsValid(controller) then controller:UpdateSdfRopeRise() end
+    if UE.IsValid(controller) then controller:UpdateSdfRopeRise(DeltaTime) end
     self:UpdateCarryAnim()
 end
 
@@ -128,7 +128,25 @@ function UGCPlayerPawn:RPC_RequestWorldGuideGoal(route, runId)
 end
 
 function UGCPlayerPawn:GetReplicatedProperties()
-    return
+    return "RopeAnimState"
+end
+
+function UGCPlayerPawn:OnRep_RopeAnimState()
+    if UGCGameSystem.IsServer() then return end
+    if self.RopeClimbChanged then
+        self.RopeClimbChanged:Broadcast(self.RopeAnimState)
+    end
+end
+
+function UGCPlayerPawn:SetRopeClimbing(Climbing, Direction)
+    local State = Climbing and (Direction == 0 and 1 or 2) or 0
+    if UGCGameSystem.IsServer() then
+        self.RopeAnimState = State
+        return
+    end
+    -- 本机松手立即停播，避免延迟到达的上升状态重新接管动画。
+    self.LocalRopeAnimState = State
+    self:ApplyCarryAnim()
 end
 
 function UGCPlayerPawn:InitInServer()
@@ -178,6 +196,11 @@ end
 
 -- 搬运蛋的表现：蛋广播「持有者变更」全局消息（双端），Pawn 只按自己的 Key 决定换不换动作
 function UGCPlayerPawn:InitCarryAnim()
+    if not UGCGameSystem.IsServer() then
+        self.RopeClimbChanged = UGCDelegateUtility.CreateLuaDelegate()
+        self.RopeClimbChanged:Add(self.ApplyCarryAnim, self)
+        self:ApplyCarryAnim()
+    end
     local Message = "YX.Egg.HolderKeyChanged"
     UGCGenericMessageSystem.RegisterUserDefinedMessage(Message)
     UGCGenericMessageSystem.ListenUserDefinedGlobalMessage(self, Message, self,
@@ -218,15 +241,45 @@ function UGCPlayerPawn:ApplyCarryPoseBlock()
     end
 end
 
--- 按 bCarryingEgg 切表现：进入播放混合空间，退出还原动画蓝图（幂等）
+local RopeClimbAnim
+-- 爬绳期间仍记录持蛋变化，退出时按最新状态恢复。
 function UGCPlayerPawn:ApplyCarryAnim()
     self:ApplyCarryPoseBlock()
     if UGCGameSystem.IsServer() then return end
     local Carrying = self.bCarryingEgg == true
-    if Carrying == (self.CarryAnimOn == true) then return end
+    local State = self.RopeAnimState
+    if self.LocalRopeAnimState ~= nil and UGCGameSystem.GetLocalPlayerPawn() == self then
+        State = self.LocalRopeAnimState
+    end
+    local Climbing = State == 1 or State == 2
+    if not Climbing and not self.RopeAnimOn and Carrying == (self.CarryAnimOn == true) then return end
     local Mesh = self.Mesh
     if Mesh == nil or not UGCObjectUtility.IsObjectValid(Mesh) then return end
-    if Carrying and not UGCObjectUtility.IsObjectValid(self.StealBlendSpace) then return end
+    if Climbing then
+        local Rate = State == 1 and 0 or 1
+        if self.RopeAnimOn then
+            Mesh:SetPlayRate(Rate)
+            return
+        end
+        if not UGCObjectUtility.IsObjectValid(RopeClimbAnim) then
+            RopeClimbAnim = UGCObjectUtility.LoadObject("/Game/Actor_Timeliness/Cable/ArtsPrint/Anim/UGC_Slip_rope_Among_Loop.UGC_Slip_rope_Among_Loop")
+        end
+        if not UGCObjectUtility.IsObjectValid(RopeClimbAnim) then
+            ugcprint("[SdfRope] Failed to load UGC_Slip_rope_Among_Loop")
+            return
+        end
+        self.RopeAnimOn = true
+        self.CarryAnimOn = false
+        Mesh:PlayAnimation(RopeClimbAnim, true)
+        Mesh:SetPlayRate(Rate)
+        return
+    end
+    if Carrying and not UGCObjectUtility.IsObjectValid(self.StealBlendSpace) then
+        if not self.RopeAnimOn then return end
+        Carrying = false
+    end
+    if self.RopeAnimOn then Mesh:SetPlayRate(1) end
+    self.RopeAnimOn = false
     self.CarryAnimOn = Carrying
     self.CarryBlendInput = nil
     if Carrying then

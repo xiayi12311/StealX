@@ -424,8 +424,16 @@ function YX_RPCComponent:GetAvailableServerRPCs()
     "C2S_DisplayTreasure",
     "C2S_TakeFromTable",
     "C2S_SetViewMode",
+    "C2S_RopeInput",
     "C2S_StartRunning",
     "C2S_StopRunning"
+end
+
+-- C2S：上绳、切换升降方向和主动脱离。
+function YX_RPCComponent:C2S_RopeInput(action, serial, attempt, direction, senderKey)
+    if not UGCGameSystem.IsServer() then return end
+    local pc = self:GetSenderPC(senderKey)
+    if UE.IsValid(pc) then pc:HandleRopeInput(action, serial, attempt, direction) end
 end
 
 return YX_RPCComponent
