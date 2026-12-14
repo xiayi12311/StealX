@@ -77,6 +77,66 @@ function WorldGuideGraph.BuildIndex(items)
     return box
 end
 
+-- 仅本模块使用。沿终点到玩家的线段取第一个同层交点，t=0 在终点，t=1 在玩家。
+function WorldGuideGraph.CrossingTime(edge,goal,dx,dy,dz,lengthSq,height)
+    local x,y = edge.ax-goal.X,edge.ay-goal.Y
+    local det = dx*edge.dy-dy*edge.dx
+    local t,u
+    if math.abs(det)>1e-6 then
+        t = (x*edge.dy-y*edge.dx)/det
+        u = (x*dy-y*dx)/det
+        if t < -1e-7 or t > 1.0000001 or u < -1e-7 or u > 1.0000001 then return nil end
+    else
+        if math.abs(x*dy-y*dx)>1e-6 then return nil end
+        -- 共线时先裁剪重叠区间，再按两条线的高度差裁剪。
+        local a = (x*dx+y*dy)/lengthSq
+        local span = (edge.dx*dx+edge.dy*dy)/lengthSq
+        if math.abs(span)<1e-12 then return nil end
+        local lo,hi = math.max(0,math.min(a,a+span)),math.min(1,math.max(a,a+span))
+        if lo>hi then return nil end
+        local slope = dz-edge.dz/span
+        if math.abs(slope)>1e-9 then
+            local z = edge.az-goal.Z-a*edge.dz/span
+            local t1,t2 = (z-height)/slope,(z+height)/slope
+            lo,hi = math.max(lo,math.min(t1,t2)),math.min(hi,math.max(t1,t2))
+            if lo>hi then return nil end
+        end
+        t,u = lo,(lo-a)/span
+    end
+    if math.abs(goal.Z+dz*t-edge.az-edge.dz*u)>height+1e-6 then return nil end
+    return math.max(0,math.min(1,t))
+end
+
+-- 只查线段包围盒覆盖的静态步行边。顺序按离终点的比例，经过公共节点时按原边序稳定排序。
+function WorldGuideGraph.GoalCrossings(graph,goal,feet,height)
+    local dx,dy,dz = feet.X-goal.X,feet.Y-goal.Y,feet.Z-goal.Z
+    local lengthSq = dx*dx+dy*dy
+    local hits = {}
+    if lengthSq<1e-6 then return hits end
+    local left,right = math.min(goal.X,feet.X),math.max(goal.X,feet.X)
+    local bottom,top = math.min(goal.Y,feet.Y),math.max(goal.Y,feet.Y)
+    local function visit(box)
+        if box.left>right or box.right<left or box.bottom>top or box.top<bottom then return end
+        if box.items then
+            for _,edge in ipairs(box.items) do
+                if edge.kind=="Walk" and not edge.bReverse and edge.invXYSq then
+                    local t = WorldGuideGraph.CrossingTime(edge,goal,dx,dy,dz,lengthSq,height)
+                    if t then hits[#hits+1]={edge=edge,t=t} end
+                end
+            end
+        else
+            visit(box.low)
+            visit(box.high)
+        end
+    end
+    visit(graph.index)
+    table.sort(hits,function(a,b)
+        if a.t==b.t then return a.edge.order<b.edge.order end
+        return a.t<b.t
+    end)
+    return hits
+end
+
 -- 多出口时按“到出口的图上代价 + 出口到目标的连接长度”反向计算。
 -- 代价和下一跳属于本次目标，拓扑及空间索引可由多次引导共享。
 function WorldGuideGraph.WithGoals(graph, exitCosts)
@@ -186,7 +246,6 @@ function WorldGuideGraph.Build(nodes, edges, entry, goal, floors, monitor)
         edge.dx, edge.dy, edge.dz = b.X-a.X, b.Y-a.Y, b.Z-a.Z
         local lengthSq = edge.dx*edge.dx + edge.dy*edge.dy
         edge.invXYSq = lengthSq >= 1e-6 and 1/lengthSq or nil
-        edge.invZ = edge.dz ~= 0 and 1/edge.dz or nil
         local ins, outs = incoming[edge.to], outgoing[edge.from]
         ins[#ins+1], outs[#outs+1], items[order] = edge, edge, edge
         if #outs > 1 then bSingleChain = false end
@@ -206,27 +265,17 @@ function WorldGuideGraph.Build(nodes, edges, entry, goal, floors, monitor)
     return graph,reason
 end
 
--- 有限高度圆柱与路段。先按高度裁剪 t 的范围，再求水平投影。
--- 跨楼层的步行边整段有效，只有独立楼层才使用层号排除重叠路线。
+-- 按水平最近点插值坡面高度。不能沿斜坡滑向远处的同高点，否则跨层也会接入。
 function WorldGuideGraph.CylinderDistance(graph,edge,feet,height,floorId)
-    local a = graph.nodes[edge.from]
     local fa,fb = graph.floors[edge.from],graph.floors[edge.to]
     if floorId and floorId ~= 0 and fa and fa ~= 0 and fa == fb and fa ~= floorId then return nil end
-    local lo,hi = 0,1
-    local z = feet.Z-a.Z
-    if edge.invZ then
-        local t1,t2 = (z-height)*edge.invZ,(z+height)*edge.invZ
-        if t1>t2 then t1,t2=t2,t1 end
-        lo,hi = math.max(0,t1),math.min(1,t2)
-        if lo>hi then return nil end
-    elseif math.abs(z)>height then
-        return nil
-    end
-    local x,y = feet.X-a.X,feet.Y-a.Y
-    local t = edge.invXYSq and (x*edge.dx+y*edge.dy)*edge.invXYSq or lo
-    t = math.max(lo,math.min(hi,t))
+    local x,y = feet.X-edge.ax,feet.Y-edge.ay
+    local t = edge.invXYSq and (x*edge.dx+y*edge.dy)*edge.invXYSq or 0
+    t = math.max(0,math.min(1,t))
+    local z = math.abs(feet.Z-edge.az-edge.dz*t)
+    if z>height+1e-6 then return nil end -- 投影舍入误差不排除恰好在边界上的点。
     local dx,dy = x-edge.dx*t,y-edge.dy*t
-    return dx*dx+dy*dy,t,math.abs(z-edge.dz*t)
+    return dx*dx+dy*dy,t,z
 end
 
 -- 只将可到终点的步行边送入候选集。特殊边只允许在入口或出口接入，绝不沿空中连线选路。

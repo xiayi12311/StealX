@@ -5,6 +5,10 @@
 ---@field SkeletalMesh1 USkeletalMeshComponent
 ---@field SkeletalMesh USkeletalMeshComponent
 ---@field DefaultSceneRoot USceneComponent
+---@field bLoopDissolvePreview bool
+---@field DissolveOutSeconds float
+---@field DissolveInSeconds float
+---@field DissolveMaterial ULuaArrayHelper<UObject>
 --Edit Below--
 local Crowd = {}
 
@@ -12,6 +16,9 @@ local VisibleSeconds = 1.5
 local HiddenSeconds = 0.8
 local VisibleDissolve = -0.10
 local HiddenDissolve = 1.36
+local DissolveTargetTag = "DissolveTarget"
+local HairSlotTagPrefix = "DissolveHair:"
+local ExistingMeshFields = { "SkeletalMesh", "SkeletalMesh1", "SkeletalMesh2", "SkeletalMesh3", "SkeletalMesh4" }
 
 local BodyTextureParameters = {
     { Source = "BaseColor", Target = "BaseColor_1" },
@@ -43,51 +50,90 @@ function Crowd:UpdateDissolveProgress(Progress)
         end
     end
 
-    for _, Slot in ipairs(State.Slots) do
-        Slot.Material:SetScalarParameterValue("Dissolve", Slot.bIsHair and HairAmount or BodyAmount)
-    end
-
     local bIsVisible = Progress < 1
-    if State.bIsVisible ~= bIsVisible then
-        State.bIsVisible = bIsVisible
-        State.Mesh:SetVisibility(bIsVisible, false, false)
+    for _, Target in ipairs(State.Targets) do
+        for _, Slot in ipairs(Target.Slots) do
+            Slot.Material:SetScalarParameterValue("Dissolve", Slot.bIsHair and HairAmount or BodyAmount)
+        end
+        if Target.bIsVisible ~= bIsVisible then
+            Target.bIsVisible = bIsVisible
+            Target.Mesh:SetVisibility(bIsVisible, false, false)
+        end
     end
 end
 
--- Used only by this blueprint. Prepare every material before replacing any of the mesh slots.
-function Crowd:CreateDissolveState(Mesh, BodyTemplate, HairTemplate)
-    local State = {
-        Mesh = Mesh, Slots = {}, Clock = 0, bIsVisible = true,
-        OutSeconds = math.max(0.05, self.DissolveOutSeconds),
-        InSeconds = math.max(0.05, self.DissolveInSeconds),
-    }
+-- Used only by this blueprint. Validate all slots on this mesh before assigning any materials.
+function Crowd:CreateDissolveTarget(Mesh, BodyTemplate, HairTemplate)
+    local Target = { Mesh = Mesh, Slots = {} }
     local HairIndex = Mesh:GetMaterialIndex("hair")
-    if HairIndex < 0 then return nil end
+    local SlotNames = Mesh:GetMaterialSlotNames()
+    local SlotCount = SlotNames:Num()
+    if SlotCount == 0 then return nil, "mesh has no material slots" end
 
     local NoGlow = KismetMathLibrary.MakeColor(0, 0, 0, 0)
-    local SlotNames = Mesh:GetMaterialSlotNames()
-    for Index = 0, SlotNames:Num() - 1 do
-        local bIsHair = Index == HairIndex
-        local Material = KismetMaterialLibrary.CreateDynamicMaterialInstance(self, bIsHair and HairTemplate or BodyTemplate)
-        if not UE.IsValid(Material) then return nil end
+    for Index = 0, SlotCount - 1 do
+        local SlotName = tostring(SlotNames:Get(Index + 1))
+        local bIsHair = Index == HairIndex or Mesh:ComponentHasTag(HairSlotTagPrefix .. SlotName)
+        if bIsHair and not UE.IsValid(HairTemplate) then
+            return nil, string.format("slot %s has no hair dissolve material", SlotName)
+        end
+        local Template = bIsHair and HairTemplate or BodyTemplate
+        local Material = KismetMaterialLibrary.CreateDynamicMaterialInstance(self, Template)
+        if not UE.IsValid(Material) then
+            return nil, string.format("could not create the dissolve material for slot %s", SlotName)
+        end
 
         if not bIsHair then
             local Original = Mesh:GetMaterial(Index)
-            if not UE.IsValid(Original) then return nil end
+            if not UE.IsValid(Original) then
+                return nil, string.format("slot %s has no source material", SlotName)
+            end
             local Source = KismetMaterialLibrary.CreateDynamicMaterialInstance(self, Original)
-            if not UE.IsValid(Source) then return nil end
+            if not UE.IsValid(Source) then
+                return nil, string.format("could not read the source material for slot %s", SlotName)
+            end
             for _, Parameter in ipairs(BodyTextureParameters) do
                 local Texture = Source:K2_GetTextureParameterValue(Parameter.Source)
-                if not UE.IsValid(Texture) then return nil end
+                if not UE.IsValid(Texture) then
+                    return nil, string.format("slot %s has no %s texture", SlotName, Parameter.Source)
+                end
                 Material:SetTextureParameterValue(Parameter.Target, Texture)
             end
             Material:SetVectorParameterValue("DIsColor01", NoGlow)
             Material:SetVectorParameterValue("DIsColor02", NoGlow)
         end
 
-        State.Slots[#State.Slots + 1] = { Index = Index, Material = Material, bIsHair = bIsHair }
+        Target.Slots[#Target.Slots + 1] = { Index = Index, Material = Material, bIsHair = bIsHair }
     end
-    return State
+    return Target
+end
+
+-- Used only by this blueprint. Include legacy meshes until an existing component opts in.
+function Crowd:GetDissolveMeshes(MeshClass)
+    local TaggedMeshes = UGCActorComponentUtility.GetComponentsByTag(self, MeshClass, DissolveTargetTag) or {}
+    local Meshes = {}
+    local SeenMeshes = {}
+
+    local function AddMesh(Mesh)
+        if UE.IsValid(Mesh) and not SeenMeshes[Mesh] then
+            SeenMeshes[Mesh] = true
+            Meshes[#Meshes + 1] = Mesh
+        end
+    end
+
+    for _, Mesh in ipairs(TaggedMeshes) do
+        AddMesh(Mesh)
+    end
+    for _, Field in ipairs(ExistingMeshFields) do
+        local Mesh = self[Field]
+        if UE.IsValid(Mesh) and Mesh:ComponentHasTag(DissolveTargetTag) then
+            return Meshes
+        end
+    end
+    for _, Field in ipairs(ExistingMeshFields) do
+        AddMesh(self[Field])
+    end
+    return Meshes
 end
 
 function Crowd:ReceiveBeginPlay()
@@ -96,34 +142,54 @@ function Crowd:ReceiveBeginPlay()
         return
     end
     Crowd.SuperClass.ReceiveBeginPlay(self)
-    local Mesh = self.SkeletalMesh
     local Materials = self.DissolveMaterial
-    if self.bLoopDissolvePreview ~= true or not UE.IsValid(Mesh) or Materials:Num() ~= 2 then
+    if self.bLoopDissolvePreview ~= true or Materials:Num() < 1 then
         self:SetActorTickEnabled(false)
         return
     end
 
     local BodyTemplate = Materials:Get(1)
-    local HairTemplate = Materials:Get(2)
-    if not UE.IsValid(BodyTemplate) or not UE.IsValid(HairTemplate) then
+    local HairTemplate = Materials:Num() >= 2 and Materials:Get(2) or nil
+    local MeshClass = UE.LoadClass("/Script/Engine.SkeletalMeshComponent")
+    if not UE.IsValid(BodyTemplate) or not UE.IsValid(MeshClass) then
         self:SetActorTickEnabled(false)
+        print("[CrowdDissolve] Cannot resolve the body material or skeletal mesh class")
         return
     end
 
-    local State = self:CreateDissolveState(Mesh, BodyTemplate, HairTemplate)
-    if not State then
+    local Targets = {}
+    local SlotCount = 0
+    for _, Mesh in ipairs(self:GetDissolveMeshes(MeshClass)) do
+        if UE.IsValid(Mesh) then
+            local Target, Reason = self:CreateDissolveTarget(Mesh, BodyTemplate, HairTemplate)
+            if Target then
+                Targets[#Targets + 1] = Target
+                SlotCount = SlotCount + #Target.Slots
+            else
+                print(string.format("[CrowdDissolve] %s: %s", UE.GetName(Mesh), Reason))
+            end
+        end
+    end
+    if #Targets == 0 then
         self:SetActorTickEnabled(false)
-        print("[CrowdDissolve] Cannot prepare the masked preview materials")
+        print("[CrowdDissolve] No tagged skeletal meshes are ready")
         return
     end
 
-    self.DissolveState = State
+    self.DissolveState = {
+        Targets = Targets,
+        Clock = 0,
+        OutSeconds = math.max(0.05, self.DissolveOutSeconds),
+        InSeconds = math.max(0.05, self.DissolveInSeconds),
+    }
     self:UpdateDissolveProgress(0)
-    for _, Slot in ipairs(State.Slots) do
-        Mesh:SetMaterial(Slot.Index, Slot.Material)
+    for _, Target in ipairs(Targets) do
+        for _, Slot in ipairs(Target.Slots) do
+            Target.Mesh:SetMaterial(Slot.Index, Slot.Material)
+        end
     end
     self:SetActorTickEnabled(true)
-    print(string.format("[CrowdDissolve] Masked preview started with %d slots", #State.Slots))
+    print(string.format("[CrowdDissolve] Masked preview started with %d meshes and %d slots", #Targets, SlotCount))
 end
 
 function Crowd:ReceiveTick(DeltaSeconds)
