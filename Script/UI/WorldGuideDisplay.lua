@@ -95,6 +95,7 @@ function Display.Pause(s,reason)
     s.drawReason,s.bDisplayed = nil,false
     s.path,s.lastDraw,s.previous,s.transition,s.branch,s.floorId = nil,nil,nil,nil,nil,nil
     s.lastSearch,s.bDirect = nil,false
+    if s.autoConnection and reason~="blocked_no_exit" then s.autoConnection.feet=nil end
     s.state,s.reason = "Paused",reason
     if s.runId then Display.Log(s.route,"paused "..reason.." run="..s.runId) end
     if reason == "waiting_for_target" then
@@ -161,6 +162,9 @@ function Display.Advance(s,feet,now)
         else
             Display.Hint(s,nil)
         end
+        -- 直达射线仍被挡时，在出口前停住，避免到点半径提前越过拐角。
+        if s.bTraceGoal and s.bTail and i==#path-1 and s.autoConnection
+            and s.autoConnection.feet and not s.autoConnection.bDirect then break end
         if not Graph.Reached(s.previous,feet,path[i],s.arrival,s.height) then break end
         if bCross then
             s.state,s.transition,s.transitionTime,s.landedAt = "Transition",edge,now,nil
@@ -230,7 +234,7 @@ function Display.Draw(s,feet,now)
     -- 路径、目标或显示池改变时由对应入口清空 lastDraw。静止时仍检查到达、暂停和接入。
     if s.lastDraw and s.drawReason~="waiting_for_ui" and s.drawReason~="waiting_for_display_class" then
         local movedSq = Graph.DistanceSq(s.lastDraw,feet)
-        local threshold = r.MinRefreshDistance or 10
+        local threshold = r.MinRefreshDistance or 30
         if movedSq==0 or movedSq<threshold*threshold then
             if not s.drawReason then
                 if not s.bDisplayed or UE.IsValid(s.actor) then return end
@@ -285,8 +289,12 @@ function Display.Refresh(ctrl,s)
     if s.transition and Display.Transition(s,feet,now) then return end
     local bGrounded = Display.Grounded(pawn)
     if not bGrounded then
-        if s.visibleCount and s.visibleCount>0 then Markers.Draw(s,{},feet) end
-        s.lastDraw=nil
+        -- 保留起跳前的地面标记。超高只收起一次，落地再选路，避免跨过的节点被判定为到达。
+        if s.visibleCount and s.visibleCount>0 and not Routing.WithinAirHeight(s,feet) then
+            Markers.Draw(s,{},feet)
+        end
+        if s.autoConnection then s.autoConnection.feet=nil end
+        s.lastDraw,s.previous,s.lastSearch,s.branch = nil,nil,nil,nil
         -- 启动请求也可能来自跳跃中的玩家。只保留低频检查，不在空中接入。
         if not s.timer then Display.Pause(s,"airborne") end
         return
@@ -345,10 +353,20 @@ function Display.SetTarget(s,options,goal)
     local radius = options and tonumber(options.RopeRadiusCm)
     s.ropeRadiusSq = radius and radius>0 and radius*radius or nil
     s.bExternalGoal = options ~= nil and (options.GoalActor ~= nil or options.GoalLocation ~= nil)
+    local previousActor = s.goalActor
     s.goalActor = options and options.GoalActor or nil
     if not s.bExternalGoal and (r.GoalMode=="Actor" or r.GoalMode=="Component") then s.goalActor=r.GoalActor end
     s.bDynamicGoal = (options and options.GoalActor ~= nil) or
         (not s.bExternalGoal and (r.GoalMode == "Actor" or r.GoalMode == "Component" or r.GoalMode == "External"))
+    -- 业务快照的 GoalLocation 也是动态终点，固定节点路线仍按原图处理。
+    s.bTraceGoal = r.GoalJoinMode=="Auto" and (s.bExternalGoal or s.bDynamicGoal)
+        and s.selection.blocked~=nil
+    -- 射线会忽略目标本身。同坐标换 Actor 时，端点的遮挡结果也要重算。
+    if previousActor~=s.goalActor then
+        s.autoConnection=nil
+    elseif s.autoConnection then
+        s.autoConnection.feet=nil
+    end
     s.nextGoal,s.nextGoalRequestAt,s.lastPlanGoal,s.transition,s.floorId = nil,nil,nil,nil,nil
     s.path,s.lastDraw,s.previous,s.branch,s.graph,s.bRepath = nil,nil,nil,nil,nil,true
     s.bDirect,s.bTail,s.exit,s.lastSearch = false,false,nil,nil
