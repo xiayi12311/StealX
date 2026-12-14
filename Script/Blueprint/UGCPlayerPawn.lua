@@ -1,4 +1,5 @@
 ---@class UGCPlayerPawn_C:BP_UGCPlayerPawn_C
+---@field StealBlendSpace UBlendSpace
 --Edit Below--
 local UGCPlayerPawn = {
     -- 第三人称转身速度（度/秒）；第一人称角色 Yaw 硬跟镜头，不使用该速率
@@ -6,7 +7,8 @@ local UGCPlayerPawn = {
 }
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
 local WorldGuideCompletion = UGCGameSystem.UGCRequire("Script.Common.WorldGuideCompletion")
- 
+
+
 function UGCPlayerPawn:ReceiveBeginPlay()
     UGCPlayerPawn.SuperClass.ReceiveBeginPlay(self)
 
@@ -25,6 +27,8 @@ function UGCPlayerPawn:ReceiveBeginPlay()
     else
         NewGuide.OnPawnReady(self)
     end
+
+    self:InitCarryAnim()
 
     UGCAttributeSystem.AddGameAttributeChangedDelegate(self, "UGCGeneralMoveSpeedScale", function()
         local Value = UGCAttributeSystem.GetGameAttributeValue(self, "UGCGeneralMoveSpeedScale") or 0
@@ -97,13 +101,13 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
     end
     local controller = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
     if UE.IsValid(controller) then controller:UpdateSdfRopeRise() end
+    self:UpdateCarryAnim()
 end
 
---[[
 function UGCPlayerPawn:ReceiveEndPlay()
-    UGCPlayerPawn.SuperClass.ReceiveEndPlay(self) 
+    UGCPlayerPawn.SuperClass.ReceiveEndPlay(self)
+    UGCGenericMessageSystem.UnListenUserDefinedMessage(self, "YX.Egg.HolderKeyChanged")
 end
---]]
 
 function UGCPlayerPawn:GetAvailableServerRPCs()
     return "RPC_RequestWorldGuideGoal"
@@ -172,4 +176,108 @@ function UGCPlayerPawn:ChangeState(CurState)
     end
 end
 
+-- 搬运蛋的表现：蛋广播「持有者变更」全局消息（双端），Pawn 只按自己的 Key 决定换不换动作
+function UGCPlayerPawn:InitCarryAnim()
+    local Message = "YX.Egg.HolderKeyChanged"
+    UGCGenericMessageSystem.RegisterUserDefinedMessage(Message)
+    UGCGenericMessageSystem.ListenUserDefinedGlobalMessage(self, Message, self,
+        function(...) self:OnEggHolderChanged(...) end)
+end
+
+-- 蛋广播了持有者变更：只看新旧持有者是不是自己，是就换动作
+function UGCPlayerPawn:OnEggHolderChanged(_, NewHolderKey, PreviousHolderKey)
+    if not UGCObjectUtility.IsObjectValid(self) then return end
+    local New = tonumber(NewHolderKey) or 0
+    local Prev = tonumber(PreviousHolderKey) or 0
+    local IsNewHolder, IsPrevHolder
+    if UGCGameSystem.IsServer() then
+        local MyKey = UGCGameSystem.GetPlayerKeyByPlayerPawn(self)
+        IsNewHolder = MyKey ~= nil and MyKey > 0 and MyKey == New
+        IsPrevHolder = MyKey ~= nil and MyKey > 0 and MyKey == Prev
+    else
+        -- 客户端拿不到其他玩家的 PC，按 Key 反查 Pawn（跑步机找人也是这么做的）
+        IsNewHolder = New > 0 and UGCGameSystem.GetPlayerPawnByPlayerKey(New) == self
+        IsPrevHolder = Prev > 0 and UGCGameSystem.GetPlayerPawnByPlayerKey(Prev) == self
+    end
+    if not IsNewHolder and not IsPrevHolder then return end
+    self.bCarryingEgg = IsNewHolder
+    self:ApplyCarryAnim()
+end
+-- 搬运中禁掉蹲/趴（仅服务端）：单节点混合空间只有站立采样，姿态必须锁在站立；跳跃不限制
+function UGCPlayerPawn:ApplyCarryPoseBlock()
+    if not UGCGameSystem.IsServer() then return end
+    local Carrying = self.bCarryingEgg == true
+    if Carrying == (self.CarryPoseBlocked == true) then return end
+    self.CarryPoseBlocked = Carrying
+    for _, TagName in ipairs({"PawnState.Pose.Crouch", "PawnState.Pose.Prone"}) do
+        local Tag = UGCGameplayTagSystem.RequestGameplayTag(TagName)
+        if Tag ~= nil and UGCGameplayTagSystem.IsValidTag(Tag) then
+            -- 禁用计数 +1 / -1 配对；禁用时打断已经在蹲/趴的姿态
+            UGCPersistEffectSystem.SetDynamicStateDisabled(self, Tag, Carrying, Carrying)
+        end
+    end
+end
+
+-- 按 bCarryingEgg 切表现：进入播放混合空间，退出还原动画蓝图（幂等）
+function UGCPlayerPawn:ApplyCarryAnim()
+    self:ApplyCarryPoseBlock()
+    if UGCGameSystem.IsServer() then return end
+    local Carrying = self.bCarryingEgg == true
+    if Carrying == (self.CarryAnimOn == true) then return end
+    local Mesh = self.Mesh
+    if Mesh == nil or not UGCObjectUtility.IsObjectValid(Mesh) then return end
+    if Carrying and not UGCObjectUtility.IsObjectValid(self.StealBlendSpace) then return end
+    self.CarryAnimOn = Carrying
+    self.CarryBlendInput = nil
+    if Carrying then
+        Mesh:PlayAnimation(self.StealBlendSpace, true)
+        -- 速率统一从 1 起步：上跑步机时由 UpdateCarryAnim 按玩家速度倍率接管
+        self.CarryPlayRate = nil
+        Mesh:SetPlayRate(1)
+    else
+        Mesh:SetAnimationMode((EAnimationMode and EAnimationMode.AnimationBlueprint) or 0)
+    end
+end
+
+-- 搬运中按速度变化喂混合空间输入
+function UGCPlayerPawn:UpdateCarryAnim()
+    if UGCGameSystem.IsServer() then return end
+    if not self.CarryAnimOn then return end
+    local Mesh = self.Mesh
+    if Mesh == nil or not UGCObjectUtility.IsObjectValid(Mesh) then return end
+    local AnimInst = Mesh:GetAnimInstance()
+    if AnimInst == nil or AnimInst.SetBlendSpaceInput == nil then return end
+    -- 搬运中上了跑步机：人被吸附、速度为 0，固定喂前进跑采样，步频交给播放速率（与跑步机同一套换算）
+    local PC = UGCGameSystem.GetLocalPlayerController()
+    local RunComp = PC and PC.YXRunningMachineComponent
+    if RunComp ~= nil and RunComp:IsPawnRunning(self) then
+        local Rate = RunComp:GetRunAnimRate(self)
+        if self.CarryPlayRate ~= Rate then
+            self.CarryPlayRate = Rate
+            Mesh:SetPlayRate(Rate)
+        end
+        local LastInput = self.CarryBlendInput
+        if LastInput == nil or math.abs(480 - LastInput.Y) >= 5 then
+            self.CarryBlendInput = {X = 0, Y = 480}
+            AnimInst:SetBlendSpaceInput(Vector.New(0, 480, 0))
+        end
+        return
+    end
+    if self.CarryPlayRate ~= nil then
+        self.CarryPlayRate = nil
+        Mesh:SetPlayRate(1)
+    end
+    local Vel = self:GetVelocity()
+    local Right = self:GetActorRightVector()
+    local Forward = self:GetActorForwardVector()
+    if Vel == nil or Right == nil or Forward == nil then return end
+    local X = Vel.X * Right.X + Vel.Y * Right.Y + Vel.Z * Right.Z
+    local Y = Vel.X * Forward.X + Vel.Y * Forward.Y + Vel.Z * Forward.Z
+    local Last = self.CarryBlendInput
+    if Last ~= nil and math.abs(X - Last.X) < 5 and math.abs(Y - Last.Y) < 5 then return end
+    X = math.max(-360, math.min(360, X))
+    Y = math.max(-373, math.min(480, Y))
+    self.CarryBlendInput = {X = X, Y = Y}
+    AnimInst:SetBlendSpaceInput(Vector.New(X, Y, 0))
+end
 return UGCPlayerPawn

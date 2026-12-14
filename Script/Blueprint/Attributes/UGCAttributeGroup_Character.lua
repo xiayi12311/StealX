@@ -1,6 +1,4 @@
 ---@class UGCAttributeGroup_Character_C:GameAttributeGroup
---Edit Below--
----@type UGCAttributeGroup_Character_C
 local UGCAttributeGroup_Character = {}
 
 --[[

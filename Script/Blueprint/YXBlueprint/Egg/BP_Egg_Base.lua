@@ -89,6 +89,7 @@ BP_Egg_Base.Weight = 1
 
 -- 持有该蛋的玩家 Key（0 = 无人持有）；同步给客户端，用于判断“我是否已持有蛋”
 BP_Egg_Base.HolderKey = 0
+-- 持有者变更通知走全局消息广播（见 NotifyHolderKeyChanged）
 
 -- 孵化主人（领地主人）的玩家 Key（0 = 未知）：服务端用于给孵化出的宠物记录归属，
 -- 同步给客户端后交互按钮据此判断「我是不是这颗蛋的孵化主人」（只有主人能完成鉴定）
@@ -160,6 +161,13 @@ function BP_Egg_Base:ReceiveEndPlay()
     self:StopHatchTimer()
     self:StopShowcaseTimer()
     self:SetHolderKey(0)
+    -- 客户端上蛋被销毁时 HolderKey 不会再同步，持有者要靠这条消息退出搬运表现
+    if not UGCGameSystem.IsServer() then
+        local Prev = tonumber(self.HolderKey) or 0
+        if Prev > 0 then
+            self:NotifyHolderKeyChanged(0, Prev)
+        end
+    end
     if UGCGameSystem.IsServer() and self.EggSpawnArea then NewGuide.Notify("lost",self,self.EggSpawnArea) end
     -- 蛋在孵化途中被销毁（清场 / 重开 / 玩家离开）：围观教授必须一并清掉，不能残留在场上
     self:ClearIncubateProfessers()
@@ -501,10 +509,13 @@ function BP_Egg_Base:OnRep_IncubateTime()
     self.ClientIncubateRemain = tonumber(self.IncubateTime) or 0
 end
 
---- 持有者变更回调（客户端用于抑制描边，无需额外表现）
+--- 持有者变更回调（客户端）：只广播全局消息，使用方按自己的 Key 判断是否与自己有关
 --- 执行端：仅客户端（复制属性回调）
 function BP_Egg_Base:OnRep_HolderKey()
-
+    local New = tonumber(self.HolderKey) or 0
+    local Prev = tonumber(self.LastHolderKey) or 0
+    self.LastHolderKey = New
+    self:NotifyHolderKeyChanged(New, Prev)
 end
 
 --- 摇晃播次同步过来：本端播一次演出（StartPlay 不参与网络复制，只能各端自己播）
@@ -720,6 +731,10 @@ function BP_Egg_Base:TickIncubateWidget(DeltaTime)
     self:RefreshProgressWidget(self.ClientIncubateRemain, tonumber(self.IncubateTime) or 0)
 end
 
+-- 广播「持有者变更」全局消息（双端）：只带新旧持有者 Key，接收方自己判断要不要换动作
+function BP_Egg_Base:NotifyHolderKeyChanged(NewHolderKey, PreviousHolderKey)
+    UGCGenericMessageSystem.BroadcastUserDefinedGlobalMessage("YX.Egg.HolderKeyChanged", NewHolderKey, PreviousHolderKey)
+end
 -- ⭐ 拾取/放下（仅服务端） ⭐
 -- 在写入实际持有者后，通知涉及的两个玩家重新读取宝物持有状态。
 function BP_Egg_Base:SetHolderKey(NewHolderKey)
@@ -735,6 +750,7 @@ function BP_Egg_Base:SetHolderKey(NewHolderKey)
             end
         end
     end
+    self:NotifyHolderKeyChanged(NewHolderKey, PreviousHolderKey)
 end
 
 --- 被玩家拾取：蛋附着到玩家身上（头顶携带），进入 Held 状态

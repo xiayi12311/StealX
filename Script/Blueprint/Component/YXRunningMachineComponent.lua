@@ -203,6 +203,295 @@ function YXRunningMachineComponent:CalcSpeedScaleByPanelSpeed(PanelSpeed)
     return Scale
 end
 
+-- ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐ 原地跑表现（客户端） ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
+-- 玩家在跑步机上被锁了移动、实际速度是 0，动画蓝图只会播 Idle；这里把身体 Mesh 切到单节点循环播放奔跑序列，
+-- 停止时切回动画蓝图。带着蛋时 Mesh 归搬运动画管（UGCPlayerPawn），这里不播也不还原。
+-- 候选路径按顺序尝试：优先冲刺（Sprint，动作幅度大、更接近真奔跑），失败退回普通跑（Run）
+YXRunningMachineComponent.RunAnimAssetPaths = {
+    "/Game/Arts_Player/Characters/Animation/Shared_Anim/WeaponType_Anim/Unarmed/Stand/Unarmed_Stand_Sprint_F.Unarmed_Stand_Sprint_F",
+    "/Game/Arts_Player/Characters/Animation/Shared_Anim/WeaponType_Anim/Unarmed/Stand/Unarmed_Stand_Run_F.Unarmed_Stand_Run_F",
+}
+-- 播放速率区间：倍率低于下限不放慢，高于上限不再加速（上限越高腿摆越快，过高会鬼畜）
+YXRunningMachineComponent.RunAnimRateMin = 1.0
+YXRunningMachineComponent.RunAnimRateMax = 4.0
+-- 播放速率跟随倍率的刷新间隔（秒）：倍率每步都在涨，每步刷会一顿一顿
+YXRunningMachineComponent.RunAnimRefreshInterval = 5.0
+-- 服务端「正在跑的玩家列表」快照的广播间隔（秒）：给中途加入或漏收即时广播的客户端补播
+YXRunningMachineComponent.RunningSnapshotInterval = 5.0
+-- 奔跑动画资产缓存：nil 未加载 / false 已尝试且失败（失败不再重试，避免刷日志）
+YXRunningMachineComponent.RunAnimAsset = nil
+-- 本端正在播原地跑的角色：Pawn -> { Timer = 速率刷新定时器 }
+YXRunningMachineComponent.RunAnimStates = {}
+-- 本端正在跑步机上的角色：Pawn -> true（带蛋时 Mesh 归搬运动画管，这个标记仍要留着）
+YXRunningMachineComponent.RunningPawns = {}
+-- 服务端快照定时器与存活实例数：整个进程只起一份（每个玩家的组件实例都会 BeginPlay / EndPlay）
+YXRunningMachineComponent.RunningSnapshotTimer = nil
+YXRunningMachineComponent.LiveInstanceCount = 0
+--- 加载奔跑动画资产：按候选路径依次尝试，进程内只加载一次，全部失败后不再重试
+--- 执行端：仅客户端
+---@return UAnimationAsset|nil 奔跑动画资产，加载失败返回 nil
+function YXRunningMachineComponent:GetRunAnimAsset()
+    if YXRunningMachineComponent.RunAnimAsset == nil then
+        YXRunningMachineComponent.RunAnimAsset = false
+        for _, Path in ipairs(YXRunningMachineComponent.RunAnimAssetPaths) do
+            local Asset = UE.LoadObject(Path)
+            if Asset ~= nil then
+                YXRunningMachineComponent.RunAnimAsset = Asset
+                break
+            end
+        end
+
+        if YXRunningMachineComponent.RunAnimAsset == false then
+            ugcprint("[YXRunningMachineComponent] 奔跑动画加载失败，候选路径全部无效")
+        end
+    end
+    return YXRunningMachineComponent.RunAnimAsset or nil
+end
+
+--- 取角色身体骨骼网格组件：原地跑动画挂在它上面
+--- 执行端：双端可用
+---@param Pawn UGCPlayerPawn 目标角色
+---@return USkeletalMeshComponent|nil 身体 Mesh，角色无效或取不到返回 nil
+local function GetPawnBodyMesh(Pawn)
+    if Pawn == nil or not UGCObjectUtility.IsObjectValid(Pawn) then
+        return nil
+    end
+
+    local Mesh = Pawn.Mesh
+    if Mesh == nil or not UGCObjectUtility.IsObjectValid(Mesh) then
+        return nil
+    end
+    return Mesh
+end
+
+--- 按速度倍率换算动画播放速率：倍率越高腿摆越快，越界按上下限兜底
+--- 执行端：仅客户端
+---@param Pawn UGCPlayerPawn 目标角色
+---@return number 播放速率（YXRunningMachineComponent.RunAnimRateMin ~ YXRunningMachineComponent.RunAnimRateMax）
+local function CalcRunAnimRate(Pawn)
+    local Scale = 1.0
+    if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
+        Scale = tonumber(UGCAttributeSystem.GetGameAttributeValue(Pawn, YXRunningMachineComponent.CoreSpeedAttrName)) or 1.0
+    end
+
+    if Scale < YXRunningMachineComponent.RunAnimRateMin then
+        return YXRunningMachineComponent.RunAnimRateMin
+    elseif Scale > YXRunningMachineComponent.RunAnimRateMax then
+        return YXRunningMachineComponent.RunAnimRateMax
+    end
+    return Scale
+end
+
+--- 角色是否正带着蛋：搬运表现由 UGCPlayerPawn 用单节点混合空间接管 Mesh，跑步机不能再动它
+local function IsCarryingEgg(Pawn)
+    return Pawn ~= nil and Pawn.bCarryingEgg == true
+end
+
+--- 角色当前是否在跑步机上（带蛋时跑步机不播动画，但这个标记仍在，Pawn 靠它决定跑不跑）
+--- 执行端：双端可用
+---@param Pawn UGCPlayerPawn 目标角色
+---@return boolean 在跑步机上为 true
+function YXRunningMachineComponent:IsPawnRunning(Pawn)
+    return Pawn ~= nil and YXRunningMachineComponent.RunningPawns[Pawn] == true
+end
+
+--- 按速度倍率换算的原地跑播放速率（与跑步机原地跑动画共用同一套换算）
+--- 执行端：仅客户端
+---@param Pawn UGCPlayerPawn 目标角色
+---@return number 播放速率（1 ~ 4）
+function YXRunningMachineComponent:GetRunAnimRate(Pawn)
+    return CalcRunAnimRate(Pawn)
+end
+--- 在本端播放/停止某角色的原地跑表现（幂等：重复调用不会重播，主机与广播重复触发也安全）
+--- PlayAnimation 会把 Mesh 切到单节点动画模式（动画蓝图停摆），停止时切回动画蓝图
+--- 执行端：双端可用（主机玩家由服务端直接调用，远程客户端由 MC_RunningAnim 调用）
+---@param Pawn UGCPlayerPawn 目标角色
+---@param bRunning boolean true 播放原地跑，false 还原动画蓝图
+function YXRunningMachineComponent:ApplyRunningAnim(Pawn, bRunning)
+    local State = nil
+    if Pawn ~= nil then
+        State = YXRunningMachineComponent.RunAnimStates[Pawn]
+        YXRunningMachineComponent.RunningPawns[Pawn] = bRunning and true or nil
+    end
+    -- 带着蛋跑：只清掉自己的状态与定时器，不碰 Mesh（否则会把搬运的混合空间切回动画蓝图）
+    if IsCarryingEgg(Pawn) then
+        if State ~= nil then
+            if State.Timer ~= nil then
+                UGCTimerUtility.RemoveLuaTimer(State.Timer)
+                State.Timer = nil
+            end
+            YXRunningMachineComponent.RunAnimStates[Pawn] = nil
+        end
+        return
+    end
+    if bRunning then
+        -- 已经在播：幂等早退，避免重复 PlayAnimation 把步伐重置回第一帧
+        if State ~= nil then
+            return
+        end
+
+        local Mesh = GetPawnBodyMesh(Pawn)
+        local Asset = self:GetRunAnimAsset()
+        if Mesh == nil or Asset == nil then
+            return
+        end
+
+        Mesh:PlayAnimation(Asset, true)
+        Mesh:SetPlayRate(CalcRunAnimRate(Pawn))
+
+        State = {}
+        YXRunningMachineComponent.RunAnimStates[Pawn] = State
+
+        -- 倍率每步都在涨：低频跟随刷新播放速率
+        State.Timer = UGCTimerUtility.CreateLuaTimer(YXRunningMachineComponent.RunAnimRefreshInterval, function()
+            if not UGCObjectUtility.IsObjectValid(Pawn) or IsCarryingEgg(Pawn) then
+                -- 角色已销毁 / 改带蛋（Mesh 归搬运动画管）：自清定时器与状态，避免空转
+                if State.Timer ~= nil then
+                    UGCTimerUtility.RemoveLuaTimer(State.Timer)
+                    State.Timer = nil
+                end
+                YXRunningMachineComponent.RunAnimStates[Pawn] = nil
+                if not UGCObjectUtility.IsObjectValid(Pawn) then
+                    YXRunningMachineComponent.RunningPawns[Pawn] = nil
+                end
+                return
+            end
+
+            local BodyMesh = GetPawnBodyMesh(Pawn)
+            if BodyMesh ~= nil then
+                BodyMesh:SetPlayRate(CalcRunAnimRate(Pawn))
+            end
+        end, true)
+        return
+    end
+
+    -- 没在播：什么都不用恢复（重复停止 / 从没开始过都走这里，避免误切动画模式）
+    if State == nil then
+        return
+    end
+
+    -- 先清定时器（角色已销毁也要清，不能因为 Mesh 判空漏掉）
+    if State.Timer ~= nil then
+        UGCTimerUtility.RemoveLuaTimer(State.Timer)
+        State.Timer = nil
+    end
+    YXRunningMachineComponent.RunAnimStates[Pawn] = nil
+
+    local Mesh = GetPawnBodyMesh(Pawn)
+    if Mesh ~= nil then
+        Mesh:SetAnimationMode((EAnimationMode and EAnimationMode.AnimationBlueprint) or 0)
+    end
+end
+
+--- 收到「原地跑表现」广播：按 Key 直接取 Pawn 并播/停（远程角色的表现只能各端自己播）
+--- 必须按 Key 直接取 Pawn：PlayerController 只复制给属主，客户端拿不到其他玩家的 PC
+--- 执行端：双端可用（由 RPC 组件的 MC_RunningAnim 调用）
+---@param PlayerKey number 目标玩家 Key
+---@param bRunning boolean true 播放原地跑，false 还原
+function YXRunningMachineComponent:OnRunningAnimBroadcast(PlayerKey, bRunning)
+    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(PlayerKey)
+    if Pawn == nil or not UGCObjectUtility.IsObjectValid(Pawn) then
+        ugcprint("[YXRunningMachineComponent] 找不到玩家 Pawn, Key=" .. tostring(PlayerKey))
+        return
+    end
+    self:ApplyRunningAnim(Pawn, bRunning)
+end
+
+--- 收到「正在跑的玩家列表」快照：对列表内的玩家补播原地跑（幂等，已在播不会重播）
+--- 只补播、不补停：停止由可靠的 MC_RunningAnim 负责，快照早到不会把刚开播的动画误停
+--- 执行端：双端可用（由 RPC 组件的 MC_RunningAnimSnapshot 调用）
+---@param KeysText string 逗号分隔的 PlayerKey 文本
+function YXRunningMachineComponent:OnRunningAnimSnapshot(KeysText)
+    if KeysText == nil or KeysText == "" then
+        return
+    end
+    for KeyText in string.gmatch(tostring(KeysText), "(-?%d+)") do
+        local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(tonumber(KeyText))
+        if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
+            self:ApplyRunningAnim(Pawn, true)
+        end
+    end
+end
+
+--- 服务端：收集当前正在跑步机上跑的玩家 Key（逗号分隔文本）
+--- 执行端：仅服务端
+---@return string Key 列表文本，没有玩家在跑时返回空串
+local function CollectRunningPlayerKeys()
+    local Keys = {}
+    for _, PC in pairs(UGCGameSystem.GetAllPlayerController() or {}) do
+        local Comp = PC.YXRunningMachineComponent
+        if Comp ~= nil and Comp.ActiveMachine ~= nil then
+            local Key = UGCGameSystem.GetPlayerKeyByPlayerController(PC)
+            if Key ~= nil and Key ~= -1 then
+                Keys[#Keys + 1] = tostring(Key)
+            end
+        end
+    end
+    return table.concat(Keys, ",")
+end
+
+--- 服务端：周期性广播「正在跑的玩家列表」，给中途加入或漏收即时广播的客户端补播
+--- 执行端：仅服务端
+local function BroadcastRunningSnapshot()
+    local KeysText = CollectRunningPlayerKeys()
+    if KeysText == "" then
+        -- 没有玩家在跑就不发：快照只负责补播，停止由可靠的即时广播负责
+        return
+    end
+    local GameState = UGCGameSystem.GetGameState()
+    local RPC = GameState and GameState.YX_RPCComponent
+    if RPC == nil then
+        return
+    end
+    -- 必须走可靠广播：与停止用的 MC_RunningAnim 同一个通道，可靠 RPC 保序，
+    -- 快照晚生成也一定排在对应的停止广播之后，不会把已经停下的人又播起来
+    RPC:Multicast(RPC, "MC_RunningAnimSnapshot", KeysText)
+end
+
+--- 服务端：把「原地跑表现」广播给所有客户端；主机（Listen Server）玩家本机直接播，
+--- 不依赖广播在本端是否执行（本端若也收到广播，ApplyRunningAnim 的幂等会挡住重复播放）
+--- 执行端：仅服务端
+---@param PC UGCPlayerController 目标玩家控制器
+---@param bRunning boolean true 播放原地跑，false 还原
+function YXRunningMachineComponent:NotifyRunningAnim(PC, bRunning)
+    if not UGCGameSystem.IsServer() then
+        return
+    end
+    if PC == nil then
+        return
+    end
+    local PlayerKey = UGCGameSystem.GetPlayerKeyByPlayerController(PC)
+    if PlayerKey == nil then
+        return
+    end
+    if UGCPlayerControllerSystem.IsLocalController(PC) then
+        self:ApplyRunningAnim(UGCGameSystem.GetPlayerPawnByPlayerController(PC), bRunning)
+    end
+    local GameState = UGCGameSystem.GetGameState()
+    local RPC = GameState and GameState.YX_RPCComponent
+    if RPC ~= nil then
+        RPC:Multicast(RPC, "MC_RunningAnim", PlayerKey, bRunning)
+    end
+end
+--- 清掉本端所有原地跑表现与速率定时器（组件销毁 / 结束对局时兜底，避免残留定时器）
+--- 执行端：双端可用
+function YXRunningMachineComponent:StopAllRunningAnims()
+    for Pawn, State in pairs(YXRunningMachineComponent.RunAnimStates) do
+        if State.Timer ~= nil then
+            UGCTimerUtility.RemoveLuaTimer(State.Timer)
+            State.Timer = nil
+        end
+
+        local Mesh = GetPawnBodyMesh(Pawn)
+        if Mesh ~= nil and not IsCarryingEgg(Pawn) then
+            Mesh:SetAnimationMode((EAnimationMode and EAnimationMode.AnimationBlueprint) or 0)
+        end
+    end
+    YXRunningMachineComponent.RunAnimStates = {}
+    YXRunningMachineComponent.RunningPawns = {}
+end
+
+
 --- 引擎回调：初始化本玩家跑步机的全部实例状态（当前机器、计时器、重叠计数、面板速度），服务端另起倍率监听轮询
 --- 执行端：双端可用（倍率监听只在服务端）
 function YXRunningMachineComponent:ReceiveBeginPlay()
@@ -239,6 +528,12 @@ function YXRunningMachineComponent:ReceiveBeginPlay()
         self.SpeedWatchTimer = UGCTimerUtility.CreateLuaTimer(self.SpeedWatchInterval, function()
             self:BindSpeedWatch()
         end, true)
+        -- 服务端「正在跑的玩家列表」快照：整个进程只起一份定时器（每个玩家的组件实例都会 BeginPlay）
+        YXRunningMachineComponent.LiveInstanceCount = YXRunningMachineComponent.LiveInstanceCount + 1
+        if YXRunningMachineComponent.RunningSnapshotTimer == nil then
+            YXRunningMachineComponent.RunningSnapshotTimer = UGCTimerUtility.CreateLuaTimer(
+                YXRunningMachineComponent.RunningSnapshotInterval, BroadcastRunningSnapshot, true)
+        end
     end
 end
 
@@ -261,6 +556,16 @@ function YXRunningMachineComponent:ReceiveEndPlay()
     end
     self:UnbindSpeedWatch()
     self.OverlapCount = {}
+    -- 服务端快照定时器：最后一个实例退出时清掉
+    if UGCGameSystem.IsServer() then
+        YXRunningMachineComponent.LiveInstanceCount = math.max(0, YXRunningMachineComponent.LiveInstanceCount - 1)
+        if YXRunningMachineComponent.LiveInstanceCount <= 0 and YXRunningMachineComponent.RunningSnapshotTimer ~= nil then
+            UGCTimerUtility.RemoveLuaTimer(YXRunningMachineComponent.RunningSnapshotTimer)
+            YXRunningMachineComponent.RunningSnapshotTimer = nil
+        end
+    end
+    -- 本端所有原地跑表现与速率定时器（客户端只有本机一个实例，退出即清场）
+    self:StopAllRunningAnims()
     YXRunningMachineComponent.SuperClass.ReceiveEndPlay(self)
 end
 
@@ -1115,9 +1420,7 @@ function YXRunningMachineComponent:NotifyRunningState(bRunning)
     end
 
     -- 原地跑表现：广播给所有客户端（主机本机由组件内部直接播），各端把该角色切到奔跑动画
-    if GameState ~= nil and GameState.YX_RPCComponent ~= nil then
-        GameState.YX_RPCComponent:NotifyRunningAnim(PC, bRunning)
-    end
+    self:NotifyRunningAnim(PC, bRunning)
     -- 主机玩家（Listen Server）：本机直接广播委托，不走 RPC
     if UGCPlayerControllerSystem.IsLocalController(PC) then
         self:BroadcastToPlayerState(PC, "RunningMachineStateDelegate", bRunning)
