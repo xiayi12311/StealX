@@ -3,6 +3,8 @@ local BP_NewPlayerGuide = {}
 local Delegate = require("common.Delegate")
 local Guide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
 local Rope = UGCGameSystem.UGCRequire("Script.Common.SdfRope")
+local Markers = UGCGameSystem.UGCRequire("Script.UI.WorldGuideMarkers")
+local Monitor = UGCGameSystem.UGCRequire("Script.Common.WorldGuideMonitor")
 local ArchiveKey = "NewPlayerGuideVersion"
 
 -- 仅用关卡对象路径匹配不同 Lua 包装的同一场景实例。
@@ -24,7 +26,13 @@ function BP_NewPlayerGuide:ReceiveBeginPlay()
     end
     game.NewPlayerGuide = self
     if not UGCGameSystem.IsServer() then
-        Guide.Apply(UGCGameSystem.GetLocalPlayerController())
+        local ctrl = UGCGameSystem.GetLocalPlayerController()
+        local state = UE.IsValid(ctrl) and ctrl.NewPlayerGuideState
+        -- 出生点可能就在起点盒里，先发起异步请求，再补查触发。
+        if not game.WorldGuideDisplayLoad and (type(state) ~= "table" or state.step ~= 3) then
+            game.WorldGuideDisplayLoad = Markers.PreloadDisplay(game,Monitor.StartPreload(self))
+        end
+        Guide.Apply(ctrl)
         return
     end
     self.Players,self.Spawns = {},{}

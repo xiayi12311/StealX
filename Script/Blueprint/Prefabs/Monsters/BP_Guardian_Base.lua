@@ -152,6 +152,9 @@ function BP_Guardian_Base:SetChaseTarget(Pawn)
     if not UGCGameSystem.IsServer() then
         return false
     end
+    if self:IsSdfRopeDead() then
+        return false
+    end
 
     -- 回位期间不接目标，回到初始点后才恢复追击。
     if self.bReturningHome then
@@ -207,7 +210,9 @@ function BP_Guardian_Base:ClearChaseTarget()
     self:NotifyGuardianChaseTarget(self.ChaseTargetKey, false)
     self.ChaseTargetKey = 0
     GuardianLog("目标清空")
-    self:UpdateReturnHomeFlag() -- 立刻补写回位标志，避免扫描间隙里被提前脱战
+    if not self:IsSdfRopeDead() then
+        self:UpdateReturnHomeFlag() -- 立刻补写回位标志，避免扫描间隙里被提前脱战
+    end
 end
 
 -- 当前目标的 PlayerKey（0 = 无目标）
@@ -304,6 +309,7 @@ end
 -- 仅服务端：玩家新偷蛋时打断回位并立即追击。
 function BP_Guardian_Base:OnEggStolen(Pawn)
     if not UGCGameSystem.IsServer() then return end
+    if self:IsSdfRopeDead() then return end
     if self.bReturningHome then
         self:AbortSdfReturnRope("new_egg")
     end
@@ -709,10 +715,10 @@ end
 ---@param FDamageEvent DamageEvent 伤害事件
 ---@param DamageTypeID int32 伤害类型
 function BP_Guardian_Base:BPDie(KillingDamage, EventInstigator, DamageCauser, DamageEvent, DamageTypeID)
-    if self:HasAuthority() then
-        -- 只有服务端才可以掉落
-        self.UGCPresetCommonDropItemComponent:StartDrop(self, EventInstigator, {})
-    end
+    if not self:HasAuthority() then return end
+    -- 死亡动画仍在播放时，立即取消这只守卫的追击提示。
+    self:ClearChaseTarget()
+    self.UGCPresetCommonDropItemComponent:StartDrop(self, EventInstigator, {})
 end
 
 -- 睡觉特效只在休闲 Idle 播；战斗状态按层计数，统一按当前是否在战斗中判定

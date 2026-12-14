@@ -1,4 +1,4 @@
--- 固定路线的几何数据和最短代价由蓝图实例共享。重选只读图，不做场景查询。
+-- 固定路线的几何数据和最短代价由蓝图实例共享。只在客户端重选接入点时按配置做单射线检测。
 local Routing = {}
 local Graph = UGCGameSystem.UGCRequire("Script.Common.WorldGuideGraph")
 local Monitor = UGCGameSystem.UGCRequire("Script.Common.WorldGuideMonitor")
@@ -14,11 +14,28 @@ function Routing.Configure(s)
     s.selection = {
         radius=math.max(0,tonumber(r.JoinWidth) or 300),
         height=math.max(0,tonumber(r.DetectionHalfHeightCm) or 150),
-        marginSq=margin*margin, movementSq=movement*movement,
+        margin=margin, marginSq=margin*margin, movementSq=movement*movement,
         interval=math.max(0.03,r.BranchCheckInterval or 0.2),
         advantage=math.max(0,r.SwitchDistanceAdvantage or 0),
         confirm=math.max(0,r.SwitchConfirmTime or 0),
     }
+    if r.bCheckJoinObstacle then
+        local lift=tonumber(r.JoinTraceHeightCm) or 80
+        local ignored={s.pawn,r}
+        -- 会话内复用命中结构，按 Pawn 通道查询，避开旧接口缺失调试参数的异常。
+        local hit=UGCObjectUtility.NewStruct("HitResult")
+        local channel=ECollisionChannel.ECC_Pawn
+        local stat=s.monitor and s.monitor.trace
+        s.selection.blocked=function(a,b)
+            if UGCGameSystem.IsServer() then return false end
+            local start=Vector.New(a.X,a.Y,a.Z+lift)
+            local finish=Vector.New(b.X,b.Y,b.Z+lift)
+            local started=stat and stat.clock()
+            local bHit=UGCSceneQueryUtility.QueryByLineWithChannel(hit,r,start,finish,ignored,channel)
+            if stat then stat:Record(started) end
+            return bHit
+        end
+    end
     s.query = {}
 end
 
@@ -104,7 +121,22 @@ function Routing.Update(s,feet,now,limit)
     local started = stat and stat.clock()
     local edge,target,d,bFallback = Routing.Select(s,feet,limit,current)
     if stat then stat:Record(started) end
+    -- 入口可以是既有路径的中间点。过滤入口后，不能因此掉线或反向走回上一点。
+    if bCurrentValid and current.to==s.graph.entry and (not edge or target==current.from) then
+        s.branch,s.bFallback=nil,activeSq>config.radius*config.radius
+        return true
+    end
     if not edge then
+        -- 入口本身就是下落或绳索的出发点时，已到达才能直接进入过渡，不绘制回入口的线。
+        local entry=s.graph.entry
+        local departure=entry and s.graph.nextEdges[entry]
+        local level=departure and s.graph.floors[entry]
+        if departure and departure.kind~="Walk"
+            and (not s.floorId or s.floorId==0 or not level or level==0 or level==s.floorId)
+            and Graph.Reached(nil,feet,s.graph.nodes[entry],math.min(s.arrival,limit),math.min(s.height,config.height)) then
+            s.previous,s.branch,s.bFallback=nil,nil,false
+            return Routing.SetPath(s,Graph.Path(s.graph,entry),1)
+        end
         if Routing.OnTail(s,feet,limit) then
             Routing.SetPath(s,{s.exit,ids={},edges={}},1)
             s.first=2

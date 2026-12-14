@@ -32,14 +32,19 @@ function WorldGuideGraph.ParseEdges(raw, base)
     if base ~= 0 and base ~= 1 then return nil, "invalid_index_base" end
     if not raw or #raw == 0 then return nil, "empty_edges" end
     local edges = {}
-    for order, value in ipairs(raw) do
-        local from, to, suffix = tostring(value):match("^%s*(%d+)%s*>%s*(%d+)%s*(.-)%s*$")
-        if not from then return nil, "invalid_edge:"..order end
+    for row, value in ipairs(raw) do
+        local from, op, to, suffix = tostring(value):match("^%s*(%d+)%s*([<>]+)%s*(%d+)%s*(.-)%s*$")
+        if op~=">" and op~="<" and op~="<>" then return nil, "invalid_edge:"..row end
         local kind = suffix == "" and "Walk" or suffix:match("^@%s*(%a+)$")
-        if not EdgeKinds[kind] then return nil, "invalid_edge_kind:"..order end
+        if not EdgeKinds[kind] or (op=="<>" and kind~="Walk") then return nil, "invalid_edge_kind:"..row end
         from, to = tonumber(from)+1-base, tonumber(to)+1-base
-        if from < 1 or to < 1 then return nil, "invalid_edge_index:"..order end
-        edges[order] = {from=from, to=to, kind=kind, order=order}
+        if from < 1 or to < 1 then return nil, "invalid_edge_index:"..row end
+        if op=="<" then from,to=to,from end
+        -- 编辑器每行只采样一次。反向边和正向边共用采样，行号与内部边序号分开。
+        edges[#edges+1] = {from=from,to=to,kind=kind,order=#edges+1,row=row}
+        if op=="<>" then
+            edges[#edges+1] = {from=to,to=from,kind=kind,order=#edges+1,row=row,bReverse=true}
+        end
     end
     return edges
 end
@@ -137,7 +142,15 @@ function WorldGuideGraph.WithGoals(graph, exitCosts)
             end
         end
     end
-    if not costs[graph.entry] then return nil, "unreachable_goal" end
+    if graph.entry then
+        if not costs[graph.entry] then return nil, "unreachable_goal" end
+    else
+        local bReachable = false
+        for node in pairs(costs) do
+            if #graph.incoming[node]>0 then bReachable=true break end
+        end
+        if not bReachable then return nil,"unreachable_goal" end
+    end
     return {
         nodes=graph.nodes, edges=graph.edges, entry=graph.entry, goal=goal, floors=graph.floors,
         incoming=graph.incoming, outgoing=graph.outgoing, index=graph.index,
@@ -151,10 +164,12 @@ function WorldGuideGraph.WithGoal(graph, goal)
     return WorldGuideGraph.WithGoals(graph, {[goal]=0})
 end
 
-function WorldGuideGraph.Build(nodes, edges, entry, goal, floors)
-    if not nodes or not nodes[entry] then return nil, "invalid_entry" end
+function WorldGuideGraph.Build(nodes, edges, entry, goal, floors, monitor)
+    if not nodes or (entry and not nodes[entry]) then return nil, "invalid_entry" end
     if not nodes[goal] or entry == goal then return nil, "invalid_goal" end
     if not edges or #edges == 0 then return nil, "empty_edges" end
+    local stat = monitor and monitor.links
+    local started = stat and stat.clock()
     local incoming, outgoing, items = {}, {}, {}
     local bSingleChain = true
     for i = 1, #nodes do incoming[i], outgoing[i] = {}, {} end
@@ -176,10 +191,19 @@ function WorldGuideGraph.Build(nodes, edges, entry, goal, floors)
         ins[#ins+1], outs[#outs+1], items[order] = edge, edge, edge
         if #outs > 1 then bSingleChain = false end
     end
-    return WorldGuideGraph.WithGoals({
-        nodes=nodes, edges=edges, entry=entry, floors=floors or {}, index=WorldGuideGraph.BuildIndex(items),
+    if stat then stat:Record(started) end
+    stat = monitor and monitor.index
+    started = stat and stat.clock()
+    local index = WorldGuideGraph.BuildIndex(items)
+    if stat then stat:Record(started) end
+    stat = monitor and monitor.costs
+    started = stat and stat.clock()
+    local graph,reason = WorldGuideGraph.WithGoals({
+        nodes=nodes, edges=edges, entry=entry, floors=floors or {}, index=index,
         incoming=incoming, outgoing=outgoing, bSingleChain=bSingleChain,
     }, {[goal]=0})
+    if stat then stat:Record(started) end
+    return graph,reason
 end
 
 -- 有限高度圆柱与路段。先按高度裁剪 t 的范围，再求水平投影。
@@ -210,7 +234,8 @@ function WorldGuideGraph.SearchEdges(graph,feet,height,floorId,q,radius,bNearest
     local bestSq = radius*radius
     local count,best,bestT,bestZ,bestNode = 0,nil,nil,nil,nil
     local function consider(edge,d,t,z,target)
-        if not d or d>bestSq then return end
+        -- 只有由节点定位起点盒的路线才有 entry。先排除回指入口的候选，再比较最近距离。
+        if target==graph.entry or not d or d>bestSq then return end
         if bNearest then
             if not best or d<bestSq or (d==bestSq and (z<bestZ or
                 (z==bestZ and edge.order<best.order))) then
@@ -260,37 +285,74 @@ function WorldGuideGraph.SearchEdges(graph,feet,height,floorId,q,radius,bNearest
     return count,best
 end
 
--- 接入宽度决定比较哪些路段的剩余代价，候选和最近边回退都必须在本次引导或恢复半径内。
--- q 为会话复用的候选数组。最近候选确定后再比较代价，结果不依赖包围盒树的遍历顺序。
+-- 仅供本模块使用。相同节点由最近边表示，总代价相同时保持选择稳定。
+function WorldGuideGraph.CandidateBefore(a,b)
+    if a.cost~=b.cost then return a.cost<b.cost end
+    if a.d~=b.d then return a.d<b.d end
+    if a.z~=b.z then return a.z<b.z end
+    return a.target<b.target
+end
+
+-- 圆柱外先找最近的路段，再限定第二次查询范围，避免把整张图纳入排序。
 function WorldGuideGraph.SelectEdge(graph,feet,settings,limit,floorId,q,current)
     if limit<=0 then limit=math.huge end
     local radius = math.min(settings.radius,limit)
     local count,nearest = WorldGuideGraph.SearchEdges(graph,feet,settings.height,floorId,q,radius,false)
-    if count==0 then
+    local bFallback = count==0
+    if bFallback then
         if radius==limit then return nil,nil,limit*limit,true end
-        local edge,target,d = WorldGuideGraph.SearchEdges(graph,feet,settings.height,floorId,q,limit,true)
-        return edge,target,d,true
+        local edge,_,d = WorldGuideGraph.SearchEdges(graph,feet,settings.height,floorId,q,limit,true)
+        if not edge then return nil,nil,d,true end
+        radius=math.min(limit,math.sqrt(d)+(settings.margin or math.sqrt(settings.marginSq))+0.001)
+        count,nearest=WorldGuideGraph.SearchEdges(graph,feet,settings.height,floorId,q,radius,false)
+        if count==0 then return nil,nil,d,true end
     end
-    local best,active
     local nearestSq = q[nearest].d
+    local byNode,list = q.byNode or {},q.list or {}
+    q.byNode,q.list=byNode,list
+    for id in pairs(byNode) do byNode[id]=nil end
+    for i=#list,1,-1 do list[i]=nil end
+    local active
     for i=1,count do
         local c = q[i]
-        local delta = 1.0*c.d-nearestSq-settings.marginSq
+        local delta = c.d-nearestSq-settings.marginSq
         if delta<=0 or delta*delta<=4.0*settings.marginSq*nearestSq then
-            local edge = c.edge
-            c.cost = graph.costs[c.target]
-            if edge.kind=="Walk" then c.cost = c.cost+(1-c.t)*edge.length end
-            if edge==current then active=c end
-            if not best or c.cost<best.cost or (c.cost==best.cost and
-                (c.d<best.d or (c.d==best.d and (c.z<best.z or
-                (c.z==best.z and edge.order<best.edge.order))))) then best=c end
+            local prev=byNode[c.target]
+            if not prev then
+                c.slot=#list+1
+                list[c.slot],byNode[c.target]=c,c
+            elseif c.edge==current or (prev.edge~=current and (c.d<prev.d or
+                (c.d==prev.d and (c.z<prev.z or (c.z==prev.z and c.edge.order<prev.edge.order))))) then
+                c.slot=prev.slot
+                list[c.slot],byNode[c.target]=c,c
+            end
+            if c.edge==current then active=c end
         end
     end
-    if active and active.cost-best.cost<settings.advantage then best=active end
-    return best.edge,best.target,best.d,false
+    if #list==1 then
+        local only=list[1]
+        return only.edge,only.target,only.d,bFallback
+    end
+    local best
+    for _,c in ipairs(list) do
+        c.cost=graph.costs[c.target]+WorldGuideGraph.Distance(feet,graph.nodes[c.target])
+        if not best or WorldGuideGraph.CandidateBefore(c,best) then best=c end
+    end
+    if settings.blocked then
+        table.sort(list,WorldGuideGraph.CandidateBefore)
+        -- 最后一个有效节点直接兜底。已被挡住的方向不能被切换优势重新选中。
+        best=list[#list]
+        for i=1,#list-1 do
+            local c=list[i]
+            if not settings.blocked(feet,graph.nodes[c.target]) then best=c break end
+        end
+    elseif active and active.cost-best.cost<settings.advantage then
+        best=active
+    end
+    return best.edge,best.target,best.d,bFallback
 end
 
--- path[i] 保持坐标数组兼容。ids[i] 是节点号，edges[i] 表示 i 到 i+1。
+-- path[i] 为坐标，ids[i] 为节点号，edges[i] 表示 i 到 i+1。
 function WorldGuideGraph.Path(graph, first)
     if not graph.costs[first] then return nil end
     local path = {ids={}, edges={}}
