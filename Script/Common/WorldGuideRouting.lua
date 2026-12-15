@@ -209,7 +209,7 @@ function Routing.Update(s,feet,now,limit)
     if bDirect then
         if not s.bDirect or not s.path then
             if s.bTraceGoal and r.bEnableGuideLog then
-                print(string.format("[WorldGuide] %s %s distanceSq=%.1f",
+                ugcprint(string.format("[WorldGuide] %s %s distanceSq=%.1f",
                     tostring(r.RegisteredGuideId or r.GuideId),bDirectFallback and "direct_fallback" or "direct",
                     Graph.DistanceXYSq(feet,s.goal)))
             end
@@ -306,7 +306,7 @@ function Routing.UpdateGraph(s,feet,now,limit)
     local fa,fb=s.graph.floors[edge.from],s.graph.floors[edge.to]
     if fa and fa==fb then s.floorId=fa end
     if r.bEnableGuideLog and (not current or edge~=current) then
-        print(string.format("[WorldGuide] %s %s edge=%d target=%d distanceSq=%.1f",
+        ugcprint(string.format("[WorldGuide] %s %s edge=%d target=%d distanceSq=%.1f",
             tostring(r.RegisteredGuideId or r.GuideId),bFallback and "nearest" or "cylinder",
             edge.order,target-(r.RouteDataVersion==2 and 1 or 0),d))
     end

@@ -21,7 +21,7 @@ function BP_NewPlayerGuide:ReceiveBeginPlay()
     if not UE.IsValid(self.TargetTerrain) or not UE.IsValid(self.TargetArea)
         or not UE.IsValid(self.TreasureRoute) or not UE.IsValid(self.ReturnRoute)
         or self.TreasureRoute == self.ReturnRoute then
-        print("[NewPlayerGuide] invalid_scene_references")
+        ugcprint("[NewPlayerGuide] invalid_scene_references")
         return
     end
     game.NewPlayerGuide = self
@@ -45,7 +45,7 @@ function BP_NewPlayerGuide:ReceiveBeginPlay()
         end
     end
     if #self.Spawns == 0 then
-        print("[NewPlayerGuide] spawn_not_in_target_area")
+        ugcprint("[NewPlayerGuide] spawn_not_in_target_area")
         game.NewPlayerGuide = nil
         return
     end
@@ -212,7 +212,7 @@ function BP_NewPlayerGuide:Publish(s,goal,ropeRadius)
         and old.pawn == pawn then return end
     s.ctrl.NewPlayerGuideState = {step=s.step,x=x,y=y,z=z,ropeRadius=ropeRadius,respawnRevision=s.respawnRevision,pawn=pawn}
     if self.bLogTutorial then
-        print(string.format("[NewPlayerGuide] player=%s step=%d target=%s rope=%s",
+        ugcprint(string.format("[NewPlayerGuide] player=%s step=%d target=%s rope=%s",
             tostring(s.key),s.step,goal and string.format("%.0f,%.0f,%.0f",x,y,z) or "none",tostring(s.serial)))
     end
 end

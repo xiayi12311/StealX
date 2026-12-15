@@ -327,6 +327,15 @@ function YX_RPCComponent:S2C_RunningStep(StepPanelSpeed)
     PlayerState.RunningMachineStepDelegate:Broadcast(StepPanelSpeed)
 end
 
+-- S2C 每组力量训练结算的纯表现通知，复用训练步数委托。
+function YX_RPCComponent:RPC_StrengthTrainingStep(Amount)
+    if UGCGameSystem.IsServer() then return end
+    local PlayerState = UGCGameSystem.GetLocalPlayerState()
+    if not UE.IsValid(PlayerState) or not PlayerState.RunningMachineStepDelegate then return end
+
+    PlayerState.RunningMachineStepDelegate:Broadcast(Amount, true)
+end
+
 -- S2C：开始/停止跑步状态变化（可靠）：供 UI 切换按钮状态
 function YX_RPCComponent:S2C_RunningState(bRunning)
     if UGCGameSystem.IsServer() then return end -- 仅客户端执行

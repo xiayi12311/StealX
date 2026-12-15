@@ -139,7 +139,7 @@ function BP_SdfTerrain:OnSdfPawnEntered(box, pawn, otherComponent, bodyIndex, bF
     local bCreated, reason, actor = Rope.Create(self,pawn,ropeContact,transform,extent)
     if bCreated then NewGuide.Notify("rope",actor,owner) end
     if not bCreated then
-        print(string.format("[SdfRopeSpawn] player=%d result=%s",owner,reason or "rejected"))
+        ugcprint(string.format("[SdfRopeSpawn] player=%d result=%s",owner,reason or "rejected"))
     end
 end
 
@@ -207,7 +207,7 @@ function BP_SdfTerrain:PublishSdfChanges(state)
     if earlyFirst then Runtime.LogSync(self, "server_early_publish", earlyFirst, earlyLast) end
     if firstIndex and Runtime.IsSyncTimingEnabled(self) then
         Runtime.LogSync(self, "server_snapshot_send", math.min(firstIndex,lastIndex), lastIndex)
-        print(string.format("[SdfSyncWindow] head=%d first=%d bytes=%d",lastIndex,firstIndex,#self.SdfEditSnapshot))
+        ugcprint(string.format("[SdfSyncWindow] head=%d first=%d bytes=%d",lastIndex,firstIndex,#self.SdfEditSnapshot))
     end
 end
 
@@ -215,7 +215,7 @@ function BP_SdfTerrain:GetSdfHistoryPage(first, offset)
     if not UGCGameSystem.IsServer() or not self:HasAuthority() or not self.SdfRuntime then return end
     local packet = Runtime.BuildHistoryPage(self.SdfRuntime, first, offset)
     if packet and Runtime.IsSyncTimingEnabled(self) then
-        print(string.format("[SdfSyncPage] event=server_send first=%d offset=%d bytes=%d", first, offset, #packet))
+        ugcprint(string.format("[SdfSyncPage] event=server_send first=%d offset=%d bytes=%d", first, offset, #packet))
     end
     return packet
 end
@@ -236,7 +236,7 @@ function BP_SdfTerrain:RequestSdfHistory(state)
     if not UE.IsValid(controller) then return end
     state.nextHistoryRequestAt = now + historyRequestInterval
     if Runtime.IsSyncTimingEnabled(self) then
-        print(string.format("[SdfSyncPage] event=client_request first=%d offset=%d", index, offset))
+        ugcprint(string.format("[SdfSyncPage] event=client_request first=%d offset=%d", index, offset))
     end
     UnrealNetwork.CallUnrealRPC(controller, controller, "RPC_RequestSdfHistory", self, index, offset)
 end
@@ -375,7 +375,7 @@ function BP_SdfTerrain:ApplySdfTerrainHit(point, normal, swing, vertexDamage, br
         return brush:ApplyToTerrain(self, point, normal, multiplier, swing, vertexDamage, profile)
     end
     if not state.bBrushReported then
-        print("[SdfTerrain] BP_SdfBrush is missing or not bound to its Lua script")
+        ugcprint("[SdfTerrain] BP_SdfBrush is missing or not bound to its Lua script")
         state.bBrushReported = true
     end
     return false,"brush_unavailable"
@@ -455,8 +455,10 @@ function BP_SdfTerrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, no
     -- 队列只保存本次参数，装备和属性的后续变化留给下一次命中。
     digSettings = digSettings or Runtime.ResolveWeaponDigSettings(shovel, 1)
     local state = self.SdfRuntime
-    local vertexDamage = state.vertexMaxHealth and digSettings.vertexDamage
-    local brushMultiplier = state.brushRadiusMultiplier * digSettings.brushMultiplier
+    local strengthSettings = Runtime.ResolveStrengthDigSettings(attacker)
+    local vertexDamage = state.vertexMaxHealth
+        and math.min(state.vertexMaxHealth, digSettings.vertexDamage * strengthSettings.damageMultiplier)
+    local brushMultiplier = state.brushRadiusMultiplier * digSettings.brushMultiplier * strengthSettings.brushMultiplier
     profile = state.bEnableSdfTiming and Runtime.NewTiming(self, "authority", state.timingOptions, profile) or nil
     if profile then
         profile.swing = swing

@@ -282,7 +282,7 @@ function Completion.Commit(route, pawn, runId, bCheckPosition)
         end
     end
     source.WorldGuideCompletionCache.payload = payload
-    print(string.format("[WorldGuide] goal_completed key=%s player=%s run=%d",
+    ugcprint(string.format("[WorldGuide] goal_completed key=%s player=%s run=%d",
         key, tostring(UGCGameSystem.GetPlayerKeyByPlayerPawn(pawn)), runId))
     return true
 end

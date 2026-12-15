@@ -1,6 +1,7 @@
 local Grid = UGCGameSystem.UGCRequire("Script.Common.SdfTerrainGrid")
 local Surface = UGCGameSystem.UGCRequire("Script.Common.SdfTerrainSurface")
 local Mesh = UGCGameSystem.UGCRequire("Script.Common.VoxelMineMesh")
+local StrengthValue = UGCGameSystem.UGCRequire("Script.Blueprint.YXBlueprint.RunningMachine.StrengthValue")
 local Runtime = {}
 
 local chunkPath = "Asset/Blueprint/Voxel/BP_VoxelChunk_Mesh.BP_VoxelChunk_Mesh_C"
@@ -28,6 +29,13 @@ local modeTime, modeFrames = 1, 2
 local defaultBrushRadiusCm = 70
 local frameEstimateStepMs = 2.5
 local defaultVertexDamage = 1
+
+-- 临时测试档位，按最低力量从高到低排列。
+local strengthDigTiers = {
+    {minimum = "20", damageMultiplier = 3, brushMultiplier = 1.5},
+    {minimum = "10", damageMultiplier = 2, brushMultiplier = 1.25},
+    {minimum = "0", damageMultiplier = 1, brushMultiplier = 1},
+}
 local syncPacketLimit = 800
 local syncBodyLimit = syncPacketLimit - 64
 
@@ -501,6 +509,18 @@ function Runtime.ResolveWeaponDigSettings(weapon, abilityLevel)
     return {vertexDamage=damage or defaultVertexDamage, brushMultiplier=multiplier or 1}
 end
 
+function Runtime.ResolveStrengthDigSettings(attacker)
+    if not UGCGameSystem.IsServer() then return end
+
+    local playerState = UGCGameSystem.GetPlayerStateByPlayerPawn(attacker)
+    if UE.IsValid(playerState) and playerState.bStrengthLoaded then
+        for _, settings in ipairs(strengthDigTiers) do
+            if StrengthValue.IsAtLeast(playerState.PlayerStrength, settings.minimum) then return settings end
+        end
+    end
+    return strengthDigTiers[#strengthDigTiers]
+end
+
 -- 记录权威端本次使用的保护范围，供客户端按相同条件回放。
 function Runtime.ApplyGridEdit(state, operation, profile)
     local protection = operation.protection
@@ -533,7 +553,7 @@ function Runtime.ApplyGridEdit(state, operation, profile)
             local result = edit.changedSamples > 0 and "samples_changed"
                 or (edit.damagedSamples > 0 and "health_damaged")
                 or (edit.protectedWrites > 0 and "protected" or "no_sample_change")
-            print(string.format("[SdfMelee] swing=%s result=%s samples=%d protected_writes=%d damaged_samples=%d",
+            ugcprint(string.format("[SdfMelee] swing=%s result=%s samples=%d protected_writes=%d damaged_samples=%d",
                 operation.swing,result,edit.changedSamples,edit.protectedWrites,edit.damagedSamples))
         end
     end
@@ -739,7 +759,7 @@ function Runtime.ReportMeshSections(terrainName, side, profile)
                     section.create * 1000, section.prepare * 1000, section.triangles, section.vertices)
             end
         end
-        print(string.format("[SdfMeshSections] terrain=%s side=%s seq=%d chunk=%d total_ms=%.3f render_prepare_ms=%.3f sections=%s",
+        ugcprint(string.format("[SdfMeshSections] terrain=%s side=%s seq=%d chunk=%d total_ms=%.3f render_prepare_ms=%.3f sections=%s",
             terrainName, side, profile.lastSeq or 0, chunk.key, chunk.total * 1000,
             (chunk.renderPrepare or 0) * 1000, table.concat(sections, ",")))
     end
@@ -776,11 +796,11 @@ function Runtime.ReportTiming(state, profile, frames)
     local terrainName = UGCObjectUtility.GetObjectName(state.actor)
     local side = state.bIsServer and "server" or "client"
     if profile.bSchedule then
-        print(string.format("[SdfSchedule] terrain=%s side=%s source=%s seq=%d frames=%d timer_arms=%d budget_yields=%d over_budget_frames=%d",
+        ugcprint(string.format("[SdfSchedule] terrain=%s side=%s source=%s seq=%d frames=%d timer_arms=%d budget_yields=%d over_budget_frames=%d",
             terrainName, side, profile.source, profile.lastSeq or 0, frames,
             counts.timerArms or 0, counts.budgetYields or 0, counts.overBudgetFrames or 0))
     end
-    print(string.format(
+    ugcprint(string.format(
         "[SdfTimingDetail] terrain=%s side=%s source=%s swing=%s first_seq=%d seq=%d frames=%d samples=%d damaged_samples=%d protected_writes=%d chunks=%d triangles=%d visited_cells=%d surface_cells=%d rebuilt_triangles=%d %s",
         terrainName, side, profile.source, profile.swing or "-", profile.firstSeq or 0, profile.lastSeq or 0, frames,
         profile.samples, profile.damaged, profile.protected, profile.chunks, profile.triangles,
@@ -793,7 +813,7 @@ function Runtime.ReportSurfaceTiming(state, profile)
     local side = state.bIsServer and "server" or "client"
     local counts, phases = profile.counts, profile.values
     local lastSeq = profile.lastSeq or 0
-    print(string.format(
+    ugcprint(string.format(
         "[SdfSurfaceTiming] terrain=%s side=%s source=%s seq=%d fixed_cells=%d mixed_cells=%d zero_cells=%d zero_fallback_cells=%d zero_endpoint_vertices=%d zero_thickness_candidates=%d zero_thickness_rejected=%d alternating_cells=%d alternating_faces=%d mask_cache_hits=%d fixed_reused_cells=%d isolated_zero_cells=%d zero_template_cells=%d candidate_cells=%d rebuilt_triangles=%d class_changed_samples=%d flat_plane_cells=%d seeded_top_cells=%d seeded_bottom_cells=%d extract_cache_prep_ms=%.3f extract_cells_ms=%.3f extract_assembly_ms=%.3f",
         terrainName, side, profile.source, lastSeq,
         counts.fixedCells or 0, counts.mixedCells or 0, counts.zeroCells or 0, counts.zeroFallbackCells or 0,
@@ -804,7 +824,7 @@ function Runtime.ReportSurfaceTiming(state, profile)
         (phases.extract_cache_prep or 0) * 1000, (phases.extract_cells or 0) * 1000, (phases.extract_assembly or 0) * 1000))
     local zero = profile.zeroSamples
     if zero then
-        print(string.format("[SdfZeroFallbackTiming] terrain=%s side=%s source=%s first_seq=%d seq=%d edge_hits=%d edge_misses=%d gradient_recomputes=%d %s %s %s",
+        ugcprint(string.format("[SdfZeroFallbackTiming] terrain=%s side=%s source=%s first_seq=%d seq=%d edge_hits=%d edge_misses=%d gradient_recomputes=%d %s %s %s",
             terrainName, side, profile.source, profile.firstSeq or 0, lastSeq,
             counts.zeroEdgeHits or 0, counts.zeroEdgeMisses or 0, counts.zeroGradientRecomputes or 0,
             Runtime.FormatSurfaceCellTiming("zero_fallback", zero.total),
@@ -813,7 +833,7 @@ function Runtime.ReportSurfaceTiming(state, profile)
         Runtime.ReportZeroMasks(terrainName,side,lastSeq,zero.masks)
     end
     if profile.fixedSamples then
-        print(string.format("[SdfFixedTemplateTiming] terrain=%s side=%s source=%s first_seq=%d seq=%d vertex_hits=%d new_vertices=%d triangles=%d %s",
+        ugcprint(string.format("[SdfFixedTemplateTiming] terrain=%s side=%s source=%s first_seq=%d seq=%d vertex_hits=%d new_vertices=%d triangles=%d %s",
             terrainName, side, profile.source, profile.firstSeq or 0, lastSeq,
             counts.fixedVertexHits or 0, counts.fixedNewVertices or 0, counts.fixedTriangles or 0,
             Runtime.FormatSurfaceCellTiming("fixed", profile.fixedSamples)))
@@ -832,7 +852,7 @@ function Runtime.ReportZeroMasks(terrainName, side, seq, masks)
             local row = masks[key]
             values[#values+1] = string.format("%04X:%d:%d:%.3f",key,row.cells,row.samples,row.seconds*1000)
         end
-        print(string.format("[SdfZeroMaskTiming] terrain=%s side=%s seq=%d masks_key_cells_samples_ms=%s",
+        ugcprint(string.format("[SdfZeroMaskTiming] terrain=%s side=%s seq=%d masks_key_cells_samples_ms=%s",
             terrainName,side,seq,table.concat(values,",")))
     end
 end
@@ -842,7 +862,7 @@ function Runtime.LogSync(actor, event, firstIndex, lastIndex)
     if not Runtime.IsSyncTimingEnabled(actor) then return end
     local gameState = UGCGameSystem.GetGameState()
     local serverWorldMs = UE.IsValid(gameState) and gameState:GetServerWorldTimeSeconds() * 1000 or -1
-    print(string.format("[SdfTiming] terrain=%s event=%s seq=%d first_seq=%d server_world_ms=%.3f",
+    ugcprint(string.format("[SdfTiming] terrain=%s event=%s seq=%d first_seq=%d server_world_ms=%.3f",
         UGCObjectUtility.GetObjectName(actor), event, lastIndex, firstIndex, serverWorldMs))
 end
 
@@ -899,7 +919,7 @@ function Runtime.CalibrateFrameSchedule(state)
     local sliceMs = math.max(frameEstimateStepMs, math.ceil(rawSliceMs / frameEstimateStepMs) * frameEstimateStepMs)
     schedule.frameEstimateSeconds = sliceMs / 1000
     if state.bEnableSdfTiming and state.timingOptions.bSchedule then
-        print(string.format("[SdfTerrain] frame calibration frames=%d radius_cm=%.3f chunks=%d estimated_total_ms=%.3f estimated_frame_ms=%.3f",
+        ugcprint(string.format("[SdfTerrain] frame calibration frames=%d radius_cm=%.3f chunks=%d estimated_total_ms=%.3f estimated_frame_ms=%.3f",
             schedule.frameCount, radiusCm, #edit.chunks, totalSeconds * 1000, sliceMs))
     end
 end
@@ -914,7 +934,7 @@ function Runtime.CompleteWork(state, job)
     else
         Runtime.CommitHit(state, job.operations[1])
         if job.profile and job.profile.bSchedule then
-            print(string.format("[SdfTerrain] cut samples=%d chunks=%d triangles=%d radius_cm=%.3f work_frames=%d mode=%d",
+            ugcprint(string.format("[SdfTerrain] cut samples=%d chunks=%d triangles=%d radius_cm=%.3f work_frames=%d mode=%d",
                 job.samples, #job.dirty, job.triangles, job.worldRadius, job.frames, schedule.mode))
         end
     end
@@ -1110,7 +1130,7 @@ function Runtime.RunPreparedHit(state, operation, worldRadius)
     if profile then
         if profile.bSchedule then
             Runtime.CountWorkFrame(profile, profile.firstWorkAt)
-            print(string.format("[SdfTerrain] cut samples=%d chunks=%d triangles=%d radius_cm=%.3f",
+            ugcprint(string.format("[SdfTerrain] cut samples=%d chunks=%d triangles=%d radius_cm=%.3f",
                 samples, chunks, triangles, worldRadius))
         end
         Runtime.ReportTiming(state, profile, 1)

@@ -5,6 +5,7 @@
 ---@field TextBlock_CurSpeedScale UTextBlock
 --Edit Below--
 local BPWidget_CurSpeed = { bInitDoOnce = false }
+local StrengthValue = UGCGameSystem.UGCRequire("Script.Blueprint.YXBlueprint.RunningMachine.StrengthValue")
 -- 速度倍率的兜底刷新间隔（秒）
 -- 属性变化事件不一定都收得到：复活换了 Pawn 后旧委托就失效了，GM 改值也不保证每条都通知到客户端，
 -- 低频轮询保证文字始终跟着真实数值
@@ -18,12 +19,8 @@ local function FormatPanelSpeed(Value)
     return tostring(math.floor(Num + 0.5))
 end
 function BPWidget_CurSpeed:Construct()
-    local PlayerState = UGCGameSystem.GetLocalPlayerState()
-    if PlayerState == nil then
-        return
-    end
-    self.BindRetryCount = 0
     self.LastSpeedText = nil
+    self.LastStrengthValue = nil
     self.LastScaleText = nil
     self.LastAccelText = nil
     self:BindSpeedDelegate()
@@ -33,17 +30,9 @@ function BPWidget_CurSpeed:Construct()
         self:RebindIfPawnChanged()
         self:RefreshSpeed()
     end, true)
-    -- 这两个委托是类级的，生命周期比控件长：Destruct 时必须解绑，否则控件重建后会重复触发
-    self.BoundPlayerState = PlayerState
-    PlayerState.RunningMachineStepDelegate:Add(self.OnRunningStep, self)
-    PlayerState.RunningMachineStateDelegate:Add(self.OnRunningStateChanged, self)
 end
 function BPWidget_CurSpeed:Destruct()
-    if self.BoundPlayerState ~= nil and UGCObjectUtility.IsObjectValid(self.BoundPlayerState) then
-        self.BoundPlayerState.RunningMachineStepDelegate:Remove(self.OnRunningStep, self)
-        self.BoundPlayerState.RunningMachineStateDelegate:Remove(self.OnRunningStateChanged, self)
-    end
-    self.BoundPlayerState = nil
+    self:BindPlayerState(nil)
     if self.RefreshTimer ~= nil then
         UGCTimerUtility.RemoveLuaTimer(self.RefreshTimer)
         self.RefreshTimer = nil
@@ -86,12 +75,44 @@ function BPWidget_CurSpeed:GetMaxAcceleration()
     end
     return tonumber(Movement.MaxAcceleration)
 end
+-- 仅本控件使用。切换 PlayerState 时先显示当前值，再订阅后续同步。
+function BPWidget_CurSpeed:BindPlayerState(PlayerState)
+    local Previous = self.BoundPlayerState
+    if Previous == PlayerState then return end
+    if UE.IsValid(Previous) then
+        Previous.RunningMachineStepDelegate:Remove(self.OnRunningStep, self)
+        Previous.RunningMachineStateDelegate:Remove(self.OnRunningStateChanged, self)
+        if Previous.StrengthChangedDelegate then
+            Previous.StrengthChangedDelegate:Remove(self.RefreshStrength, self)
+        end
+    end
+    self.BoundPlayerState = PlayerState
+    if not UE.IsValid(PlayerState) then return end
+
+    self:RefreshStrength(PlayerState.PlayerStrength)
+    PlayerState.RunningMachineStepDelegate:Add(self.OnRunningStep, self)
+    PlayerState.RunningMachineStateDelegate:Add(self.OnRunningStateChanged, self)
+    if PlayerState.StrengthChangedDelegate then
+        PlayerState.StrengthChangedDelegate:Add(self.RefreshStrength, self)
+    end
+end
+
+-- 仅本控件使用。轮询兼容 PlayerState 晚到及 Listen Server。
+function BPWidget_CurSpeed:RefreshStrength(Value)
+    if not UE.IsValid(self.TextBlock_CurStrength) or self.LastStrengthValue == Value then return end
+    self.LastStrengthValue = Value
+    self.TextBlock_CurStrength:SetText("力量：" .. StrengthValue.Compact(Value))
+end
+
 -- 刷新显示：数值没变时不重复 SetText
 function BPWidget_CurSpeed:RefreshSpeed()
     local PlayerState = UGCGameSystem.GetLocalPlayerState()
-    if PlayerState == nil then
+    if not UE.IsValid(PlayerState) then
+        self:BindPlayerState(nil)
         return
     end
+    self:BindPlayerState(PlayerState)
+    self:RefreshStrength(PlayerState.PlayerStrength)
     -- TextBlock_CurSpeed 显示面板速度：服务端已写进 PlayerPanelSpeed（复制属性），这里取整显示
     -- 不用 "%.0f"：它是银行家舍入（100.5→100、102.5→102），显示反直觉；这里显式四舍五入
     local PanelText = FormatPanelSpeed(PlayerState.PlayerPanelSpeed)
@@ -132,14 +153,6 @@ function BPWidget_CurSpeed:BindSpeedDelegate()
         self.ScaleDelegate = UGCAttributeSystem.AddGameAttributeChangedDelegate(PlayerPawn, SpeedScaleAttrName, function()
             self:RefreshSpeed()
         end)
-    else
-        -- Construct时Pawn可能还没生成，延迟重试（最多10次）
-        if self.BindRetryCount < 10 then
-            self.BindRetryCount = self.BindRetryCount + 1
-            UGCTimerUtility.CreateLuaTimer(1, function()
-                self:BindSpeedDelegate()
-            end, false)
-        end
     end
 end
 function BPWidget_CurSpeed:UnbindSpeedDelegate()
@@ -150,22 +163,30 @@ function BPWidget_CurSpeed:UnbindSpeedDelegate()
     self.ScaleDelegate = nil
 end
 -- 服务端每走一步通知一次：步频由服务端决定，客户端只负责表现（飘字 + 抖动），不再自己起计时器
--- StepPanelSpeed 是本步增加的面板速度（绝对值）；实际倍率由服务端按分段对数公式推算
-function BPWidget_CurSpeed:OnRunningStep(StepPanelSpeed)
+-- 读档只刷新总值。这里仅处理服务端确认的单次训练增量。
+function BPWidget_CurSpeed:OnRunningStep(Amount, bStrength)
     local PlayerController = UGCGameSystem.GetLocalPlayerController()
     if PlayerController == nil or PlayerController.YXFloatTextComponent == nil then
         return
     end
-    -- 飘字显示面板速度增量：所见即所得，面板速度涨多少就显示多少
-    local Delta = tonumber(StepPanelSpeed) or 0
     local DeltaText
-    if Delta >= 1 then
-        DeltaText = FormatPanelSpeed(Delta)
+    if bStrength then
+        local Exact = StrengthValue.Normalize(Amount)
+        if not Exact or Exact == "0" then return end
+        DeltaText = StrengthValue.Compact(Exact) .. " 力量"
     else
-        DeltaText = string.format("%." .. DisplayDecimals .. "f", Delta)
+        local Delta = tonumber(Amount) or 0
+        if Delta >= 1 then
+            DeltaText = FormatPanelSpeed(Delta)
+        else
+            DeltaText = string.format("%." .. DisplayDecimals .. "f", Delta)
+        end
+        DeltaText = DeltaText .. " 面板速度"
     end
-    PlayerController.YXFloatTextComponent:ShowFloatText(" +" .. DeltaText .. " 面板速度")
-    self:PlayAnimation(self.NewAnimation_1, 0, 1, EUMGSequencePlayMode.Forward, 1)
+    PlayerController.YXFloatTextComponent:ShowFloatText(" +" .. DeltaText)
+    if not bStrength then
+        self:PlayAnimation(self.NewAnimation_1, 0, 1, EUMGSequencePlayMode.Forward, 1)
+    end
     self:RefreshSpeed()
 end
 -- 开始/停止跑步：目前只刷新显示（按钮状态由交互按钮 UI 自己处理）

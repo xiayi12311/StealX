@@ -168,7 +168,7 @@ function Crowd:ReceiveBeginPlay()
     local MeshClass = UE.LoadClass("/Script/Engine.SkeletalMeshComponent")
     if not UE.IsValid(BodyTemplate) or not UE.IsValid(MeshClass) then
         self:SetActorTickEnabled(false)
-        print("[CrowdDissolve] Cannot resolve the body material or skeletal mesh class")
+        ugcprint("[CrowdDissolve] Cannot resolve the body material or skeletal mesh class")
         return
     end
 
@@ -181,13 +181,13 @@ function Crowd:ReceiveBeginPlay()
                 Targets[#Targets + 1] = Target
                 SlotCount = SlotCount + #Target.Slots
             else
-                print(string.format("[CrowdDissolve] %s: %s", UE.GetName(Mesh), Reason))
+                ugcprint(string.format("[CrowdDissolve] %s: %s", UE.GetName(Mesh), Reason))
             end
         end
     end
     if #Targets == 0 then
         self:SetActorTickEnabled(false)
-        print("[CrowdDissolve] No tagged skeletal meshes are ready")
+        ugcprint("[CrowdDissolve] No tagged skeletal meshes are ready")
         return
     end
 
@@ -204,7 +204,7 @@ function Crowd:ReceiveBeginPlay()
         end
     end
     self:SetActorTickEnabled(true)
-    print(string.format("[CrowdDissolve] Masked preview started with %d meshes and %d slots", #Targets, SlotCount))
+    ugcprint(string.format("[CrowdDissolve] Masked preview started with %d meshes and %d slots", #Targets, SlotCount))
 end
 
 function Crowd:ReceiveTick(DeltaSeconds)
