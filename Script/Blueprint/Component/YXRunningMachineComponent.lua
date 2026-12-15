@@ -418,7 +418,7 @@ end
 ---@return string Key 列表文本，没有玩家在跑时返回空串
 local function CollectRunningPlayerKeys()
     local Keys = {}
-    for _, PC in pairs(UGCGameSystem.GetAllPlayerController() or {}) do
+    for _, PC in pairs(UGCGameSystem.GetAllPlayerController(false) or {}) do
         local Comp = PC.YXRunningMachineComponent
         if Comp ~= nil and Comp.ActiveMachine ~= nil then
             local Key = UGCGameSystem.GetPlayerKeyByPlayerController(PC)

@@ -1,4 +1,10 @@
 ---@class Crowd_C:AActor
+---@field Position_05 USceneComponent
+---@field Position_04 USceneComponent
+---@field Position_03 USceneComponent
+---@field Position_02 USceneComponent
+---@field Position_01 USceneComponent
+---@field ChildActor UChildActorComponent
 ---@field SkeletalMesh4 USkeletalMeshComponent
 ---@field SkeletalMesh3 USkeletalMeshComponent
 ---@field SkeletalMesh2 USkeletalMeshComponent

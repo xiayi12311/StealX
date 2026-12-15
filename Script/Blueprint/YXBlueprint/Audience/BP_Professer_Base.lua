@@ -37,7 +37,7 @@ function BP_Professer_Base:HasLocalPlayerOnThisEnd()
 
     -- 服务端不能调 GetLocalPlayerController（客户端专属，会刷 API 环境错误警告）：
     -- 遍历所有 PC，找 Listen Server 主机自己的那个
-    local Controllers = UGCGameSystem.GetAllPlayerController()
+    local Controllers = UGCGameSystem.GetAllPlayerController(false)
     if Controllers == nil then
         return false
     end
@@ -73,7 +73,7 @@ function BP_Professer_Base:GetLocalPawnLocation()
     end
 
     -- 服务端（Listen Server 主机）：遍历所有 PC 找本地那个，再按 PlayerKey 查 Pawn
-    local Controllers = UGCGameSystem.GetAllPlayerController()
+    local Controllers = UGCGameSystem.GetAllPlayerController(false)
     if Controllers == nil then
         return nil
     end

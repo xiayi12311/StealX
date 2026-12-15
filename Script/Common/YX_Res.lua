@@ -311,9 +311,9 @@ function YX_Res.GetAsync(RowKey, Key, Callback, CallbackSelf)
 
     local bAccepted = false
     if Info.IsClass then
-        bAccepted = UGCObjectUtility.AsyncLoadClass(Info.Path, OnLoaded)
+        bAccepted = UGCObjectUtility.AsyncLoadClass(Info.Path, OnLoaded, nil)
     else
-        bAccepted = UGCObjectUtility.AsyncLoadObject(Info.Path, OnLoaded)
+        bAccepted = UGCObjectUtility.AsyncLoadObject(Info.Path, OnLoaded, nil)
     end
     if not bAccepted then
         RowWaiting[Key] = nil

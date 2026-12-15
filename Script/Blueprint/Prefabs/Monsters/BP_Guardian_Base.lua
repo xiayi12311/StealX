@@ -567,6 +567,7 @@ end
 
 -- 仅服务端：到顶后找可行走落点并传送，绳索保留到区域刷新。
 function BP_Guardian_Base:CompleteSdfRopeRise(rise)
+    if not UGCGameSystem.IsServer() then return end
     local landing, reason = Rope.FindLanding(rise.rope, self)
     if landing then
         UGCActorComponentUtility.SetActorLocation(self, Vector.New(landing.X, landing.Y,

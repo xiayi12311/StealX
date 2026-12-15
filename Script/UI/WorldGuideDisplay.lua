@@ -220,6 +220,7 @@ function Display.RefreshGoal(s,now)
 end
 
 function Display.Draw(s,feet,now)
+    if UGCGameSystem.IsServer() then return end
     local r = s.route
     if r.bShowDebugRoute and s.graph and now >= (s.nextDebug or 0) then
         s.nextDebug = now+0.5

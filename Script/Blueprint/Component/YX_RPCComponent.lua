@@ -346,7 +346,7 @@ local function ShouldPlayAnimOnThisEnd()
         return true
     end
 
-    for _, PC in pairs(UGCGameSystem.GetAllPlayerController() or {}) do
+    for _, PC in pairs(UGCGameSystem.GetAllPlayerController(false) or {}) do
         if UGCPlayerControllerSystem.IsLocalController(PC) then
             return true
         end

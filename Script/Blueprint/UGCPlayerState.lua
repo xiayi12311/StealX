@@ -161,6 +161,7 @@ end
 
 -- 版本不符（含新玩家）时整表覆盖成只含版本键的新表，旧键不可追溯
 function UGCPlayerState:InitArchive()
+    if not UGCGameSystem.IsServer() then return false end
     local UID = self:GetArchiveUID()
     if UID == nil then return false end
     local Data = UGCPlayerStateSystem.GetPlayerArchiveData(UID)
@@ -174,6 +175,7 @@ end
 
 -- 档案未回填时先等待，避免把「还没传到」当成「新玩家」覆盖真实存档；超时只停轮询、不强制放行
 function UGCPlayerState:InitArchiveWhenReady(Elapsed)
+    if not UGCGameSystem.IsServer() then return end
     if self.bArchiveInited then return end
     Elapsed = Elapsed or 0
     if self:IsArchiveReady() then
