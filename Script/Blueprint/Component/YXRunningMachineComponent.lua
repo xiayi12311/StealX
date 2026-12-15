@@ -1,5 +1,6 @@
 ---@class YXRunningMachineComponent_C:ActorComponent
 --Edit Below--
+local YXRunningMachineComponent = {}
 -- 跑步机组件（挂在 PlayerController 上，每个玩家一份）
 -- 作用：永久增加玩家的面板速度，再由面板速度按分段对数公式推算出实际移动速度倍率。
 -- 规则：
@@ -14,7 +15,10 @@
 --      跑步期间禁止跳跃、蹲下、开火与近战，全部限制统一由 `LockPawnControl` / `UnlockPawnControl` 管理；
 --      停止只有一个入口：`C2S_StopRunning`（客户端 UI 按钮接入时调它）；GM 与死亡也会停止，
 --      停止时解除全部限制、解锁移动，并沿入场方向把玩家移出 Box 范围。
-local YXRunningMachineComponent = {}
+-- 单独的公共力量训练点使用 -1，普通跑步机继续按正数 ID 读取速度配置。
+local StrengthTrainingMachineID = -1
+local StrengthStepSeconds = 1
+local StrengthStepAmount = "1"
 
 -- 跑步机配置表路径
 YXRunningMachineComponent.RunningMachineTablePath = 'Asset/Data/Table/YX_RunningMachineTable.YX_RunningMachineTable'
@@ -544,6 +548,10 @@ end
 --- 引擎回调：清理全部计时器、兜底解除控制锁定并解绑倍率监听
 --- 执行端：双端可用
 function YXRunningMachineComponent:ReceiveEndPlay()
+    if UGCGameSystem.IsServer() then
+        self.StrengthOverlaps = nil
+        self:StopStrengthTraining()
+    end
     -- 清理计时器
     self:StopMachineTimer()
     self:StopNewPawnCheck()
@@ -932,6 +940,7 @@ function YXRunningMachineComponent:TryStartRunning()
         return false
     end
 
+    if self.StrengthMachine then self:StopStrengthTraining() end
     self.ActiveMachine = Machine
     self.ActivePawn = Pawn
     self.ActiveCfg = Cfg
@@ -1381,8 +1390,10 @@ end
 
 --- 每步通知（纯表现 → 不可靠单播；主机玩家本机直接广播委托）
 --- 执行端：仅服务端
----@param StepPanelSpeed number 本步增加的面板速度
-function YXRunningMachineComponent:NotifyStep(StepPanelSpeed)
+---@param Amount number|string 本步增加的面板速度或精确力量值
+---@param bStrength boolean|nil 是否为力量训练
+function YXRunningMachineComponent:NotifyStep(Amount, bStrength)
+    if not UGCGameSystem.IsServer() then return end
     local PC = self:GetOwner()
     if PC == nil then
         return
@@ -1391,7 +1402,7 @@ function YXRunningMachineComponent:NotifyStep(StepPanelSpeed)
     -- IsLocalController 双端可用（不能用 GetLocalPlayerKey/GetLocalPlayerController：它们只在客户端生效，DS 上调用会刷环境错误）
     -- 主机（Listen Server）玩家：本机直接广播委托，不走 RPC
     if UGCPlayerControllerSystem.IsLocalController(PC) then
-        self:BroadcastToPlayerState(PC, "RunningMachineStepDelegate", StepPanelSpeed)
+        self:BroadcastToPlayerState(PC, "RunningMachineStepDelegate", Amount, bStrength)
         return
     end
 
@@ -1399,7 +1410,8 @@ function YXRunningMachineComponent:NotifyStep(StepPanelSpeed)
     if GameState == nil or GameState.YX_RPCComponent == nil then
         return
     end
-    GameState.YX_RPCComponent:SendToClientUnreliable(PC, "S2C_RunningStep", StepPanelSpeed)
+    local Event = bStrength and "RPC_StrengthTrainingStep" or "S2C_RunningStep"
+    GameState.YX_RPCComponent:SendToClientUnreliable(PC, Event, Amount)
 end
 
 --- 开始/停止状态通知（写复制属性 bRunningMachine 供 UI 读，可靠单播通知客户端）
@@ -1438,8 +1450,111 @@ end
 --- 执行端：仅服务端
 ---@param Machine BP_RunningMachine_Base 跑步机 Actor
 ---@param PlayerPawn UGCPlayerPawn 踏上的玩家 Pawn
+-- 仅本模块使用。从服务端收到的重叠记录里选当前 Pawn 的训练点。
+function YXRunningMachineComponent:FindStrengthMachine(Pawn)
+    if not UGCGameSystem.IsServer() then return end
+    for Machine, Entry in pairs(self.StrengthOverlaps or {}) do
+        if Entry.Pawn == Pawn and UE.IsValid(Machine) then return Machine end
+    end
+end
+
+-- 仅本模块使用。客户端只拿到能否开始以及是否正在训练。
+function YXRunningMachineComponent:RefreshStrengthTrainingState()
+    if not UGCGameSystem.IsServer() then return end
+    local State = UGCGameSystem.GetPlayerStateByPlayerController(self:GetOwner())
+    if not UE.IsValid(State) then return end
+
+    local Pawn = self:GetOwnerPawn()
+    if self.StrengthMachine then
+        State.StrengthTrainingState = "active"
+    elseif self:IsPawnUsable(Pawn) and self:FindStrengthMachine(Pawn) then
+        State.StrengthTrainingState = "ready"
+    else
+        State.StrengthTrainingState = ""
+    end
+end
+
+-- 仅本模块使用。分开统计力量训练点，避免进入速度跑步机的自动启动流程。
+function YXRunningMachineComponent:UpdateStrengthOverlap(Machine, Pawn, Delta)
+    if not UGCGameSystem.IsServer() then return end
+    local Overlaps = self.StrengthOverlaps
+    if not Overlaps then
+        Overlaps = {}
+        self.StrengthOverlaps = Overlaps
+    end
+    local Entry = Overlaps[Machine]
+    if Delta > 0 then
+        if not UE.IsValid(Machine) or self:GetOwnerPawn() ~= Pawn or not self:IsPawnUsable(Pawn) then return end
+        if Entry and Entry.Pawn == Pawn then
+            Entry.Count = Entry.Count + 1
+            return
+        end
+        Overlaps[Machine] = {Pawn = Pawn, Count = 1}
+    else
+        if not Entry or Entry.Pawn ~= Pawn then return end
+        Entry.Count = Entry.Count - 1
+        if Entry.Count > 0 then return end
+        Overlaps[Machine] = nil
+        if self.StrengthMachine == Machine then
+            self:StopStrengthTraining()
+            return
+        end
+    end
+    self:RefreshStrengthTrainingState()
+end
+
+function YXRunningMachineComponent:StartStrengthTraining()
+    if not UGCGameSystem.IsServer() then return false end
+    if self.StrengthMachine then return true end
+    if self.ActiveMachine then return false end
+
+    local Pawn = self:GetOwnerPawn()
+    if not self:IsPawnUsable(Pawn) then return false end
+    local Machine = self:FindStrengthMachine(Pawn)
+    local State = UGCGameSystem.GetPlayerStateByPlayerPawn(Pawn)
+    if not Machine or not UE.IsValid(State) or not State.bStrengthLoaded then return false end
+
+    self.StrengthMachine = Machine
+    self.StrengthTimer = UGCTimerUtility.CreateLuaTimer(StrengthStepSeconds, function()
+        if not UE.IsValid(self) then return end
+        local Entry = self.StrengthOverlaps and self.StrengthOverlaps[Machine]
+        if self.StrengthMachine ~= Machine or not Entry or Entry.Pawn ~= Pawn
+            or not UE.IsValid(Machine) or self:GetOwnerPawn() ~= Pawn or not self:IsPawnUsable(Pawn)
+            or not UE.IsValid(State) or not State:AddStrength(StrengthStepAmount) then
+            self:StopStrengthTraining()
+            return
+        end
+        self:NotifyStep(StrengthStepAmount, true)
+    end, true, nil, StrengthStepSeconds, false, false)
+    if not self.StrengthTimer then
+        self.StrengthMachine = nil
+        return false
+    end
+    self:RefreshStrengthTrainingState()
+    return true
+end
+
+function YXRunningMachineComponent:StopStrengthTraining()
+    if not UGCGameSystem.IsServer() then return end
+    if self.StrengthTimer then
+        UGCTimerUtility.RemoveLuaTimer(self.StrengthTimer)
+        self.StrengthTimer = nil
+    end
+    local bWasTraining = self.StrengthMachine ~= nil
+    self.StrengthMachine = nil
+    self:RefreshStrengthTrainingState()
+    if bWasTraining then
+        local State = UGCGameSystem.GetPlayerStateByPlayerController(self:GetOwner())
+        if UE.IsValid(State) then State:SaveStrength() end
+    end
+end
+
 function YXRunningMachineComponent:OnPawnEnter(Machine, PlayerPawn)
     if not UGCGameSystem.IsServer() then
+        return
+    end
+    if Machine and Machine.RunningMachineID == StrengthTrainingMachineID then
+        self:UpdateStrengthOverlap(Machine, PlayerPawn, 1)
         return
     end
 
@@ -1468,6 +1583,10 @@ end
 ---@param Pawn UGCPlayerPawn 离开的玩家 Pawn
 function YXRunningMachineComponent:OnPawnLeave(Machine, Pawn)
     if not UGCGameSystem.IsServer() then
+        return
+    end
+    if Machine and Machine.RunningMachineID == StrengthTrainingMachineID then
+        self:UpdateStrengthOverlap(Machine, Pawn, -1)
         return
     end
 
@@ -1570,6 +1689,8 @@ function YXRunningMachineComponent:OnOwnerPawnDead(DeadPawn)
     end
 
     self.DeadPawn = DeadPawn
+    self.StrengthOverlaps = nil
+    self:StopStrengthTraining()
     self:StopRunning("pawn_dead")
     self:StartNewPawnCheck()
 end

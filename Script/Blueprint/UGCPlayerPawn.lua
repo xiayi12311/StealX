@@ -5,10 +5,12 @@
 local UGCPlayerPawn = {
     -- 第三人称转身速度（度/秒）；第一人称角色 Yaw 硬跟镜头，不使用该速率
     MoveOrientRotationRate = 720,
+    TrainingBarStartTime = 0,
     RopeAnimState = 0, -- 0 脱离，1 悬停，2 升降
 }
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
 local WorldGuideCompletion = UGCGameSystem.UGCRequire("Script.Common.WorldGuideCompletion")
+local TrainingBar = UGCGameSystem.UGCRequire("Script.Common.TrainingBar")
 
 
 function UGCPlayerPawn:ReceiveBeginPlay()
@@ -27,6 +29,9 @@ function UGCPlayerPawn:ReceiveBeginPlay()
         self:InitInServer()
     else
         NewGuide.OnPawnReady(self)
+        self.TrainingBarChanged = UGCDelegateUtility.CreateLuaDelegate()
+        TrainingBar.UpdateAnimation(self)
+        self.TrainingBarChanged:Add(TrainingBar.UpdateAnimation, self)
     end
 
     self:InitCarryAnim()
@@ -103,9 +108,20 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
     local controller = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
     if UE.IsValid(controller) then controller:UpdateSdfRopeRise(DeltaTime) end
     self:UpdateCarryAnim()
+    TrainingBar.Tick(self)
 end
 
 function UGCPlayerPawn:ReceiveEndPlay()
+    if UGCGameSystem.IsServer() then
+        TrainingBar.Finish(self)
+    else
+        if self.TrainingBarChanged then
+            self.TrainingBarChanged:Remove(TrainingBar.UpdateAnimation, self)
+            self.TrainingBarChanged = nil
+        end
+        TrainingBar.StopAnimation(self)
+    end
+    self.TrainingBarProp = nil
     if self.EggHoldAnim then self:ClearEggHoldVisual() end
     if self.HandEgg then self:RestoreHandEgg() end
     UGCPlayerPawn.SuperClass.ReceiveEndPlay(self)
@@ -113,7 +129,21 @@ function UGCPlayerPawn:ReceiveEndPlay()
 end
 
 function UGCPlayerPawn:GetAvailableServerRPCs()
-    return "RPC_RequestWorldGuideGoal"
+    return "RPC_RequestWorldGuideGoal", "RPC_PickupTrainingBar"
+end
+
+function UGCPlayerPawn:CanPickUpTrainingBar()
+    local Prop = TrainingBar.GetPickupProp(self)
+    return UE.IsValid(Prop)
+end
+
+-- C2S 只请求拾取，服务端复核角色状态、道具归属和距离。
+function UGCPlayerPawn:RPC_PickupTrainingBar()
+    if not UGCGameSystem.IsServer() then return end
+    local Now = UGCGameSystem.GetTimeSeconds(self)
+    if Now < (self.TrainingBarNextRequest or 0) then return end
+    self.TrainingBarNextRequest = Now + 0.25
+    TrainingBar.PickUp(self)
 end
 
 -- C2S 仅上报关卡路线和到达轮次。身份取自 RPC 所属 Pawn，目标和距离由专服复核。
@@ -125,13 +155,18 @@ function UGCPlayerPawn:RPC_RequestWorldGuideGoal(route, runId)
     local bAccepted, reason = WorldGuideCompletion.ReceiveArrival(route, self, runId)
     if not bAccepted and now >= (self.WorldGuideRejectLogAt or 0) then
         self.WorldGuideRejectLogAt = now + 3
-        print(string.format("[WorldGuide] goal_rejected player=%s run=%s reason=%s",
+        ugcprint(string.format("[WorldGuide] goal_rejected player=%s run=%s reason=%s",
             tostring(UGCGameSystem.GetPlayerKeyByPlayerPawn(self)), tostring(runId), tostring(reason)))
     end
 end
 
 function UGCPlayerPawn:GetReplicatedProperties()
-    return "RopeAnimState"
+    return "RopeAnimState", "TrainingBarStartTime"
+end
+
+function UGCPlayerPawn:OnRep_TrainingBarStartTime()
+    if UGCGameSystem.IsServer() then return end
+    if self.TrainingBarChanged then self.TrainingBarChanged:Broadcast(self.TrainingBarStartTime) end
 end
 
 function UGCPlayerPawn:OnRep_RopeAnimState()
@@ -173,6 +208,7 @@ function UGCPlayerPawn:ChangeState(CurState)
     local PlayerState = UGCGameSystem.GetPlayerStateByPlayerPawn(self)
     local GameState = UGCGameSystem.GetGameState()
     if UGCGameplayTagSystem.IsValidTag(DeadTag) and UGCPersistEffectSystem.HasDynamicState(self, DeadTag) and tostring(CurState.TagName) == "PawnState.Dead" then
+        TrainingBar.Finish(self)
         -- 处理死亡状态逻辑：延时后复活玩家
         if PlayerKey then
             -- 死亡时若持有蛋，把蛋掉落在死亡位置（须早于角色销毁）

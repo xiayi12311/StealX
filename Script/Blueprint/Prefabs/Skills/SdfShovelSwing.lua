@@ -47,12 +47,12 @@ end
 
 -- 仅供本技能记录服务端挥击判定。
 function SdfShovelSwing.ReportDig(swing,result,actor,profile)
-    if profile and profile.bHit == false then return end
+    if not profile or profile.bHit == false then return end
     local name = UE.IsValid(actor) and UGCObjectUtility.GetObjectName(actor) or "-"
-    local phases = profile and profile.values or {}
-    print(string.format("[SdfMelee] swing=%s result=%s hit=%s windup_ms=%.3f sweep_ms=%.3f sweep_count=%d",
+    local phases = profile.values or {}
+    ugcprint(string.format("[SdfMelee] swing=%s result=%s hit=%s windup_ms=%.3f sweep_ms=%.3f sweep_count=%d",
         swing, result, name, phases.windup and phases.windup * 1000 or -1,
-        phases.sweep and phases.sweep * 1000 or -1, profile and profile.sweepCount or 0))
+        phases.sweep and phases.sweep * 1000 or -1, profile.sweepCount or 0))
 end
 
 function SdfShovelSwing:SdfDigImpact()

@@ -9,7 +9,7 @@ local Monitor = UGCGameSystem.UGCRequire("Script.Common.WorldGuideMonitor")
 
 function Display.Log(route,message)
     if route.bEnableGuideLog == false then return end
-    print(string.format("[WorldGuide] %s %s",tostring(route.RegisteredGuideId or route.GuideId),message))
+    ugcprint(string.format("[WorldGuide] %s %s",tostring(route.RegisteredGuideId or route.GuideId),message))
 end
 
 function Display.Hint(s,edge)

@@ -211,7 +211,19 @@ function UGCPlayerController:RefreshGuardianArrowOwnership()
 end
 
 function UGCPlayerController:GetAvailableServerRPCs()
-    return "GM_Function", "RPC_RequestSdfHistory"
+    return "GM_Function", "RPC_RequestSdfHistory", "RPC_SetStrengthTraining"
+end
+
+-- C2S 仅请求开始或停止，训练范围和奖励由当前控制器的服务端组件校验。
+function UGCPlayerController:RPC_SetStrengthTraining(bStart)
+    if not UGCGameSystem.IsServer() then return end
+    local Training = self.YXRunningMachineComponent
+    if not UE.IsValid(Training) then return end
+    if bStart == true then
+        Training:StartStrengthTraining()
+    elseif bStart == false then
+        Training:StopStrengthTraining()
+    end
 end
 
 -- C2S 客户端只请求缺失的权威历史，服务端校验地形并限制每玩家的补齐速率。
@@ -234,7 +246,7 @@ end
 -- 记录返程失败和异常中止。
 function UGCPlayerController:ReportSdfRopeHold(serial,result)
     if not UGCGameSystem.IsServer() then return end
-    print(string.format("[SdfRopeHold] serial=%s result=%s",tostring(serial),result))
+    ugcprint(string.format("[SdfRopeHold] serial=%s result=%s",tostring(serial),result))
 end
 
 -- 仅供返程交互使用，按 serial 取当前有效的绳。

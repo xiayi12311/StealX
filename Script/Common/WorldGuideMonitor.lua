@@ -50,7 +50,7 @@ function Monitor.StartPreload(context,firstRoute)
     local started = clock()
     return function(result)
         if not UE.IsValid(context) then return end
-        print(string.format("[WorldGuidePreload] shared result=%s wait_ms=%.4f source=%s",
+        ugcprint(string.format("[WorldGuidePreload] shared result=%s wait_ms=%.4f source=%s",
             result,(clock()-started)*1000,firstRoute and "route" or "manager"))
     end
 end
@@ -118,7 +118,7 @@ function Monitor.Flush(profile,now,reason)
         end
     end
     if #lines > 0 then
-        print(string.format("[WorldGuidePerf] route=%s run=%s %s %s",profile.id,tostring(profile.run),
+        ugcprint(string.format("[WorldGuidePerf] route=%s run=%s %s %s",profile.id,tostring(profile.run),
             reason or (now and "window" or "end"),table.concat(lines," ")))
     end
 end

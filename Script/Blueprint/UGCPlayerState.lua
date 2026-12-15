@@ -3,6 +3,14 @@
 local UGCPlayerState = {}
 local Delegate = require("common.Delegate")
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
+local StrengthValue = UGCGameSystem.UGCRequire("Script.Blueprint.YXBlueprint.RunningMachine.StrengthValue")
+
+local StrengthArchiveKey = "PlayerStrength"
+local StrengthSaveInterval = 10
+local StrengthRetryInterval = 2
+local StrengthRetryLimit = 3
+UGCPlayerState.PlayerStrength = ""
+UGCPlayerState.StrengthTrainingState = ""
 
 -- 玩家当前面板速度（复制属性，仅用于显示；权威值在服务端 YXRunningMachineComponent.PanelSpeed）
 -- 面板速度是永久累加值，实际移动速度倍率由它按分段对数公式推算
@@ -34,6 +42,8 @@ local ARCHIVE_WAIT_TIMEOUT = 10
 UGCPlayerState.ArchiveReadyDelegate = Delegate.New()
 
 function UGCPlayerState:ReceiveBeginPlay()
+    self.StrengthChangedDelegate = Delegate.New()
+    self.StrengthTrainingChangedDelegate = Delegate.New()
     UGCPlayerState.SuperClass.ReceiveBeginPlay(self)
     if UGCGameSystem.IsServer() then
         self.ArchiveFlushHandlers = {}
@@ -59,8 +69,7 @@ function UGCPlayerState:ReceiveBeginPlay()
                 -- 回调参数实测是 table/userdata 而不是剩余秒数，直接查服务器剩余时间
                 local RemainTime = UGCGameSystem.GetDSRemainingTime()
                 if type(RemainTime) == "number" and RemainTime <= 15 and self.bDSCloseArchived then return end
-                self.bDSCloseArchived = true
-                self:FlushArchive()
+                self.bDSCloseArchived = self:FlushArchive()
             end)
     end
 end
@@ -179,6 +188,7 @@ function UGCPlayerState:InitArchiveWhenReady(Elapsed)
     if self:IsArchiveReady() then
         self:InitArchive()
         self.bArchiveInited = true
+        self:LoadStrength()
         ugcprint("[YXArchive] 存档就绪")
         self.ArchiveReadyDelegate:Broadcast()
         NewGuide.Register(self)
@@ -200,6 +210,78 @@ function UGCPlayerState:InitArchiveWhenReady(Elapsed)
     end, false)
 end
 
+-- 仅本文件使用。存档成功读回后才开放力量训练。
+function UGCPlayerState:LoadStrength()
+    if not UGCGameSystem.IsServer() then return end
+    local Saved = self:GetDataByKey(StrengthArchiveKey, "0")
+    local Value = StrengthValue.Normalize(Saved)
+    if not Value then
+        ugcprint("[OLA] type=error module=Strength side=server event=load reason=invalid_archive_value")
+        return
+    end
+    self.PlayerStrength = Value
+    self.bStrengthLoaded = true
+end
+
+function UGCPlayerState:AddStrength(Amount)
+    if not UGCGameSystem.IsServer() then return false end
+    if not self.bStrengthLoaded then return false end
+    local Next = StrengthValue.Add(self.PlayerStrength, Amount)
+    if not Next or Next == self.PlayerStrength then return false end
+
+    self.PlayerStrength = Next
+    self.bStrengthDirty = true
+    self:ScheduleStrengthSave(StrengthSaveInterval, 0)
+    return true
+end
+
+-- 仅本文件使用。合并等待期间的增量，回调始终保存最新的力量值。
+function UGCPlayerState:ScheduleStrengthSave(Delay, RetryCount)
+    if not UGCGameSystem.IsServer() then return end
+    if self.bStrengthEnding or self.StrengthSaveTimer then return end
+    local Timer
+    Timer = UGCTimerUtility.CreateLuaTimer(Delay, function()
+        if not UE.IsValid(self) or self.bStrengthEnding or self.StrengthSaveTimer ~= Timer then return end
+        self.StrengthSaveTimer = nil
+        self:SaveStrength(RetryCount)
+    end, false, nil, Delay, false, false)
+    self.StrengthSaveTimer = Timer
+end
+
+function UGCPlayerState:SaveStrength(RetryCount)
+    if not UGCGameSystem.IsServer() then return false end
+    if self.StrengthSaveTimer then
+        UGCTimerUtility.RemoveLuaTimer(self.StrengthSaveTimer)
+        self.StrengthSaveTimer = nil
+    end
+    if not self.bStrengthDirty then return true end
+    if not self.bStrengthLoaded then return false end
+    if not self:SaveDataByKey(StrengthArchiveKey, self.PlayerStrength) then
+        RetryCount = RetryCount or 0
+        if RetryCount < StrengthRetryLimit and not self.bStrengthEnding then
+            self:ScheduleStrengthSave(StrengthRetryInterval, RetryCount + 1)
+        else
+            ugcprint("[OLA] type=error module=Strength side=server event=save reason=write_failed retries=" .. RetryCount)
+        end
+        return false
+    end
+
+    self.bStrengthDirty = false
+    return true
+end
+
+function UGCPlayerState:OnRep_PlayerStrength()
+    if UGCGameSystem.IsServer() then return end
+    if self.StrengthChangedDelegate then self.StrengthChangedDelegate:Broadcast(self.PlayerStrength) end
+end
+
+function UGCPlayerState:OnRep_StrengthTrainingState()
+    if UGCGameSystem.IsServer() then return end
+    if self.StrengthTrainingChangedDelegate then
+        self.StrengthTrainingChangedDelegate:Broadcast(self.StrengthTrainingState)
+    end
+end
+
 -- 业务方注册自己的落盘函数，归档时统一执行
 function UGCPlayerState:AddArchiveFlushHandler(Handler, HandlerSelf)
     if not self.ArchiveFlushHandlers then
@@ -210,18 +292,25 @@ end
 
 -- 归档必须早于结算：结算后保存会丢档
 function UGCPlayerState:FlushArchive()
-    if not UGCGameSystem.IsServer() then return end
+    if not UGCGameSystem.IsServer() then return false end
     if not self.bArchiveInited then
         ugcprint("[YXArchive] 存档未就绪, 跳过归档")
-        return
+        return false
     end
+    local bSaved = self:SaveStrength()
     for _, Item in ipairs(self.ArchiveFlushHandlers or {}) do
-        local Ok, Err = pcall(Item.Handler, Item.Self)
-        if not Ok then
-            ugcprint("[YXArchive] 归档处理器异常 " .. tostring(Err))
+        local bOk, Result = pcall(Item.Handler, Item.Self)
+        if not bOk or Result == false then
+            bSaved = false
+            if not bOk then ugcprint("[YXArchive] 归档处理器异常 " .. tostring(Result)) end
         end
     end
-    ugcprint("[YXArchive] 归档完成")
+    if bSaved then
+        ugcprint("[YXArchive] 归档完成")
+    else
+        ugcprint("[OLA] type=error module=YXArchive side=server event=flush reason=incomplete")
+    end
+    return bSaved
 end
 -- ==================== 存档（仅服务端） ====================
 
@@ -282,6 +371,7 @@ end
 
 function UGCPlayerState:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
+        self.bStrengthEnding = true
         local guide = NewGuide.Manager()
         if guide then guide:ForgetPlayer(self) end
         self:FlushArchive()
@@ -293,7 +383,9 @@ end
 function UGCPlayerState:GetReplicatedProperties()
     return 
     "PlayerPanelSpeed",
-    "bRunningMachine"
+    "bRunningMachine",
+    "PlayerStrength",
+    "StrengthTrainingState"
 end
 
 function UGCPlayerState:GetAvailableServerRPCs()

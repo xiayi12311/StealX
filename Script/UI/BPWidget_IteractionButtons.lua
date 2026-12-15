@@ -41,6 +41,7 @@ end
 -- function BPWidget_IteractionButtons:Tick(MyGeometry, InDeltaTime)
 -- end
 function BPWidget_IteractionButtons:Destruct()
+	self:BindStrengthTrainingDelegate(nil)
 	self:StopTimers()
 end
 -- [Editor Generated Lua] function define Begin:
@@ -116,6 +117,25 @@ function BPWidget_IteractionButtons:Button_Take_OnClicked()
 end
 -- 「离开」按钮：请求服务端停止跑步（停止时服务端会解锁移动并把玩家移出 Box）
 function BPWidget_IteractionButtons:Button_StopRunning_OnClicked()
+	local Mode, Controller, Pawn = self:GetTrainingButtonMode()
+	if Mode == "bar_ready" then
+		if UGCGameSystem.IsServer() then
+			Pawn:RPC_PickupTrainingBar()
+		else
+			UnrealNetwork.CallUnrealRPC(Controller, Pawn, "RPC_PickupTrainingBar")
+		end
+		return
+	end
+	if Mode == "strength_ready" or Mode == "strength_active" then
+		local bStart = Mode == "strength_ready"
+		if UGCGameSystem.IsServer() then
+			Controller:RPC_SetStrengthTraining(bStart)
+		else
+			UnrealNetwork.CallUnrealRPC(Controller, Controller, "RPC_SetStrengthTraining", bStart)
+		end
+		return
+	end
+	if Mode ~= "running" then return end
 	local GameState = UGCGameSystem.GetGameState()
 	if GameState == nil or GameState.YX_RPCComponent == nil then
 		return
@@ -194,24 +214,52 @@ function BPWidget_IteractionButtons:GetInteractionController()
 		if UE.IsValid(controller) then return controller end
 	end
 end
--- 仅供本控件使用，判断本机玩家是否正在跑步机上（读 PlayerState 的复制属性）
-function BPWidget_IteractionButtons:IsOnRunningMachine()
-	local controller = self:GetInteractionController()
-	if not UE.IsValid(controller) then
-		return false
+-- 仅供本控件使用。训练点和占位杆复用现有的交互按钮位。
+function BPWidget_IteractionButtons:GetTrainingButtonMode()
+	local Controller = self:GetInteractionController()
+	if not UE.IsValid(Controller) then return end
+	local State = UGCGameSystem.GetPlayerStateByPlayerController(Controller)
+	if not UE.IsValid(State) then return end
+
+	local Mode, Pawn
+	if State.bRunningMachine then
+		Mode = "running"
+	elseif State.StrengthTrainingState == "active" then
+		Mode = "strength_active"
+	else
+		Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(Controller)
+		if UE.IsValid(Pawn) and Pawn:CanPickUpTrainingBar() then
+			Mode = "bar_ready"
+		elseif State.StrengthTrainingState == "ready" and type(State.PlayerStrength) == "string" and State.PlayerStrength ~= "" then
+			Mode = "strength_ready"
+		end
 	end
-	local playerState = UGCGameSystem.GetPlayerStateByPlayerController(controller)
-	if playerState == nil or not UE.IsValid(playerState) then
-		return false
-	end
-	return playerState.bRunningMachine == true
+	return Mode, Controller, Pawn, State.StrengthTrainingChangedDelegate
+end
+-- 仅本控件使用。轮询时也检查委托是否晚到或已随 PlayerState 更换。
+function BPWidget_IteractionButtons:BindStrengthTrainingDelegate(Delegate)
+	local Previous = self.StrengthTrainingDelegate
+	if Previous == Delegate then return end
+	if Previous then Previous:Remove(self.RefreshState, self) end
+	self.StrengthTrainingDelegate = Delegate
+	if Delegate then Delegate:Add(self.RefreshState, self) end
 end
 -- 按当前交互状态刷新显示与切换项
 function BPWidget_IteractionButtons:RefreshState()
-	-- 「离开」按钮：只在跑步机上时显示
+	local TrainingMode, _, _, TrainingDelegate = self:GetTrainingButtonMode()
 	if self.Button_StopRunning then
-		self.Button_StopRunning:SetVisibility(self:IsOnRunningMachine() and ESlateVisibility.Visible
-			or ESlateVisibility.Collapsed)
+		self.Button_StopRunning:SetVisibility(TrainingMode and ESlateVisibility.Visible or ESlateVisibility.Collapsed)
+		if UE.IsValid(self.TextBlock_3) and self.LastTrainingMode ~= TrainingMode then
+			local Label = ({ bar_ready = "捡起", strength_ready = "训练" })[TrainingMode] or "离开"
+			self.TextBlock_3:SetText(Label)
+			self.LastTrainingMode = TrainingMode
+		end
+	end
+	self:BindStrengthTrainingDelegate(TrainingDelegate)
+	if TrainingMode == "running" or TrainingMode == "strength_active" then
+		if self.HoldState then self:CancelEggHold() end
+		self.WidgetSwitcher_PickDrop:SetVisibility(ESlateVisibility.Collapsed)
+		return
 	end
 	local State = self:GetInteractionState()
 	if self.HoldState and not self:IsEggHoldValid(State) then
