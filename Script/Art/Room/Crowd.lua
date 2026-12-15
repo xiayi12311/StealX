@@ -16,6 +16,8 @@ local VisibleSeconds = 1.5
 local HiddenSeconds = 0.8
 local VisibleDissolve = -0.10
 local HiddenDissolve = 1.36
+local EndBlendStart = 0.75
+local EndBlendFinish = 0.98
 local DissolveTargetTag = "DissolveTarget"
 local HairSlotTagPrefix = "DissolveHair:"
 local ExistingMeshFields = { "SkeletalMesh", "SkeletalMesh1", "SkeletalMesh2", "SkeletalMesh3", "SkeletalMesh4" }
@@ -51,9 +53,16 @@ function Crowd:UpdateDissolveProgress(Progress)
     end
 
     local bIsVisible = Progress < 1
+    local EndAlpha = math.min(1, math.max(0, (Progress - EndBlendStart) / (EndBlendFinish - EndBlendStart)))
     for _, Target in ipairs(State.Targets) do
+        local TargetBody, TargetHair = BodyAmount, HairAmount
+        if Target.bBlendDissolveEnd and EndAlpha > 0 then
+            -- Finish the mask before the mesh visibility changes.
+            TargetBody = BodyAmount + (HiddenDissolve - BodyAmount) * EndAlpha
+            TargetHair = HairAmount + (HiddenDissolve - HairAmount) * EndAlpha
+        end
         for _, Slot in ipairs(Target.Slots) do
-            Slot.Material:SetScalarParameterValue("Dissolve", Slot.bIsHair and HairAmount or BodyAmount)
+            Slot.Material:SetScalarParameterValue("Dissolve", Slot.bIsHair and TargetHair or TargetBody)
         end
         if Target.bIsVisible ~= bIsVisible then
             Target.bIsVisible = bIsVisible
@@ -64,7 +73,7 @@ end
 
 -- Used only by this blueprint. Validate all slots on this mesh before assigning any materials.
 function Crowd:CreateDissolveTarget(Mesh, BodyTemplate, HairTemplate)
-    local Target = { Mesh = Mesh, Slots = {} }
+    local Target = { Mesh = Mesh, Slots = {}, bBlendDissolveEnd = Mesh == self.SkeletalMesh1 }
     local HairIndex = Mesh:GetMaterialIndex("hair")
     local SlotNames = Mesh:GetMaterialSlotNames()
     local SlotCount = SlotNames:Num()
