@@ -257,6 +257,7 @@ local function LoadCharacter(Actor, Index, Key, Position)
         local Hair = Materials:Num() >= 2 and Materials:Get(2) or nil
         Character:InitCrowdDissolve(Body, Hair)
         Members[Index] = Character
+        if Actor.CrowdInterval then YX_CrowdManager.QueueAnimation(Actor) end
         FinishMember(Actor, Character)
     end)
 end
@@ -304,25 +305,71 @@ function Crowd:ApplyCrowdData(Data)
     end
     self.AppliedCrowdData = Data
     local Fade = { Start = tonumber(Start), From = tonumber(From), Target = tonumber(Target) }
-    if Fade.Target == 1 and (self.PendingEntrance or (self.CrowdFade and self.CrowdFade.LocalEntrance and self.CrowdProgress > 0)) then
+    if self.CrowdMembers and Fade.Target == 1 and (self.PendingEntrance or (self.CrowdFade and self.CrowdFade.LocalEntrance and self.CrowdProgress > 0)) then
         -- 提前取走时不能让尚未显现的部分突然亮出来。
         Fade.From = math.max(Fade.From, self.CrowdProgress or 1)
         Fade.Start = ServerTime(self)
     end
     self.PendingEntrance = nil
     self.CrowdFade = Fade
-    if not self.CrowdMembers then
-        self.CrowdMembers = {}
-        if Fade.From == 1 and Fade.Target == 0 then
-            -- 缓存命中会同步回调，须先统计整个阵容。
-            local _, Count = Roster:gsub("(%d+)=([^\n]+)", "")
-            if Count > 0 then self.PendingEntrance = Count end
+    if not self.CrowdRegistration then
+        self.CrowdRoster = Roster
+        YX_CrowdManager.Register(self)
+    elseif self.CrowdMembers then
+        self:RefreshDissolve()
+    end
+end
+
+function Crowd:UnloadCrowdMembers()
+    if UGCGameSystem.IsServer() then return end
+    StopTimer(self)
+    local Members = self.CrowdMembers
+    self.CrowdMembers = nil
+    self.PendingEntrance = nil
+    self.CrowdProgress = nil
+    self.CrowdInterval = nil
+    for _, Character in pairs(Members or {}) do
+        if UGCObjectUtility.IsObjectValid(Character) then
+            UGCActorComponentUtility.DestroyActor(Character)
         end
-        local Positions = GetPositions(self)
-        for Number, Key in Roster:gmatch("(%d+)=([^\n]+)") do
-            local Index = tonumber(Number)
-            LoadCharacter(self, Index, Key, Positions[Index])
+    end
+end
+
+function Crowd:ApplyCrowdAnimationInterval()
+    if UGCGameSystem.IsServer() then return end
+    for _, Character in pairs(self.CrowdMembers) do
+        if UGCObjectUtility.IsObjectValid(Character) and Character.SetCrowdAnimationInterval then
+            Character:SetCrowdAnimationInterval(self.CrowdInterval)
         end
+    end
+end
+
+function Crowd:ShowCrowdMembers(Interval, Initial)
+    if UGCGameSystem.IsServer() then return end
+    self.CrowdInterval = Interval
+    if self.CrowdMembers then
+        if Interval then
+            YX_CrowdManager.QueueAnimation(self)
+        else
+            self:ApplyCrowdAnimationInterval()
+        end
+        return
+    end
+
+    local Fade = self.CrowdFade
+    if not Initial and Fade.Target ~= Preview then
+        self.CrowdFade = { Start = ServerTime(self), From = Fade.Target, Target = Fade.Target }
+    end
+    local Roster = self.CrowdRoster
+    self.CrowdMembers = {}
+    if Initial and Fade.From == 1 and Fade.Target == 0 then
+        local _, Count = Roster:gsub("(%d+)=([^\n]+)", "")
+        if Count > 0 then self.PendingEntrance = Count end
+    end
+    local Positions = GetPositions(self)
+    for Number, Key in Roster:gmatch("(%d+)=([^\n]+)") do
+        local Index = tonumber(Number)
+        LoadCharacter(self, Index, Key, Positions[Index])
     end
     if not self.PendingEntrance then self:RefreshDissolve() end
 end
@@ -333,6 +380,7 @@ local function HideLegacyMeshes(Actor)
     if UGCObjectUtility.IsObjectValid(MeshClass) then
         for _, Mesh in ipairs(UGCActorComponentUtility.GetComponentsByTag(Actor, MeshClass, "DissolveTarget") or {}) do
             Mesh:SetHiddenInGame(true, true)
+            Mesh:SetComponentTickEnabled(false)
         end
     end
     if UGCObjectUtility.IsObjectValid(Actor.ChildActor) then
@@ -362,18 +410,13 @@ function Crowd:ReceiveEndPlay(Reason)
         self.CrowdChanged:Remove(self.ApplyCrowdData, self)
         self.CrowdChanged = nil
     end
-    local Members = self.CrowdMembers
-    self.CrowdMembers = nil
-    self.CrowdFade = nil
-    self.AppliedCrowdData = nil
-    self.PendingEntrance = nil
-    if Members then
-        for _, Character in pairs(Members) do
-            if UGCObjectUtility.IsObjectValid(Character) then
-                UGCActorComponentUtility.DestroyActor(Character)
-            end
-        end
+    if not UGCGameSystem.IsServer() then
+        YX_CrowdManager.Unregister(self)
+        self:UnloadCrowdMembers()
     end
+    self.CrowdFade = nil
+    self.CrowdRoster = nil
+    self.AppliedCrowdData = nil
     Crowd.SuperClass.ReceiveEndPlay(self, Reason)
 end
 

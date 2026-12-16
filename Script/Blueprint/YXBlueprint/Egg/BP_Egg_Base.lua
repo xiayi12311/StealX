@@ -1127,6 +1127,8 @@ function BP_Egg_Base:SpawnPet()
 
     -- 记录宝物归属：孵化主人（领地主人）的玩家 Key
     Pet.OwnerKey = tonumber(self.IncubateOwnerKey) or 0
+    Pet.CrowdID = tonumber(self.Config.CrowdID) or 0
+    Pet.CoinsPerSecond = tonumber(self.Config.CoinsPerSecond) or 0
 
     -- 体型：Actor 缩放不参与网络复制，必须写进宝物的复制属性，客户端才能跟着变大变小
     if Pet.SetTreasureScale ~= nil then

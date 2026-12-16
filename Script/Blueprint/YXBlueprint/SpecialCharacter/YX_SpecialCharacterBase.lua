@@ -56,6 +56,7 @@ end
 function YX_SpecialCharacterBase:InitCrowdDissolve(BodyTemplate, HairTemplate)
     if UGCGameSystem.IsServer() then return end
     local Slots = {}
+    local MaterialsValid = true
     for _, ClassName in ipairs({ "SkeletalMeshComponent", "StaticMeshComponent" }) do
         local Class = UGCObjectUtility.FindClass(ClassName)
         if not UGCObjectUtility.IsObjectValid(Class) then
@@ -63,15 +64,44 @@ function YX_SpecialCharacterBase:InitCrowdDissolve(BodyTemplate, HairTemplate)
             return
         end
         for _, Mesh in ipairs(UGCActorComponentUtility.GetComponentsByClass(self, Class) or {}) do
-            if UGCObjectUtility.IsObjectValid(Mesh) and not CollectSlots(self, Mesh, Slots, BodyTemplate, HairTemplate) then
-                return
+            if UGCObjectUtility.IsObjectValid(Mesh) then
+                Mesh:SetCastShadow(false)
+                Mesh:SetReceivesDecals(false)
+                if MaterialsValid then
+                    MaterialsValid = CollectSlots(self, Mesh, Slots, BodyTemplate, HairTemplate)
+                end
             end
         end
     end
+    if not MaterialsValid then return end
     for _, Slot in ipairs(Slots) do
         Slot.Mesh:SetMaterial(Slot.Index, Slot.Material)
     end
     self.CrowdSlots = Slots
+end
+
+function YX_SpecialCharacterBase:SetCrowdAnimationInterval(Interval)
+    if UGCGameSystem.IsServer() then return end
+    if Interval and not self.CrowdMeshIntervals then
+        self.CrowdMeshIntervals = {}
+        local Class = UGCObjectUtility.FindClass("SkeletalMeshComponent")
+        for _, Mesh in ipairs(UGCActorComponentUtility.GetComponentsByClass(self, Class) or {}) do
+            if UGCObjectUtility.IsObjectValid(Mesh) and Mesh:IsComponentTickEnabled() then
+                local Original = Mesh:GetComponentTickInterval()
+                if Original < Interval then
+                    self.CrowdMeshIntervals[#self.CrowdMeshIntervals + 1] = { Mesh = Mesh, Original = Original }
+                    Mesh:SetComponentTickInterval(Interval)
+                end
+            end
+        end
+    elseif not Interval and self.CrowdMeshIntervals then
+        for _, Entry in ipairs(self.CrowdMeshIntervals) do
+            if UGCObjectUtility.IsObjectValid(Entry.Mesh) then
+                Entry.Mesh:SetComponentTickInterval(Entry.Original)
+            end
+        end
+        self.CrowdMeshIntervals = nil
+    end
 end
 
 function YX_SpecialCharacterBase:ApplyCrowdDissolve(Body, Hair, bHidden)

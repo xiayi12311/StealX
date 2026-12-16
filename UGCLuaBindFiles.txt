@@ -57,12 +57,14 @@ Script/Common/SdfTerrainSurface.lua
 Script/Common/TrainingBar.lua
 Script/Common/ue_enum_custom.lua
 Script/Common/ue_struct_custom.lua
+Script/Common/UGCGameData.lua
 Script/Common/VectorHelper.lua
 Script/Common/VoxelMineMesh.lua
 Script/Common/WorldGuideCompletion.lua
 Script/Common/WorldGuideGraph.lua
 Script/Common/WorldGuideMonitor.lua
 Script/Common/WorldGuideRouting.lua
+Script/Common/YX_CrowdManager.lua
 Script/Common/YX_Res.lua
 Script/GameAttribute/game_attribute_type.lua
 Script/gamemode/Action_PlayerLeave.lua

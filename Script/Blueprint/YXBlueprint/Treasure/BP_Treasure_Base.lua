@@ -9,6 +9,8 @@ local BP_Treasure_Base = {}
 
 -- 归属玩家 Key（孵化主人，0 = 未知）：仅服务端写入，不参与复制
 BP_Treasure_Base.OwnerKey = 0
+BP_Treasure_Base.CrowdID = 0
+BP_Treasure_Base.CoinsPerSecond = 0
 
 -- 外观网格路径（复制属性）
 BP_Treasure_Base.TreasureMeshPath = ""
@@ -36,18 +38,12 @@ BP_Treasure_Base.DisplayTableName = ""
 BP_Treasure_Base.MeshCache = {}
 
 local CoinItemID = 8310002
-local CoinsPerSecond = 1
 local SettlementSeconds = 5
 
 -- Crowd 中心沿展物水平前向偏移的距离（厘米）
 local CrowdDistance = 300
 -- 在 Crowd 中心垂直向下探地，起点和终点分别高于、低于展物原点的距离（厘米）
 local CrowdTraceUp, CrowdTraceDown = 2000, 5000
--- 下标对应 Crowd 的站位编号（1 对应 Position_01），值为资源表 Actor 行的人物 Key
-local CrowdLineup = {}
-for Index = 1, 5 do
-    CrowdLineup[Index] = "Test_SpecialCharacter"
-end
 
 --- 引擎回调：按已同步过来的路径补一次网格（客户端初始复制不一定触发 OnRep，这里兜底）
 --- 执行端：双端可用
@@ -268,7 +264,7 @@ local function SettleIncome(Treasure, Income)
     if not UGCGameSystem.IsServer() then return end
     -- 按累计整秒扣除实际到账数，避免定时器漂移和取回时重复结算。
     local Seconds = math.floor(UGCGameSystem.GetTimeSeconds(Treasure) - Income.Start)
-    local Due = Seconds * CoinsPerSecond - Income.Paid
+    local Due = Seconds * Treasure.CoinsPerSecond - Income.Paid
     if Due <= 0 then return end
 
     local PC = UGCGameSystem.GetPlayerControllerByPlayerKey(Income.OwnerKey)
@@ -286,7 +282,7 @@ end
 function BP_Treasure_Base:StartIncome()
     if not UGCGameSystem.IsServer() then return end
     local Key = self:GetOwnerKey()
-    if Key <= 0 or self.DisplayIncome then return end
+    if Key <= 0 or self.CoinsPerSecond <= 0 or self.DisplayIncome then return end
     local Income = { OwnerKey = Key, Start = UGCGameSystem.GetTimeSeconds(self), Paid = 0 }
     self.DisplayIncome = Income
     Income.Timer = UGCTimerUtility.CreateLuaTimer(SettlementSeconds, function()
@@ -308,6 +304,8 @@ end
 function BP_Treasure_Base:SpawnCrowd(Table)
     if not UGCGameSystem.IsServer() then return end
     if UGCObjectUtility.IsObjectValid(self.CrowdActor) then return end
+    local Lineup = UGCGameData.GetCrowdLineup(self.CrowdID)
+    if not Lineup then return end
 
     local Loc = UGCActorComponentUtility.GetActorLocation(self)
     local Rot = UGCActorComponentUtility.GetActorRotation(self)
@@ -335,7 +333,7 @@ function BP_Treasure_Base:SpawnCrowd(Table)
 
     local Facing = { Roll = 0, Pitch = 0, Yaw = Rot.Yaw + 90 }
     local Crowd = UGCGameSystem.UGCRequire("Script.Art.Room.Crowd")
-    self.CrowdActor = Crowd.SpawnCrowd(Position, Facing, CrowdLineup, true, self:GetOwnerKey(), CoinsPerSecond)
+    self.CrowdActor = Crowd.SpawnCrowd(Position, Facing, Lineup, true, self:GetOwnerKey(), self.CoinsPerSecond)
 end
 
 function BP_Treasure_Base:RemoveCrowd(bImmediate)
