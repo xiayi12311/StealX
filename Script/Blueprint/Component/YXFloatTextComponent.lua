@@ -1,6 +1,7 @@
 ---@class YXFloatTextComponent_C:ActorComponent
 --Edit Below--
 local YXFloatTextComponent = {}
+local FloatTextZOrder = 1000
 
 -- 飘字 Widget 资源路径
 YXFloatTextComponent.WidgetClassPath = 'Asset/UI/BPWidget_FloatText.BPWidget_FloatText_C'
@@ -30,6 +31,7 @@ function YXFloatTextComponent:ReceiveBeginPlay()
     -- 注意：实例级数据必须在这里初始化，不能放在类定义处（否则多个实例共享同一份数据会互相污染）
     self.ActiveFloatTexts = {}  -- 当前存活的飘字 Widget 列表
     self.WidgetSlots = {}       -- Widget -> 横向错开槽位序号
+    self.AnchorLabels = {}
     local Owner = self:GetOwner()
     if Owner then
         Owner.YXFloatTextComponent = self
@@ -46,7 +48,46 @@ function YXFloatTextComponent:ReceiveEndPlay()
         self.ActiveFloatTexts = {}
         self.WidgetSlots = {}
     end
+    for Label in pairs(self.AnchorLabels or {}) do
+        Label:Close()
+    end
+    self.AnchorLabels = nil
     YXFloatTextComponent.SuperClass.ReceiveEndPlay(self)
+end
+
+-- 独立锚点不占用玩家速度飘字的扩散槽位，关闭后丢弃迟到的异步回调。
+function YXFloatTextComponent:ShowFloatTextAt(Actor, Height, Text, Color, TextScale)
+    if UGCGameSystem.IsServer() then return end
+    local Labels = self.AnchorLabels
+    if not Labels or not UGCObjectUtility.IsObjectValid(Actor) then return end
+
+    local Label = {}
+    Labels[Label] = true
+    function Label.Close()
+        if not Labels[Label] then return end
+        Labels[Label] = nil
+        if Label.Widget then
+            self:DestroyFloatTextWidget(Label.Widget)
+            Label.Widget = nil
+        end
+    end
+    UGCWidgetUtility.CreateWidgetAsync(UGCGameSystem.GetUGCResourcesFullPath(self.WidgetClassPath), function(Widget)
+        if not Widget then
+            Label:Close()
+            return
+        end
+        if not Labels[Label] or not UGCObjectUtility.IsObjectValid(Actor) then
+            UGCWidgetUtility.DestroyWidget(Widget)
+            Label:Close()
+            return
+        end
+        Label.Widget = Widget
+        if TextScale then Widget.TextScale = TextScale end
+        if Color then Widget:SetColorAndOpacity(Color) end
+        Widget:AddToViewport(FloatTextZOrder)
+        Widget:InitFloatText(Actor, Height, 0, Text, Label.Close)
+    end)
+    return Label
 end
 
 --- 在拥有该组件的角色头顶弹出一条飘字（纯客户端 UI，DS 上自动跳过）
@@ -85,7 +126,7 @@ function YXFloatTextComponent:ShowFloatText(InText)
                 UGCWidgetUtility.DestroyWidget(Widget)
                 return
             end
-            Widget:AddToViewport(1000)
+            Widget:AddToViewport(FloatTextZOrder)
             -- 槽位在回调里分配，同帧连发也能拿到不同槽位
             local SlotIndex = self:GetFreeSlotIndex()
             local SpreadOffsetX = self.SlotOffsetRanks[SlotIndex] * self.SpreadSpacing

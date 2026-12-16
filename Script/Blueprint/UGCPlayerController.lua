@@ -849,6 +849,16 @@ function UGCPlayerController:OnBackpackGamePartLoaded(_, GamePartName, PlayerCon
         { Watched = self, Interval = 0.1, Timeout = 10 })
 end
 
+function UGCPlayerController:YXAddItem(ItemID, Count)
+    if not UGCGameSystem.IsServer() then return end
+    return UGCBackpackSystemV2.AddItemV2(self, ItemID, Count)
+end
+
+function UGCPlayerController:YXRemoveItem(ItemID, Count)
+    if not UGCGameSystem.IsServer() then return end
+    return UGCBackpackSystemV2.RemoveItemV2(self, ItemID, Count)
+end
+
 function UGCPlayerController:AddStarterBackpackItem()
     if self.bStarterItemGranted then return end
     self.bStarterItemGranted = true
