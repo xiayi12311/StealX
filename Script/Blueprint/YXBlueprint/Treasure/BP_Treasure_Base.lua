@@ -35,6 +35,10 @@ BP_Treasure_Base.DisplayTableName = ""
 -- 网格缓存：路径 -> UStaticMesh，同一路径只 LoadObject 一次
 BP_Treasure_Base.MeshCache = {}
 
+local CoinItemID = 8310002
+local CoinsPerSecond = 1
+local SettlementSeconds = 5
+
 -- Crowd 中心沿展物水平前向偏移的距离（厘米）
 local CrowdDistance = 300
 -- 在 Crowd 中心垂直向下探地，起点和终点分别高于、低于展物原点的距离（厘米）
@@ -260,6 +264,47 @@ function BP_Treasure_Base:IsHeldByKey(PlayerKey)
     return self:IsHeld() and Holder ~= 0 and Holder == tonumber(PlayerKey)
 end
 
+local function SettleIncome(Treasure, Income)
+    if not UGCGameSystem.IsServer() then return end
+    -- 按累计整秒扣除实际到账数，避免定时器漂移和取回时重复结算。
+    local Seconds = math.floor(UGCGameSystem.GetTimeSeconds(Treasure) - Income.Start)
+    local Due = Seconds * CoinsPerSecond - Income.Paid
+    if Due <= 0 then return end
+
+    local PC = UGCGameSystem.GetPlayerControllerByPlayerKey(Income.OwnerKey)
+    local Added = 0
+    if UGCObjectUtility.IsObjectValid(PC) and UGCBackpackSystemV2.CheckInitPersistCompleted(PC) then
+        Added = PC:YXAddItem(CoinItemID, Due) or 0
+        Income.Paid = Income.Paid + Added
+    end
+    if Added < Due and Treasure.DisplayIncome ~= Income then
+        ugcprint(string.format("[BP_Treasure_Base] 展示结束仍有金币未到账 OwnerKey=%s 数量=%d",
+            tostring(Income.OwnerKey), Due - Added))
+    end
+end
+
+function BP_Treasure_Base:StartIncome()
+    if not UGCGameSystem.IsServer() then return end
+    local Key = self:GetOwnerKey()
+    if Key <= 0 or self.DisplayIncome then return end
+    local Income = { OwnerKey = Key, Start = UGCGameSystem.GetTimeSeconds(self), Paid = 0 }
+    self.DisplayIncome = Income
+    Income.Timer = UGCTimerUtility.CreateLuaTimer(SettlementSeconds, function()
+        if UGCObjectUtility.IsObjectValid(self) and self.DisplayIncome == Income and self:IsPlaced() then
+            SettleIncome(self, Income)
+        end
+    end, true)
+end
+
+function BP_Treasure_Base:StopIncome()
+    if not UGCGameSystem.IsServer() then return end
+    local Income = self.DisplayIncome
+    if not Income then return end
+    self.DisplayIncome = nil
+    if Income.Timer then UGCTimerUtility.RemoveLuaTimer(Income.Timer) end
+    SettleIncome(self, Income)
+end
+
 function BP_Treasure_Base:SpawnCrowd(Table)
     if not UGCGameSystem.IsServer() then return end
     if UGCObjectUtility.IsObjectValid(self.CrowdActor) then return end
@@ -290,7 +335,7 @@ function BP_Treasure_Base:SpawnCrowd(Table)
 
     local Facing = { Roll = 0, Pitch = 0, Yaw = Rot.Yaw + 90 }
     local Crowd = UGCGameSystem.UGCRequire("Script.Art.Room.Crowd")
-    self.CrowdActor = Crowd.SpawnCrowd(Position, Facing, CrowdLineup, true)
+    self.CrowdActor = Crowd.SpawnCrowd(Position, Facing, CrowdLineup, true, self:GetOwnerKey(), CoinsPerSecond)
 end
 
 function BP_Treasure_Base:RemoveCrowd(bImmediate)
@@ -375,6 +420,7 @@ end
 -- 仅释放仍属于自己的槽位，防止旧宝物销毁时清掉新展品。
 function BP_Treasure_Base:ReleaseDisplay()
     if not UGCGameSystem.IsServer() then return end
+    self:StopIncome()
     local Table = self.DisplayTable
     if Table and UGCObjectUtility.IsObjectValid(Table) and Table.DisplayedTreasure == self then
         Table.DisplayedTreasure = nil
@@ -489,6 +535,7 @@ function BP_Treasure_Base:PlaceOnTable(Table, Top)
     self.TreasureState = self.STATE_PLACED
     self:RefreshPresentation()
     LogDisplay(self, Name)
+    self:StartIncome()
     self:SpawnCrowd(Table)
     return true
 end
