@@ -63,6 +63,7 @@ end
 
 function BP_Treasure_Base:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
+        self:ReleaseCarryPose()
         self:ReleaseDisplay()
         self:RemoveCrowd(true)
     else
@@ -383,6 +384,16 @@ function BP_Treasure_Base:ReleaseDisplay()
     self.DisplayTableName = ""
 end
 
+-- 销毁时可能已解除附着，记录成功抱起的角色，放置和销毁只扣一次。
+function BP_Treasure_Base:ReleaseCarryPose()
+    if not UGCGameSystem.IsServer() then return end
+    local Pawn = self.CarryPawn
+    self.CarryPawn = nil
+    if Pawn and UGCObjectUtility.IsObjectValid(Pawn) then
+        Pawn:ChangeHeldTreasureCount(-1)
+    end
+end
+
 -- 孵化完成直接抱起，展台取回则必须与当前占用者一致。
 function BP_Treasure_Base:PickUpByPawn(Pawn, Table)
     if not UGCGameSystem.IsServer() then return false end
@@ -421,6 +432,8 @@ function BP_Treasure_Base:PickUpByPawn(Pawn, Table)
     self:ReleaseDisplay()
     self.HolderKey = Key
     self.TreasureState = self.STATE_HELD
+    self.CarryPawn = Pawn
+    Pawn:ChangeHeldTreasureCount(1)
     self:RefreshPresentation()
     self:RemoveCrowd(false)
     return true
@@ -487,6 +500,7 @@ function BP_Treasure_Base:PlaceOnTable(Table, Top)
     self.DisplayTableName = Name
     self.HolderKey = 0
     self.TreasureState = self.STATE_PLACED
+    self:ReleaseCarryPose()
     self:RefreshPresentation()
     LogDisplay(self, Name)
     self:SpawnCrowd(Table)

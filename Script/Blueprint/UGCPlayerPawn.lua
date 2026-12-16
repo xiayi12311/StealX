@@ -7,6 +7,7 @@ local UGCPlayerPawn = {
     MoveOrientRotationRate = 720,
     RunningMachineYaw = -1, -- 负值表示未上机，0 是有效朝向
     TrainingBarStartTime = 0,
+    HeldTreasureCount = 0,
     RopeAnimState = 0, -- 0 脱离，1 悬停，2 升降
 }
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
@@ -194,7 +195,22 @@ function UGCPlayerPawn:RPC_RequestWorldGuideGoal(route, runId)
 end
 
 function UGCPlayerPawn:GetReplicatedProperties()
-    return "RopeAnimState", "TrainingBarStartTime", "RunningMachineYaw"
+    return "RopeAnimState", "TrainingBarStartTime", "RunningMachineYaw", "HeldTreasureCount"
+end
+
+function UGCPlayerPawn:OnRep_HeldTreasureCount()
+    if UGCGameSystem.IsServer() then return end
+    self:ApplyCarryAnim()
+end
+
+function UGCPlayerPawn:ChangeHeldTreasureCount(Delta)
+    if not UGCGameSystem.IsServer() then return end
+    self.HeldTreasureCount = math.max(0, self.HeldTreasureCount + Delta)
+    self:ApplyCarryPoseBlock()
+end
+
+function UGCPlayerPawn:NeedsCarryPose()
+    return self.bCarryingEgg == true or self.HeldTreasureCount > 0
 end
 
 function UGCPlayerPawn:OnRep_RunningMachineYaw()
@@ -319,14 +335,14 @@ end
 -- 搬运中禁掉蹲/趴（仅服务端）：单节点混合空间只有站立采样，姿态必须锁在站立；跳跃不限制
 function UGCPlayerPawn:ApplyCarryPoseBlock()
     if not UGCGameSystem.IsServer() then return end
-    local Carrying = self.bCarryingEgg == true
-    if Carrying == (self.CarryPoseBlocked == true) then return end
-    self.CarryPoseBlocked = Carrying
+    local bCarrying = self:NeedsCarryPose()
+    if bCarrying == (self.CarryPoseBlocked == true) then return end
+    self.CarryPoseBlocked = bCarrying
     for _, TagName in ipairs({"PawnState.Pose.Crouch", "PawnState.Pose.Prone"}) do
         local Tag = UGCGameplayTagSystem.RequestGameplayTag(TagName)
         if Tag ~= nil and UGCGameplayTagSystem.IsValidTag(Tag) then
             -- 禁用计数 +1 / -1 配对；禁用时打断已经在蹲/趴的姿态
-            UGCPersistEffectSystem.SetDynamicStateDisabled(self, Tag, Carrying, Carrying)
+            UGCPersistEffectSystem.SetDynamicStateDisabled(self, Tag, bCarrying, bCarrying)
         end
     end
 end
@@ -464,14 +480,14 @@ end
 function UGCPlayerPawn:ApplyCarryAnim(ForceRestore)
     self:ApplyCarryPoseBlock()
     if UGCGameSystem.IsServer() then return end
-    local Carrying = self.bCarryingEgg == true
+    local bCarrying = self:NeedsCarryPose()
     local State = self.RopeAnimState
     if self.LocalRopeAnimState ~= nil and UGCGameSystem.GetLocalPlayerPawn() == self then
         State = self.LocalRopeAnimState
     end
     local Climbing = State == 1 or State == 2
     if self.EggHoldAnim and not Climbing then return end
-    if ForceRestore ~= true and not Climbing and not self.RopeAnimOn and Carrying == (self.CarryAnimOn == true) then return end
+    if ForceRestore ~= true and not Climbing and not self.RopeAnimOn and bCarrying == (self.CarryAnimOn == true) then return end
     local Mesh = self.Mesh
     if Mesh == nil or not UGCObjectUtility.IsObjectValid(Mesh) then return end
     if Climbing then
@@ -492,15 +508,15 @@ function UGCPlayerPawn:ApplyCarryAnim(ForceRestore)
         Mesh:SetPlayRate(Rate)
         return
     end
-    if Carrying and not UE.IsValid(self.StealBlendSpace) then
+    if bCarrying and not UE.IsValid(self.StealBlendSpace) then
         if not self.RopeAnimOn and ForceRestore ~= true then return end
-        Carrying = false
+        bCarrying = false
     end
     if self.RopeAnimOn then Mesh:SetPlayRate(1) end
     self.RopeAnimOn = false
-    self.CarryAnimOn = Carrying
+    self.CarryAnimOn = bCarrying
     self.CarryBlendInput = nil
-    if Carrying then
+    if bCarrying then
         Mesh:PlayAnimation(self.StealBlendSpace, true)
         -- 速率统一从 1 起步：上跑步机时由 UpdateCarryAnim 按玩家速度倍率接管
         self.CarryPlayRate = nil

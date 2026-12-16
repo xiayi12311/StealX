@@ -1,27 +1,85 @@
 ---@class BP_Professer_Base_C:AActor
+---@field WidgetBubble_3 UWidgetComponent
+---@field WidgetBubble_1 UWidgetComponent
+---@field WidgetBubble_2 UWidgetComponent
+---@field Widget_3 UWidgetComponent
+---@field Widget_1 UWidgetComponent
+---@field Widget_2 UWidgetComponent
 ---@field ParticleSystem UParticleSystemComponent
 ---@field P_Team_Season1 UParticleSystemComponent
 ---@field P_Team_Season UParticleSystemComponent
----@field Widget2 UWidgetComponent
----@field Widget1 UWidgetComponent
----@field Widget UWidgetComponent
 ---@field SkeletalMesh3 USkeletalMeshComponent
 ---@field SkeletalMesh2 USkeletalMeshComponent
 ---@field SkeletalMesh1 USkeletalMeshComponent
 ---@field DefaultSceneRoot USceneComponent
 --Edit Below--
----@type Stage_C
--- 孵蛋围观教授：三个头顶标牌（Widget / Widget1 / Widget2）的距离显隐。
--- 蓝图里三个 Widget 组件的 Space 都是 **Screen（屏幕空间）**：引擎自动正对相机、
--- 不被任何 3D 物体遮挡、不受 Actor 缩放影响（不拉伸发糊）。
--- 因此代码**不需要**再做任何朝向 / 位移 / 缩放干预，只负责按距离显隐：
--- Screen 标牌会穿透墙体，没有距离限制的话隔着墙也能看到。
--- 显隐条件：本地玩家**角色**离教授 ≤ WidgetShowDistance 时三个标牌一起显示，否则一起隐藏。
--- （按角色算而非相机：第三人称拉远视角时角色仍站在教授旁，标牌不该因此消失）
 local BP_Professer_Base = {}
 
--- 标牌只在本地相机距教授这个距离（cm）内显示
-BP_Professer_Base.WidgetShowDistance = 500
+-- 标牌和气泡共用本地角色距离（厘米）。台词依次对应 WidgetBubble_1 到 WidgetBubble_3。
+BP_Professer_Base.WidgetShowDistance = 800
+BP_Professer_Base.BubbleLines = {
+    { "先记录纹饰特征", "这道纹路很少见！", "看，花纹连起来了！" },
+    { "让我再瞧瞧……", "这颜色真特别！", "值得好好收藏！" },
+    { "听，有动静吗？", "猜猜是什么品质？", "我可得仔细看！" },
+}
+
+-- 客户端独立播放，同一组教授同时只展示一句。
+function BP_Professer_Base:StopBubble()
+    if UGCGameSystem.IsServer() then return end
+    if UE.IsValid(self.ActiveBubble) then
+        self.ActiveBubble:HideBubble()
+    end
+    self.ActiveBubble = nil
+    self.BubbleRemaining = 0
+end
+
+function BP_Professer_Base:UpdateBubble(DeltaTime)
+    if UGCGameSystem.IsServer() then return end
+    if not self.bWidgetsVisible then return end
+
+    self.NextSpeech = self.NextSpeech - DeltaTime
+    if self.ActiveBubble then
+        self.BubbleRemaining = self.BubbleRemaining - DeltaTime
+        if self.BubbleRemaining > 0 then return end
+        self:StopBubble()
+    end
+    if self.NextSpeech > 0 then return end
+
+    -- Widget 可能比 Actor 晚初始化。只在准备发言时查找，未就绪时稍后再试。
+    self.NextSpeech = 0.25
+    local Speakers, Previous = {}, nil
+    for Index, Lines in ipairs(self.BubbleLines) do
+        local Component = self["WidgetBubble_" .. Index]
+        if UE.IsValid(Component) and #Lines > 0 then
+            local Bubble = Component:GetUserWidgetObject()
+            if UE.IsValid(Bubble) and Bubble.ShowBubble then
+                local Candidate = { Index = Index, Widget = Bubble, Lines = Lines }
+                if Index == self.LastSpeaker then
+                    Previous = Candidate
+                else
+                    Speakers[#Speakers + 1] = Candidate
+                end
+            end
+        end
+    end
+    local Speaker = #Speakers > 0 and Speakers[math.random(#Speakers)] or Previous
+    if not Speaker then return end
+    local Lines = Speaker.Lines
+    local Last = self.LastBubbleLines[Speaker.Index]
+    local Pick
+    if Last and #Lines > 1 then
+        Pick = (Last - 1 + math.random(#Lines - 1)) % #Lines + 1
+    else
+        Pick = math.random(#Lines)
+    end
+    local Duration = Speaker.Widget:ShowBubble(Lines[Pick])
+    if not Duration then return end
+    self.ActiveBubble = Speaker.Widget
+    self.LastSpeaker = Speaker.Index
+    self.LastBubbleLines[Speaker.Index] = Pick
+    self.BubbleRemaining = Duration
+    self.NextSpeech = 2 + math.random() * 2
+end
 
 -- ⭐ 标牌距离显隐（仅客户端表现）⭐
 
@@ -131,7 +189,16 @@ function BP_Professer_Base:SetWidgetsVisible(bVisible)
     end
 
     self.bWidgetsVisible = bVisible
-    for _, Component in ipairs({ self.Widget, self.Widget1, self.Widget2 }) do
+    if not UGCGameSystem.IsServer() then
+        self:StopBubble()
+        self.NextSpeech = 0.5
+        for _, Component in pairs({ self.WidgetBubble_1, self.WidgetBubble_2, self.WidgetBubble_3 }) do
+            if UE.IsValid(Component) then
+                UGCActorComponentUtility.SetComponentVisible(Component, bVisible)
+            end
+        end
+    end
+    for _, Component in pairs({ self.Widget_1, self.Widget_2, self.Widget_3 }) do
         if UE.IsValid(Component) then
             UGCActorComponentUtility.SetComponentVisible(Component, bVisible)
         end
@@ -170,6 +237,7 @@ function BP_Professer_Base:ReceiveBeginPlay()
         return
     end
     UGCActorComponentUtility.SetActorTickEnabled(self, true)
+    self.LastBubbleLines = {}
     self.bWidgetsVisible = nil
     self:UpdateWidgetsVisible()
     -- 标牌先摆好再播特效：特效调用万一失败也不影响标牌显示
@@ -182,6 +250,16 @@ end
 function BP_Professer_Base:ReceiveTick(DeltaTime)
     BP_Professer_Base.SuperClass.ReceiveTick(self, DeltaTime)
     self:UpdateWidgetsVisible()
+    if not UGCGameSystem.IsServer() then
+        self:UpdateBubble(DeltaTime)
+    end
+end
+
+function BP_Professer_Base:ReceiveEndPlay(EndPlayReason)
+    if not UGCGameSystem.IsServer() then
+        self:StopBubble()
+    end
+    BP_Professer_Base.SuperClass.ReceiveEndPlay(self, EndPlayReason)
 end
 
 return BP_Professer_Base
