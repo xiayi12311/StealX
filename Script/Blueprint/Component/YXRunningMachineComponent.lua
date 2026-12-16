@@ -35,7 +35,7 @@ YXRunningMachineComponent.NewPawnCheckInterval = 0.5
 YXRunningMachineComponent.SpeedWatchInterval = 0.5
 
 -- 基础步间隔（秒）：速度倍率为 1 时走一步的时长。由角色冲刺动画折算而来：
--- Unarmed_Stand_Sprint_F 一个循环约 0.5s、含 2 步 → 单步 0.25s
+-- StandSprint 一个循环约 0.5s、含 2 步 → 单步 0.25s
 YXRunningMachineComponent.BaseStepInterval = 0.25
 
 -- 单步间隔下限（秒）：速度倍率无限增长时，防止定时器退化成每帧触发
@@ -207,11 +207,6 @@ end
 -- ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐ 原地跑表现（客户端） ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
 -- 玩家在跑步机上被锁了移动、实际速度是 0，动画蓝图只会播 Idle；这里把身体 Mesh 切到单节点循环播放奔跑序列，
 -- 停止时切回动画蓝图。带着蛋时 Mesh 归搬运动画管（UGCPlayerPawn），这里不播也不还原。
--- 候选路径按顺序尝试：优先冲刺（Sprint，动作幅度大、更接近真奔跑），失败退回普通跑（Run）
-YXRunningMachineComponent.RunAnimAssetPaths = {
-    "/Game/Arts_Player/Characters/Animation/Shared_Anim/WeaponType_Anim/Unarmed/Stand/Unarmed_Stand_Sprint_F.Unarmed_Stand_Sprint_F",
-    "/Game/Arts_Player/Characters/Animation/Shared_Anim/WeaponType_Anim/Unarmed/Stand/Unarmed_Stand_Run_F.Unarmed_Stand_Run_F",
-}
 -- 播放速率区间：倍率低于下限不放慢，高于上限不再加速（上限越高腿摆越快，过高会鬼畜）
 YXRunningMachineComponent.RunAnimRateMin = 1.0
 YXRunningMachineComponent.RunAnimRateMax = 4.0
@@ -219,8 +214,6 @@ YXRunningMachineComponent.RunAnimRateMax = 4.0
 YXRunningMachineComponent.RunAnimRefreshInterval = 5.0
 -- 服务端「正在跑的玩家列表」快照的广播间隔（秒）：给中途加入或漏收即时广播的客户端补播
 YXRunningMachineComponent.RunningSnapshotInterval = 5.0
--- 奔跑动画资产缓存：nil 未加载 / false 已尝试且失败（失败不再重试，避免刷日志）
-YXRunningMachineComponent.RunAnimAsset = nil
 -- 本端正在播原地跑的角色：Pawn -> { Timer = 速率刷新定时器 }
 YXRunningMachineComponent.RunAnimStates = {}
 -- 本端正在跑步机上的角色：Pawn -> true（带蛋时 Mesh 归搬运动画管，这个标记仍要留着）
@@ -228,26 +221,6 @@ YXRunningMachineComponent.RunningPawns = {}
 -- 服务端快照定时器与存活实例数：整个进程只起一份（每个玩家的组件实例都会 BeginPlay / EndPlay）
 YXRunningMachineComponent.RunningSnapshotTimer = nil
 YXRunningMachineComponent.LiveInstanceCount = 0
---- 加载奔跑动画资产：按候选路径依次尝试，进程内只加载一次，全部失败后不再重试
---- 执行端：仅客户端
----@return UAnimationAsset|nil 奔跑动画资产，加载失败返回 nil
-function YXRunningMachineComponent:GetRunAnimAsset()
-    if YXRunningMachineComponent.RunAnimAsset == nil then
-        YXRunningMachineComponent.RunAnimAsset = false
-        for _, Path in ipairs(YXRunningMachineComponent.RunAnimAssetPaths) do
-            local Asset = UE.LoadObject(Path)
-            if Asset ~= nil then
-                YXRunningMachineComponent.RunAnimAsset = Asset
-                break
-            end
-        end
-
-        if YXRunningMachineComponent.RunAnimAsset == false then
-            ugcprint("[YXRunningMachineComponent] 奔跑动画加载失败，候选路径全部无效")
-        end
-    end
-    return YXRunningMachineComponent.RunAnimAsset or nil
-end
 
 --- 取角色身体骨骼网格组件：原地跑动画挂在它上面
 --- 执行端：双端可用
@@ -332,8 +305,10 @@ function YXRunningMachineComponent:ApplyRunningAnim(Pawn, bRunning)
         end
 
         local Mesh = GetPawnBodyMesh(Pawn)
-        local Asset = self:GetRunAnimAsset()
-        if Mesh == nil or Asset == nil then
+        if Mesh == nil then return end
+
+        local Asset = Pawn.ExtraAnimList and Pawn.ExtraAnimList:Get("StandSprint")
+        if Asset == nil then
             return
         end
 

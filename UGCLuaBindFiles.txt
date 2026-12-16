@@ -38,6 +38,7 @@ Script/Blueprint/YXBlueprint/Area/BP_Area_Field.lua
 Script/Blueprint/YXBlueprint/Area/BP_Area_Lobby.lua
 Script/Blueprint/YXBlueprint/Audience/BP_Crowd_Base.lua
 Script/Blueprint/YXBlueprint/Audience/BP_Professer_Base.lua
+Script/Blueprint/YXBlueprint/Audience/BP_SingleProfessor_Base.lua
 Script/Blueprint/YXBlueprint/DisplayTable/BP_DisplayTable_Base.lua
 Script/Blueprint/YXBlueprint/DisplayTable/DisplayTest.lua
 Script/Blueprint/YXBlueprint/Egg/BP_Egg_Base.lua
