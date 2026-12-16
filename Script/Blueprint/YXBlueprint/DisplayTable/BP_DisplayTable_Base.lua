@@ -64,62 +64,8 @@ end
 
 -- [Editor Generated Lua] function define End;
 
---- 展台内是否已经有产物（按产物落在摆放点附近判定）
---- 这里的判定放在 YXEggComponent 里做（要扫全场景宝物），本类只提供摆放点
-
---- 取摆放点：直接用展台 Actor 原点（+ DisplayOffsetZ 高度微调）
---- 不再取包围盒：`GetActorBounds` 的返回值个数不可靠，且 `bOnlyCollidingComponents=false` 会把玩家站立判定 Box
---- 一起算进去，摆放点会偏出台面。高度不合适时用蓝图上的 `DisplayOffsetZ` 调。
---- 执行端：双端可用
----@return Vector|nil 摆放点，取不到返回 nil
-function BP_DisplayTable_Base:GetDisplayLocation()
-    local OffsetZ = tonumber(self.DisplayOffsetZ) or 0
-
-    local Loc = UGCActorComponentUtility.GetActorLocation(self)
-    if Loc == nil then
-        return nil
-    end
-
-    return Vector.New(Loc.X, Loc.Y, Loc.Z + OffsetZ)
-end
-
---- 角色是否站在本展台的 Box 内（手工做盒判定：盒体可能旋转过，这里按未旋转近似，和跑步机同一套做法）
---- 执行端：双端可用
----@param Pawn UGCPlayerPawn 待判定的角色
----@return boolean 在盒内为 true
-function BP_DisplayTable_Base:IsPawnInsideBox(Pawn)
-    local Box = self.Box
-    if Box == nil or Pawn == nil then
-        return false
-    end
-
-    local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
-    if PawnLoc == nil then
-        return false
-    end
-
-    local BoxLoc = nil
-    if Box.K2_GetComponentLocation ~= nil then
-        BoxLoc = Box:K2_GetComponentLocation()
-    end
-    if BoxLoc == nil then
-        -- 拿不到组件世界坐标时，按「盒体居中在展台原点」近似（多数展台就是这么摆的）
-        BoxLoc = UGCActorComponentUtility.GetActorLocation(self)
-    end
-    if BoxLoc == nil then
-        return false
-    end
-
-    local Extent = Box:GetScaledBoxExtent()
-    if Extent == nil then
-        return false
-    end
-
-    local DX = math.abs(PawnLoc.X - BoxLoc.X)
-    local DY = math.abs(PawnLoc.Y - BoxLoc.Y)
-    local DZ = math.abs(PawnLoc.Z - BoxLoc.Z)
-
-    return DX <= Extent.X and DY <= Extent.Y and DZ <= Extent.Z
+function BP_DisplayTable_Base:GetDisplayMesh()
+    return self.STCustomMesh
 end
 
 return BP_DisplayTable_Base

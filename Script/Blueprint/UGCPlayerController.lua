@@ -1,4 +1,6 @@
 ---@class UGCPlayerController_C:BP_UGCPlayerController_C
+---@field YX_TreasureComponent YX_TreasureComponent_C
+---@field YX_DisplayTableComponent YX_DisplayTableComponent_C
 ---@field YXWidgetMangerComponent YXWidgetMangerComponent_C
 ---@field YXTerritoryComponent YXTerritoryComponent_C
 ---@field YXEggComponent YXEggComponent_C
