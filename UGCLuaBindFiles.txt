@@ -40,6 +40,9 @@ Script/Blueprint/YXBlueprint/Egg/BP_Egg_Base.lua
 Script/Blueprint/YXBlueprint/Egg/BP_SpawnEggArea_Base.lua
 Script/Blueprint/YXBlueprint/RunningMachine/BP_RunningMachine_Base.lua
 Script/Blueprint/YXBlueprint/RunningMachine/StrengthValue.lua
+Script/Blueprint/YXBlueprint/SpecialCharacter/BP_SpecialCharacter.lua
+Script/Blueprint/YXBlueprint/SpecialCharacter/Test_SpecialCharacter.lua
+Script/Blueprint/YXBlueprint/SpecialCharacter/YX_SpecialCharacterBase.lua
 Script/Blueprint/YXBlueprint/Territory/BP_Territory_Base.lua
 Script/Blueprint/YXBlueprint/Treasure/BP_Treasure_Base.lua
 Script/Common/NewPlayerGuide.lua

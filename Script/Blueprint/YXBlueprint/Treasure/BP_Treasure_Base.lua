@@ -43,6 +43,16 @@ BP_Treasure_Base.SyncWarnDistance = 50
 -- 网格缓存：路径 -> UStaticMesh，同一路径只 LoadObject 一次
 BP_Treasure_Base.MeshCache = {}
 
+-- Crowd 中心沿展物水平前向偏移的距离（厘米）
+local CrowdDistance = 300
+-- 在 Crowd 中心垂直向下探地，起点和终点分别高于、低于展物原点的距离（厘米）
+local CrowdTraceUp, CrowdTraceDown = 2000, 5000
+-- 下标对应 Crowd 的站位编号（1 对应 Position_01），值为资源表 Actor 行的人物 Key
+local CrowdLineup = {}
+for Index = 1, 5 do
+    CrowdLineup[Index] = "Test_SpecialCharacter"
+end
+
 --- 引擎回调：按已同步过来的路径补一次网格（客户端初始复制不一定触发 OnRep，这里兜底）
 --- 执行端：双端可用
 function BP_Treasure_Base:ReceiveBeginPlay()
@@ -252,6 +262,57 @@ function BP_Treasure_Base:IsHeldByKey(PlayerKey)
     return Holder ~= 0 and Holder == tonumber(PlayerKey)
 end
 
+function BP_Treasure_Base:SpawnCrowd(Table)
+    if not UGCGameSystem.IsServer() then return end
+    if UGCObjectUtility.IsObjectValid(self.CrowdActor) then return end
+
+    local Loc = UGCActorComponentUtility.GetActorLocation(self)
+    local Rot = UGCActorComponentUtility.GetActorRotation(self)
+    if not Loc or not Rot then return end
+
+    local Angle = math.rad(Rot.Yaw)
+    local Position = {
+        X = Loc.X + CrowdDistance * math.cos(Angle),
+        Y = Loc.Y + CrowdDistance * math.sin(Angle),
+        Z = Loc.Z,
+    }
+    local Ignore = { Table }
+    for _, Pawn in pairs(UGCGameSystem.GetAllPlayerPawn() or {}) do
+        if UGCObjectUtility.IsObjectValid(Pawn) then
+            Ignore[#Ignore + 1] = Pawn
+        end
+    end
+    local Start = { X = Position.X, Y = Position.Y, Z = Loc.Z + CrowdTraceUp }
+    local Finish = { X = Position.X, Y = Position.Y, Z = Loc.Z - CrowdTraceDown }
+    local bHit, Hit = UGCSceneQueryUtility.QueryByLineSingle(self, Start, Finish,
+        ESceneQueryType.TraceTeleport, Ignore, true)
+    if bHit and Hit and not Hit.bStartPenetrating and Hit.ImpactPoint then
+        Position.Z = Hit.ImpactPoint.Z
+    end
+
+    local Facing = { Roll = 0, Pitch = 0, Yaw = Rot.Yaw + 180 }
+    local Crowd = UGCGameSystem.UGCRequire("Script.Art.Room.Crowd")
+    self.CrowdActor = Crowd.SpawnCrowd(Position, Facing, CrowdLineup, true)
+end
+
+function BP_Treasure_Base:RemoveCrowd(bImmediate)
+    if not UGCGameSystem.IsServer() then return end
+    local Actor = self.CrowdActor
+    self.CrowdActor = nil
+    if not UGCObjectUtility.IsObjectValid(Actor) then return end
+
+    if bImmediate then
+        Actor:DestroyCrowd()
+    else
+        Actor:DissolveOut(true)
+    end
+end
+
+function BP_Treasure_Base:ReceiveEndPlay(Reason)
+    if UGCGameSystem.IsServer() then self:RemoveCrowd(true) end
+    BP_Treasure_Base.SuperClass.ReceiveEndPlay(self, Reason)
+end
+
 --- 被玩家抱起：附着到角色身上，摆到头顶，进入 HELD
 --- 执行端：仅服务端
 ---@param Pawn UGCPlayerPawn 抱起的玩家
@@ -286,6 +347,7 @@ function BP_Treasure_Base:PickUpByPawn(Pawn)
 
     self:SetHolderKey(HolderKey)
     self:SetTreasureState(self.STATE_HELD)
+    self:RemoveCrowd(false)
 
     local NowLoc = UGCActorComponentUtility.GetActorLocation(self)
     ugcprint(string.format("[BP_Treasure_Base] 产物已被抱起 HolderKey=%s 位置=(%.0f,%.0f,%.0f)",
@@ -328,6 +390,7 @@ function BP_Treasure_Base:PlaceOnTable(Table)
     self.DisplaySeq = (tonumber(self.DisplaySeq) or 0) + 1
 
     self:SetTreasureState(self.STATE_PLACED)
+    self:SpawnCrowd(Table)
 
     -- 打点：摆放点与实际落位，排查「产物不见了」时看这三个坐标
     local FinalLoc = UGCActorComponentUtility.GetActorLocation(self)

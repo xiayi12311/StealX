@@ -18,217 +18,283 @@
 --Edit Below--
 local Crowd = {}
 
-local VisibleSeconds = 1.5
-local HiddenSeconds = 0.8
-local VisibleDissolve = -0.10
-local HiddenDissolve = 1.36
-local EndBlendStart = 0.75
-local EndBlendFinish = 0.98
-local DissolveTargetTag = "DissolveTarget"
-local HairSlotTagPrefix = "DissolveHair:"
-local ExistingMeshFields = { "SkeletalMesh", "SkeletalMesh1", "SkeletalMesh2", "SkeletalMesh3", "SkeletalMesh4" }
+Crowd.CrowdData = ""
 
-local BodyTextureParameters = {
-    { Source = "BaseColor", Target = "BaseColor_1" },
-    { Source = "Normal", Target = "Normal_1" },
-    { Source = "RMA", Target = "RMA_1" },
-}
+local CrowdKey = "Crowd"
+local PositionPattern = "^Position_(%d+)$"
+local Preview = -1
+local VisibleSeconds, HiddenSeconds = 1.5, 0.8
+local VisibleDissolve, HiddenDissolve = -0.10, 1.36
 
--- Used only by this blueprint. Match the body and hair visibility ranges to the same playback progress.
-function Crowd:UpdateDissolveProgress(Progress)
-    local State = self.DissolveState
-    if State.Progress == Progress then return end
-    State.Progress = Progress
+local function ServerTime(Context)
+    local Game = UGCGameSystem.GetGameState()
+    if UGCObjectUtility.IsObjectValid(Game) then return Game:GetServerWorldTimeSeconds() end
+    return UGCGameSystem.GetTimeSeconds(Context)
+end
 
-    local BodyAmount
-    local HairAmount
-    if Progress >= 1 then
-        BodyAmount = HiddenDissolve
-        HairAmount = HiddenDissolve
+local function GetPositions(Actor)
+    local Positions = {}
+    for _, Component in ipairs(UGCActorComponentUtility.GetComponentsByOwner(Actor) or {}) do
+        local Index = UGCObjectUtility.GetObjectName(Component):match(PositionPattern)
+        if Index then Positions[tonumber(Index)] = Component end
+    end
+    return Positions
+end
+
+-- 进度 0 为可见，1 为隐藏。中途反向时保持原速度。
+local function GetProgress(Actor, Now)
+    local Fade = Actor.CrowdFade
+    local Elapsed = math.max(0, Now - Fade.Start)
+    local OutTime = math.max(0.05, Actor.DissolveOutSeconds)
+    local InTime = math.max(0.05, Actor.DissolveInSeconds)
+    if Fade.Target == Preview then
+        local OutEnd = VisibleSeconds + OutTime
+        local HiddenEnd = OutEnd + HiddenSeconds
+        local Clock = Elapsed % (HiddenEnd + InTime)
+        if Clock >= HiddenEnd then return 1 - (Clock - HiddenEnd) / InTime end
+        return math.min(1, math.max(0, (Clock - VisibleSeconds) / OutTime))
+    end
+    if Fade.Target == 1 then return math.min(1, Fade.From + Elapsed / OutTime) end
+    return math.max(0, Fade.From - Elapsed / InTime)
+end
+
+-- 阵容和时间一起复制，晚加入的客户端不会先显示一帧旧状态。
+local function Publish(Actor, Now, From, Target)
+    if not UGCGameSystem.IsServer() then return end
+    Actor.CrowdFade = { Start = Now, From = From, Target = Target }
+    Actor.CrowdData = string.format("%.6f,%.6f,%d\n%s", Now, From, Target, Actor.CrowdRoster)
+    Actor:ForceNetUpdate()
+end
+
+--- 服务端入口。Lineup 为站位编号到 Actor 资源 Key 的映射，可跳过空位。
+function Crowd.SpawnCrowd(Location, Rotation, Lineup, bDissolveIn)
+    if not UGCGameSystem.IsServer() then return end
+    if type(Lineup) ~= "table" or not next(Lineup) then return nil end
+    local Rows = {}
+    for Index, Key in pairs(Lineup) do
+        if type(Index) ~= "number" or Index < 1 or Index % 1 ~= 0
+            or type(Key) ~= "string" or Key == "" or Key == CrowdKey or Key:find("[\r\n]") then
+            ugcprint("[Crowd] 无效站位或人物资源 " .. tostring(Index) .. "=" .. tostring(Key))
+            return nil
+        end
+        local Info = YX_Res.GetInfo("Actor", Key)
+        if not Info or not Info.IsClass then
+            ugcprint("[Crowd] 人物未配置 Actor 软类 " .. Key)
+            return nil
+        end
+        Rows[#Rows + 1] = string.format("%d=%s", Index, Key)
+    end
+
+    local Class = YX_Res.Get("Actor", CrowdKey)
+    local Game = UGCGameSystem.GetGameState()
+    if not UGCObjectUtility.IsObjectValid(Class) or not UGCObjectUtility.IsObjectValid(Game) then return nil end
+    local Actor = UGCActorComponentUtility.SpawnActor(Game, Class, Location, Rotation, {X=1,Y=1,Z=1}, nil)
+    if not UGCObjectUtility.IsObjectValid(Actor) then return nil end
+    local Positions = GetPositions(Actor)
+    for Index in pairs(Lineup) do
+        if not Positions[Index] then
+            ugcprint("[Crowd] 找不到站位 " .. tostring(Index))
+            UGCActorComponentUtility.DestroyActor(Actor)
+            return nil
+        end
+    end
+    Actor.CrowdRoster = table.concat(Rows, "\n")
+    if bDissolveIn then
+        Publish(Actor, ServerTime(Actor), 1, 0)
     else
-        if Progress <= 0.10 then
-            BodyAmount = VisibleDissolve + 0.14 * (Progress / 0.10)
-        else
-            BodyAmount = 0.04 + 0.58 * ((Progress - 0.10) / 0.90)
-        end
-        if Progress <= 0.25 then
-            HairAmount = VisibleDissolve + 0.273 * (Progress / 0.25)
-        else
-            HairAmount = 0.173 + 0.27 * (Progress - 0.25)
-        end
+        Publish(Actor, ServerTime(Actor), 0, Actor.bLoopDissolvePreview and Preview or 0)
     end
+    return Actor
+end
 
-    local bIsVisible = Progress < 1
-    local EndAlpha = math.min(1, math.max(0, (Progress - EndBlendStart) / (EndBlendFinish - EndBlendStart)))
-    for _, Target in ipairs(State.Targets) do
-        local TargetBody, TargetHair = BodyAmount, HairAmount
-        if Target.bBlendDissolveEnd and EndAlpha > 0 then
-            -- Finish the mask before the mesh visibility changes.
-            TargetBody = BodyAmount + (HiddenDissolve - BodyAmount) * EndAlpha
-            TargetHair = HairAmount + (HiddenDissolve - HairAmount) * EndAlpha
-        end
-        for _, Slot in ipairs(Target.Slots) do
-            Slot.Material:SetScalarParameterValue("Dissolve", Slot.bIsHair and TargetHair or TargetBody)
-        end
-        if Target.bIsVisible ~= bIsVisible then
-            Target.bIsVisible = bIsVisible
-            Target.Mesh:SetVisibility(bIsVisible, false, false)
-        end
+local function StopTimer(Actor)
+    if Actor.CrowdTimer then
+        UGCTimerUtility.RemoveLuaTimer(Actor.CrowdTimer)
+        Actor.CrowdTimer = nil
     end
 end
 
--- Used only by this blueprint. Validate all slots on this mesh before assigning any materials.
-function Crowd:CreateDissolveTarget(Mesh, BodyTemplate, HairTemplate)
-    local Target = { Mesh = Mesh, Slots = {}, bBlendDissolveEnd = Mesh == self.SkeletalMesh1 }
-    local HairIndex = Mesh:GetMaterialIndex("hair")
-    local SlotNames = Mesh:GetMaterialSlotNames()
-    local SlotCount = SlotNames:Num()
-    if SlotCount == 0 then return nil, "mesh has no material slots" end
-
-    local NoGlow = KismetMathLibrary.MakeColor(0, 0, 0, 0)
-    for Index = 0, SlotCount - 1 do
-        local SlotName = tostring(SlotNames:Get(Index + 1))
-        local bIsHair = Index == HairIndex or Mesh:ComponentHasTag(HairSlotTagPrefix .. SlotName)
-        if bIsHair and not UE.IsValid(HairTemplate) then
-            return nil, string.format("slot %s has no hair dissolve material", SlotName)
-        end
-        local Template = bIsHair and HairTemplate or BodyTemplate
-        local Material = KismetMaterialLibrary.CreateDynamicMaterialInstance(self, Template)
-        if not UE.IsValid(Material) then
-            return nil, string.format("could not create the dissolve material for slot %s", SlotName)
-        end
-
-        if not bIsHair then
-            local Original = Mesh:GetMaterial(Index)
-            if not UE.IsValid(Original) then
-                return nil, string.format("slot %s has no source material", SlotName)
-            end
-            local Source = KismetMaterialLibrary.CreateDynamicMaterialInstance(self, Original)
-            if not UE.IsValid(Source) then
-                return nil, string.format("could not read the source material for slot %s", SlotName)
-            end
-            for _, Parameter in ipairs(BodyTextureParameters) do
-                local Texture = Source:K2_GetTextureParameterValue(Parameter.Source)
-                if not UE.IsValid(Texture) then
-                    return nil, string.format("slot %s has no %s texture", SlotName, Parameter.Source)
-                end
-                Material:SetTextureParameterValue(Parameter.Target, Texture)
-            end
-            Material:SetVectorParameterValue("DIsColor01", NoGlow)
-            Material:SetVectorParameterValue("DIsColor02", NoGlow)
-        end
-
-        Target.Slots[#Target.Slots + 1] = { Index = Index, Material = Material, bIsHair = bIsHair }
-    end
-    return Target
+function Crowd:DestroyCrowd()
+    if not UGCGameSystem.IsServer() then return end
+    StopTimer(self)
+    UGCActorComponentUtility.DestroyActor(self)
 end
 
--- Used only by this blueprint. Include legacy meshes until an existing component opts in.
-function Crowd:GetDissolveMeshes(MeshClass)
-    local TaggedMeshes = UGCActorComponentUtility.GetComponentsByTag(self, MeshClass, DissolveTargetTag) or {}
-    local Meshes = {}
-    local SeenMeshes = {}
+function Crowd:DissolveIn()
+    if not UGCGameSystem.IsServer() then return end
+    if not self.CrowdFade then return end
+    StopTimer(self)
+    local Now = ServerTime(self)
+    Publish(self, Now, GetProgress(self, Now), 0)
+end
 
-    local function AddMesh(Mesh)
-        if UE.IsValid(Mesh) and not SeenMeshes[Mesh] then
-            SeenMeshes[Mesh] = true
-            Meshes[#Meshes + 1] = Mesh
+--- bDestroyAfter 为 true 时在完全消失后销毁，否则保留待再次显现。
+function Crowd:DissolveOut(bDestroyAfter)
+    if not UGCGameSystem.IsServer() then return end
+    if not self.CrowdFade then return end
+    StopTimer(self)
+    local Now = ServerTime(self)
+    local From = GetProgress(self, Now)
+    Publish(self, Now, From, 1)
+    if not bDestroyAfter then return end
+    if From >= 1 then
+        self:DestroyCrowd()
+        return
+    end
+    local Remaining = (1 - From) * math.max(0.05, self.DissolveOutSeconds)
+    local Fade = self.CrowdFade
+    self.CrowdTimer = UGCTimerUtility.CreateLuaTimer(Remaining, function()
+        if not UGCObjectUtility.IsObjectValid(self) or self.CrowdFade ~= Fade then return end
+        self.CrowdTimer = nil
+        self:DestroyCrowd()
+    end, false)
+end
+
+function Crowd:GetReplicatedProperties()
+    return "CrowdData"
+end
+
+function Crowd:OnRep_CrowdData()
+    if UGCGameSystem.IsServer() then return end
+    if self.CrowdChanged then self.CrowdChanged:Broadcast(self.CrowdData) end
+end
+
+local function GetAmounts(Progress)
+    if Progress >= 1 then return HiddenDissolve, HiddenDissolve end
+    local Body, Hair
+    if Progress <= 0.10 then
+        Body = VisibleDissolve + 0.14 * (Progress / 0.10)
+    else
+        Body = 0.04 + 0.58 * ((Progress - 0.10) / 0.90)
+    end
+    if Progress <= 0.25 then
+        Hair = VisibleDissolve + 0.273 * (Progress / 0.25)
+    else
+        Hair = 0.173 + 0.27 * (Progress - 0.25)
+    end
+    return Body, Hair
+end
+
+function Crowd:RefreshDissolve(NewMember)
+    if UGCGameSystem.IsServer() then return end
+    local Progress = GetProgress(self, ServerTime(self))
+    if self.CrowdProgress ~= Progress then
+        self.CrowdProgress = Progress
+        local Body, Hair = GetAmounts(Progress)
+        for _, Character in pairs(self.CrowdMembers) do
+            if UGCObjectUtility.IsObjectValid(Character) then
+                Character:ApplyCrowdDissolve(Body, Hair, Progress >= 1)
+            end
+        end
+    elseif NewMember then
+        local Body, Hair = GetAmounts(Progress)
+        NewMember:ApplyCrowdDissolve(Body, Hair, Progress >= 1)
+    end
+
+    if Progress == self.CrowdFade.Target then
+        StopTimer(self)
+    elseif not self.CrowdTimer and next(self.CrowdMembers) then
+        self.CrowdTimer = UGCTimerUtility.CreateLuaTimer(0, function()
+            if UGCObjectUtility.IsObjectValid(self) and self.CrowdMembers then self:RefreshDissolve() end
+        end, true)
+    end
+end
+
+local function LoadCharacter(Actor, Index, Key, Position)
+    if UGCGameSystem.IsServer() then return end
+    local Members = Actor.CrowdMembers
+    YX_Res.GetAsync("Actor", Key, function(Class)
+        -- 缓存命中时回调可能同步执行，加载未完成时 Crowd 也可能已销毁。
+        if not UGCObjectUtility.IsObjectValid(Actor) or Actor.CrowdMembers ~= Members or Members[Index] then return end
+        if not UGCObjectUtility.IsObjectValid(Class) or not UGCObjectUtility.IsObjectValid(Position) then
+            ugcprint("[Crowd] 站位或人物加载失败 " .. Index .. "=" .. Key)
+            return
+        end
+        local Character = UGCActorComponentUtility.SpawnActor(Actor, Class, Position:K2_GetComponentLocation(),
+            Position:K2_GetComponentRotation(), Position:K2_GetComponentScale(), Actor)
+        if not UGCObjectUtility.IsObjectValid(Character) then
+            ugcprint("[Crowd] 生成人物失败 " .. Key)
+            return
+        end
+        if not Character.InitCrowdDissolve or not Character.ApplyCrowdDissolve then
+            ugcprint("[Crowd] 人物缺少基类溶解接口 " .. Key)
+            UGCActorComponentUtility.DestroyActor(Character)
+            return
+        end
+
+        Character:SetActorEnableCollision(false)
+        local Snap = EAttachmentRule.SnapToTarget
+        Character.RootComponent:K2_AttachToComponent(Position, "", Snap, Snap, Snap, false)
+        local Materials = Actor.DissolveMaterial
+        local Body = Materials:Num() >= 1 and Materials:Get(1) or nil
+        local Hair = Materials:Num() >= 2 and Materials:Get(2) or nil
+        Character:InitCrowdDissolve(Body, Hair)
+        Members[Index] = Character
+        Actor:RefreshDissolve(Character)
+    end)
+end
+
+function Crowd:ApplyCrowdData(Data)
+    if UGCGameSystem.IsServer() then return end
+    if not Data or Data == "" then return end
+    local Start, From, Target, Roster = Data:match("^([^,]+),([^,]+),([%-0-9]+)\n(.+)$")
+    if not Roster then return end
+    self.CrowdFade = { Start = tonumber(Start), From = tonumber(From), Target = tonumber(Target) }
+    if not self.CrowdMembers then
+        self.CrowdMembers = {}
+        local Positions = GetPositions(self)
+        for Number, Key in Roster:gmatch("(%d+)=([^\n]+)") do
+            local Index = tonumber(Number)
+            LoadCharacter(self, Index, Key, Positions[Index])
         end
     end
+    self:RefreshDissolve()
+end
 
-    for _, Mesh in ipairs(TaggedMeshes) do
-        AddMesh(Mesh)
-    end
-    for _, Field in ipairs(ExistingMeshFields) do
-        local Mesh = self[Field]
-        if UE.IsValid(Mesh) and Mesh:ComponentHasTag(DissolveTargetTag) then
-            return Meshes
+-- 蓝图暂留的旧人物只供编辑器摆放参考。
+local function HideLegacyMeshes(Actor)
+    local MeshClass = UGCObjectUtility.FindClass("SkeletalMeshComponent")
+    if UGCObjectUtility.IsObjectValid(MeshClass) then
+        for _, Mesh in ipairs(UGCActorComponentUtility.GetComponentsByTag(Actor, MeshClass, "DissolveTarget") or {}) do
+            Mesh:SetHiddenInGame(true, true)
         end
     end
-    for _, Field in ipairs(ExistingMeshFields) do
-        AddMesh(self[Field])
+    if UGCObjectUtility.IsObjectValid(Actor.ChildActor) then
+        Actor.ChildActor:SetHiddenInGame(true, true)
+        local GetChild = STExtraBlueprintFunctionLibrary and STExtraBlueprintFunctionLibrary.GetChildActorFromComponent
+        local Child = GetChild and GetChild(Actor.ChildActor)
+        if UGCObjectUtility.IsObjectValid(Child) then
+            Child:SetActorHiddenInGame(true)
+            Child:SetActorEnableCollision(false)
+        end
     end
-    return Meshes
 end
 
 function Crowd:ReceiveBeginPlay()
-    if UGCGameSystem.IsServer() then
-        self:SetActorTickEnabled(false)
-        return
-    end
     Crowd.SuperClass.ReceiveBeginPlay(self)
-    local Materials = self.DissolveMaterial
-    if self.bLoopDissolvePreview ~= true or Materials:Num() < 1 then
-        self:SetActorTickEnabled(false)
-        return
-    end
-
-    local BodyTemplate = Materials:Get(1)
-    local HairTemplate = Materials:Num() >= 2 and Materials:Get(2) or nil
-    local MeshClass = UE.LoadClass("/Script/Engine.SkeletalMeshComponent")
-    if not UE.IsValid(BodyTemplate) or not UE.IsValid(MeshClass) then
-        self:SetActorTickEnabled(false)
-        ugcprint("[CrowdDissolve] Cannot resolve the body material or skeletal mesh class")
-        return
-    end
-
-    local Targets = {}
-    local SlotCount = 0
-    for _, Mesh in ipairs(self:GetDissolveMeshes(MeshClass)) do
-        if UE.IsValid(Mesh) then
-            local Target, Reason = self:CreateDissolveTarget(Mesh, BodyTemplate, HairTemplate)
-            if Target then
-                Targets[#Targets + 1] = Target
-                SlotCount = SlotCount + #Target.Slots
-            else
-                ugcprint(string.format("[CrowdDissolve] %s: %s", UE.GetName(Mesh), Reason))
-            end
-        end
-    end
-    if #Targets == 0 then
-        self:SetActorTickEnabled(false)
-        ugcprint("[CrowdDissolve] No tagged skeletal meshes are ready")
-        return
-    end
-
-    self.DissolveState = {
-        Targets = Targets,
-        Clock = 0,
-        OutSeconds = math.max(0.05, self.DissolveOutSeconds),
-        InSeconds = math.max(0.05, self.DissolveInSeconds),
-    }
-    self:UpdateDissolveProgress(0)
-    for _, Target in ipairs(Targets) do
-        for _, Slot in ipairs(Target.Slots) do
-            Target.Mesh:SetMaterial(Slot.Index, Slot.Material)
-        end
-    end
-    self:SetActorTickEnabled(true)
-    ugcprint(string.format("[CrowdDissolve] Masked preview started with %d meshes and %d slots", #Targets, SlotCount))
-end
-
-function Crowd:ReceiveTick(DeltaSeconds)
+    HideLegacyMeshes(self)
     if UGCGameSystem.IsServer() then return end
-    local State = self.DissolveState
-    if not State then return end
-
-    local FadeOutEnd = VisibleSeconds + State.OutSeconds
-    local HiddenEnd = FadeOutEnd + HiddenSeconds
-    local Clock = (State.Clock + DeltaSeconds) % (HiddenEnd + State.InSeconds)
-    State.Clock = Clock
-    local Progress = 0
-    if Clock >= HiddenEnd then
-        Progress = 1 - (Clock - HiddenEnd) / State.InSeconds
-    elseif Clock >= FadeOutEnd then
-        Progress = 1
-    elseif Clock >= VisibleSeconds then
-        Progress = (Clock - VisibleSeconds) / State.OutSeconds
-    end
-    self:UpdateDissolveProgress(Progress)
+    self.CrowdChanged = UGCDelegateUtility.CreateLuaDelegate()
+    self.CrowdChanged:Add(self.ApplyCrowdData, self)
+    self:ApplyCrowdData(self.CrowdData)
 end
 
 function Crowd:ReceiveEndPlay(Reason)
-    self.DissolveState = nil
+    StopTimer(self)
+    if self.CrowdChanged then
+        self.CrowdChanged:Remove(self.ApplyCrowdData, self)
+        self.CrowdChanged = nil
+    end
+    local Members = self.CrowdMembers
+    self.CrowdMembers = nil
+    self.CrowdFade = nil
+    if Members then
+        for _, Character in pairs(Members) do
+            if UGCObjectUtility.IsObjectValid(Character) then
+                UGCActorComponentUtility.DestroyActor(Character)
+            end
+        end
+    end
     Crowd.SuperClass.ReceiveEndPlay(self, Reason)
 end
 
