@@ -1,23 +1,24 @@
-local StrengthValue = {}
+-- UGCGameState 统一加载。仅处理最多 48 位的非负十进制整数字符串。
+BigNumber = {}
 
 -- A bounded string also keeps the replicated attribute small.
 local MaxDigits = 48
 
-function StrengthValue.Normalize(Value)
+function BigNumber.Normalize(Value)
     if type(Value) ~= "string" or #Value > MaxDigits or not Value:match("^[0-9]+$") then return end
     local Digits = Value:gsub("^0+", "")
     return Digits == "" and "0" or Digits
 end
 
-function StrengthValue.IsAtLeast(Value, Minimum)
-    Value, Minimum = StrengthValue.Normalize(Value), StrengthValue.Normalize(Minimum)
+function BigNumber.IsAtLeast(Value, Minimum)
+    Value, Minimum = BigNumber.Normalize(Value), BigNumber.Normalize(Minimum)
     if not Value or not Minimum then return false end
     if #Value ~= #Minimum then return #Value > #Minimum end
     return Value >= Minimum
 end
 
-function StrengthValue.Add(Left, Right)
-    Left, Right = StrengthValue.Normalize(Left), StrengthValue.Normalize(Right)
+function BigNumber.Add(Left, Right)
+    Left, Right = BigNumber.Normalize(Left), BigNumber.Normalize(Right)
     if not Left or not Right then return end
 
     local Digits = {}
@@ -33,8 +34,8 @@ function StrengthValue.Add(Left, Right)
     return table.concat(Digits):reverse()
 end
 
-function StrengthValue.Compact(Value)
-    local Digits = StrengthValue.Normalize(Value)
+function BigNumber.Compact(Value)
+    local Digits = BigNumber.Normalize(Value)
     if not Digits then return "--" end
 
     local Length = #Digits
@@ -55,4 +56,4 @@ function StrengthValue.Compact(Value)
     return Digits:sub(1, Count) .. (Decimal == "" and "" or "." .. Decimal) .. Suffix
 end
 
-return StrengthValue
+return BigNumber

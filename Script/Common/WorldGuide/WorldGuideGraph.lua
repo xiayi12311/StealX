@@ -218,18 +218,10 @@ function WorldGuideGraph.WithGoals(graph, exitCosts)
     }
 end
 
-function WorldGuideGraph.WithGoal(graph, goal)
-    if not graph.nodes[goal] then return nil, "invalid_goal" end
-    if graph.goal == goal and graph.costs[goal] == 0 then return graph end
-    return WorldGuideGraph.WithGoals(graph, {[goal]=0})
-end
-
-function WorldGuideGraph.Build(nodes, edges, entry, goal, floors, monitor)
+function WorldGuideGraph.Build(nodes, edges, entry, goal, floors)
     if not nodes or (entry and not nodes[entry]) then return nil, "invalid_entry" end
     if not nodes[goal] or entry == goal then return nil, "invalid_goal" end
     if not edges or #edges == 0 then return nil, "empty_edges" end
-    local stat = monitor and monitor.links
-    local started = stat and stat.clock()
     local incoming, outgoing, items = {}, {}, {}
     local bSingleChain = true
     for i = 1, #nodes do incoming[i], outgoing[i] = {}, {} end
@@ -250,18 +242,11 @@ function WorldGuideGraph.Build(nodes, edges, entry, goal, floors, monitor)
         ins[#ins+1], outs[#outs+1], items[order] = edge, edge, edge
         if #outs > 1 then bSingleChain = false end
     end
-    if stat then stat:Record(started) end
-    stat = monitor and monitor.index
-    started = stat and stat.clock()
     local index = WorldGuideGraph.BuildIndex(items)
-    if stat then stat:Record(started) end
-    stat = monitor and monitor.costs
-    started = stat and stat.clock()
     local graph,reason = WorldGuideGraph.WithGoals({
         nodes=nodes, edges=edges, entry=entry, floors=floors or {}, index=index,
         incoming=incoming, outgoing=outgoing, bSingleChain=bSingleChain,
     }, {[goal]=0})
-    if stat then stat:Record(started) end
     return graph,reason
 end
 
@@ -489,14 +474,6 @@ end
 
 function WorldGuideGraph.ValidId(id)
     return type(id) == "string" and #id <= 64 and id:match("^[%w_%-]+$") ~= nil
-end
-
-function WorldGuideGraph.IsCompleted(completed, id)
-    return type(completed) == "string" and completed:find("|"..id.."|", 1, true) ~= nil
-end
-
-function WorldGuideGraph.AddCompleted(completed, id)
-    return (completed or "").."|"..id.."|"
 end
 
 return WorldGuideGraph

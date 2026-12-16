@@ -2,7 +2,7 @@
 --Edit Below--
 local SdfShovelSwing = {}
 
-local Runtime = UGCGameSystem.UGCRequire("Script.Common.SdfTerrainRuntime")
+local Runtime = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainRuntime")
 
 function SdfShovelSwing:GroundAttack_Entry()
     local swing = math.random(0, 2)
@@ -50,9 +50,9 @@ function SdfShovelSwing.ReportDig(swing,result,actor,profile)
     if not profile or profile.bHit == false then return end
     local name = UE.IsValid(actor) and UGCObjectUtility.GetObjectName(actor) or "-"
     local phases = profile.values or {}
-    ugcprint(string.format("[SdfMelee] swing=%s result=%s hit=%s windup_ms=%.3f sweep_ms=%.3f sweep_count=%d",
+    ugcprint(string.format("[SdfMelee] swing=%s result=%s hit=%s windup_ms=%.3f sweep_count=%d",
         swing, result, name, phases.windup and phases.windup * 1000 or -1,
-        phases.sweep and phases.sweep * 1000 or -1, profile.sweepCount or 0))
+        profile.sweepCount or 0))
 end
 
 function SdfShovelSwing:SdfDigImpact()
@@ -88,11 +88,9 @@ function SdfShovelSwing:SdfDigImpact()
     local volume = UE.IsValid(gameState) and gameState:GetSpecialBlockingVolume() or nil
     if volume then ignoredActors[#ignoredActors+1] = volume end
     local endpoint = Vector.New(origin.X + aim.X * reach, origin.Y + aim.Y * reach, origin.Z + aim.Z * reach)
-    local sweepStart = profile and profile.clock()
     local bHit, hit = UGCSceneQueryUtility.QueryBySphereSingle(
         attacker, origin, endpoint, ESceneQueryType.PlayerHand, radius, ignoredActors, true)
     if profile then
-        profile.values.sweep = profile.clock() - sweepStart
         profile.sweepCount = 1
     end
     if not bHit and aim.Z > -0.8 then
@@ -100,11 +98,9 @@ function SdfShovelSwing:SdfDigImpact()
         local forward = UGCMathUtility.GetForwardVector(Rotator.New(0, rotation.Yaw, 0))
         endpoint = Vector.New(origin.X + forward.X * reach * 0.6, origin.Y + forward.Y * reach * 0.6,
             origin.Z - reach * 0.8)
-        sweepStart = profile and profile.clock()
         bHit, hit = UGCSceneQueryUtility.QueryBySphereSingle(
             attacker, origin, endpoint, ESceneQueryType.PlayerHand, radius, ignoredActors, true)
         if profile then
-            profile.values.sweep = profile.values.sweep + profile.clock() - sweepStart
             profile.sweepCount = 2
         end
     end

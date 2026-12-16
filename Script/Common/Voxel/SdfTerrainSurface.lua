@@ -1,4 +1,4 @@
-local Grid = UGCGameSystem.UGCRequire("Script.Common.SdfTerrainGrid")
+local Grid = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainGrid")
 local Surface = {}
 
 local corners = {
@@ -30,7 +30,6 @@ local cubeFaces = {
 }
 local updateRowsPerStep = 2
 local assemblyCellsPerStep = 16
-local emitSampleInterval = 8
 
 function Surface.FindNeighbors()
     local neighbors = {}
@@ -337,8 +336,6 @@ function Surface.EmitTet(state, case, edge, add, prepared)
         and Surface.IsZeroThickness(state,case.id,case.opposite,inside[1],inside[2],inside[3],prepared ~= nil) then return end
     local ox, oy, oz = case.ox, case.oy, case.oz
     edge, add = edge or Surface.ResolveEdge, add or Surface.AddTriangle
-    local clock = state.zeroEdgeSeconds and state.profile.clock
-    local edgeStartedAt = clock and clock()
     local a, b, c, d
     if prepared then
         local edges = prepared.edges
@@ -355,7 +352,6 @@ function Surface.EmitTet(state, case, edge, add, prepared)
         a, b = edge(state, inside[1], outside[1]), edge(state, inside[1], outside[2])
         c, d = edge(state, inside[2], outside[2]), edge(state, inside[2], outside[1])
     end
-    if clock then state.zeroEdgeSeconds = state.zeroEdgeSeconds + clock() - edgeStartedAt end
     add(state,a,b,c,ox,oy,oz,prepared and prepared.triangles[1])
     if d then add(state,a,c,d,ox,oy,oz,prepared and prepared.triangles[2]) end
 end
@@ -489,19 +485,15 @@ function Surface.EmitCell(state, mask, node, x, y, z, zeroMask)
     local bInterpolate = state.field.bEnableInterpolation
     local bUseFixed = not bInterpolate and not bHasZero
     local counts, profile = state.counts, state.profile
-    local fixedSamples, zeroSamples, zeroMaskSample, template
+    local template
     if bHasZero and not bInterpolate then
         local key = mask + zeroMask*256
         template = zeroCaseTemplates[key]
         if counts and template then counts.zeroTemplateCells = (counts.zeroTemplateCells or 0) + 1 end
-        local masks = profile and profile.zeroSamples and profile.zeroSamples.masks
-        if masks then
-            zeroMaskSample = masks[key]
-            if not zeroMaskSample then
-                zeroMaskSample = {cells=0,samples=0,seconds=0}
-                masks[key] = zeroMaskSample
-            end
-            zeroMaskSample.cells = zeroMaskSample.cells + 1
+        if profile and profile.zeroMasks then
+            local masks = profile.zeroMasks
+            masks[key] = (masks[key] or 0)+1
+            state.bZeroDetail = true
         end
     end
     if counts then
@@ -516,25 +508,11 @@ function Surface.EmitCell(state, mask, node, x, y, z, zeroMask)
             counts.alternatingCells = (counts.alternatingCells or 0) + 1
             counts.alternatingFaces = (counts.alternatingFaces or 0) + faceCount
         end
-        local offset = profile.lastSeq or 0
         if bUseFixed then
-            counts.fixedCells = (counts.fixedCells or 0) + 1
-            if profile.fixedSamples then
-                counts.fixedTriangles = (counts.fixedTriangles or 0) + #fixedCases[mask]
-                if (counts.fixedCells + offset) % emitSampleInterval == 0 then
-                    fixedSamples = profile.fixedSamples
-                end
-            end
-        elseif bHasZero and not bInterpolate and profile.zeroSamples then
-            if (counts.zeroFallbackCells + offset) % emitSampleInterval == 0 then
-                zeroSamples = profile.zeroSamples
-            end
-            state.bZeroDetail = true
+            counts.fixedCells = (counts.fixedCells or 0)+1
+            if state.bFixedDetail then counts.fixedTriangles = (counts.fixedTriangles or 0)+#fixedCases[mask] end
         end
     end
-
-    local startedAt = (fixedSamples or zeroSamples) and profile.clock()
-    if zeroSamples then state.zeroEdgeSeconds = 0 end
     if bUseFixed then
         local geometry = state.geometry
         for _, triangle in ipairs(fixedCases[mask]) do
@@ -547,26 +525,12 @@ function Surface.EmitCell(state, mask, node, x, y, z, zeroMask)
             Surface.EmitTet(state,tetrahedron,nil,nil,template and template[tetrahedron.id])
         end
     end
-    if zeroSamples then
-        local total = profile.clock() - startedAt
-        local edges = state.zeroEdgeSeconds
-        if zeroMaskSample then
-            zeroMaskSample.samples = zeroMaskSample.samples + 1
-            zeroMaskSample.seconds = zeroMaskSample.seconds + total
-        end
-        zeroSamples.total[#zeroSamples.total + 1] = total
-        zeroSamples.edges[#zeroSamples.edges + 1] = edges
-        -- 剩余部分包含零厚度检查、三角生成和四面体调度。
-        zeroSamples.remainder[#zeroSamples.remainder + 1] = math.max(0, total - edges)
-    elseif fixedSamples then
-        fixedSamples[#fixedSamples + 1] = profile.clock() - startedAt
-    end
-    if state.bZeroDetail then state.zeroEdgeSeconds, state.bZeroDetail = nil, false end
+    if state.bZeroDetail then state.bZeroDetail = nil end
 end
 
 function Surface.CreateBuildState(field, base, last, geometry, profile)
     local state = {geometry=geometry, field=field, base=base, last=last, values={}, edges={}, endpoints={},
-        profile=profile, counts=profile and profile.counts, bFixedDetail=profile and profile.fixedSamples ~= nil,
+        profile=profile, counts=profile and profile.counts, bFixedDetail=profile and profile.bFixedDetail,
         gradientX={}, gradientY={}, gradientZ={}, planes={}, flat={}, cell={}, planeTolerance=field.spacing * 1e-5}
     local exposed = field.exposed
     if not (exposed[1] or exposed[2] or exposed[3] or exposed[4]) then
@@ -863,13 +827,9 @@ function Surface.SeedFlatFace(state, face, z, rows, cells)
 end
 
 function Surface.BeginChunkUpdate(field, chunk, changedRows, cache, profile)
-    local clock, phases
-    if profile then clock, phases = profile.clock, profile.values end
-    local startedAt = clock and clock()
     if not changedRows or chunk.bWasEdited == nil then
         cache[chunk.key] = nil
         local geometry = Surface.BuildChunk(field, chunk, profile)
-        if clock then phases.extract_cells = (phases.extract_cells or 0) + clock() - startedAt end
         return {geometry=geometry, bDone=true}
     end
 
@@ -905,7 +865,6 @@ function Surface.BeginChunkUpdate(field, chunk, changedRows, cache, profile)
     local rowKeys = {}
     for row in pairs(rows) do rowKeys[#rowKeys + 1] = row end
     table.sort(rowKeys)
-    if clock then phases.extract_cache_prep = (phases.extract_cache_prep or 0) + clock() - startedAt end
     return {key=chunk.key, cache=cache, state=state, cells=cells, rows=rows, rowKeys=rowKeys, records={},
         nextRow=1, sizeX=last[1] - base[1], visited=0, surfaced=0, profile=profile}
 end
@@ -914,7 +873,6 @@ end
 function Surface.StepChunkUpdate(update)
     if update.bDone then return update.geometry end
     local profile = update.profile
-    local startedAt = profile and profile.clock()
     local rows, rowKeys, cells = update.rows, update.rowKeys, update.cells
     if update.nextRow <= #rowKeys then
         local last = math.min(#rowKeys, update.nextRow + updateRowsPerStep - 1)
@@ -932,10 +890,6 @@ function Surface.StepChunkUpdate(update)
             end
         end
         update.nextRow = last + 1
-        if profile then
-            local phases = profile.values
-            phases.extract_cells = (phases.extract_cells or 0) + profile.clock() - startedAt
-        end
         return
     end
 
@@ -948,10 +902,6 @@ function Surface.StepChunkUpdate(update)
         update.geometry.visitedCells = update.visited
     end
     local bDone = Surface.AssembleChunkBatch(update)
-    if profile then
-        local phases = profile.values
-        phases.extract_assembly = (phases.extract_assembly or 0) + profile.clock() - startedAt
-    end
     if bDone then
         if profile then
             profile.surfaceCells = (profile.surfaceCells or 0) + update.surfaced

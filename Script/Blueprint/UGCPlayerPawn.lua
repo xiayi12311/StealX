@@ -6,13 +6,11 @@ local UGCPlayerPawn = {
     -- 第三人称转身速度（度/秒）；第一人称角色 Yaw 硬跟镜头，不使用该速率
     MoveOrientRotationRate = 720,
     RunningMachineYaw = -1, -- 负值表示未上机，0 是有效朝向
-    TrainingBarStartTime = 0,
     HeldTreasureCount = 0,
     RopeAnimState = 0, -- 0 脱离，1 悬停，2 升降
 }
-local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
-local WorldGuideCompletion = UGCGameSystem.UGCRequire("Script.Common.WorldGuideCompletion")
-local TrainingBar = UGCGameSystem.UGCRequire("Script.Common.TrainingBar")
+local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
+local WorldGuideCompletion = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.WorldGuideCompletion")
 
 
 function UGCPlayerPawn:ReceiveBeginPlay()
@@ -31,9 +29,6 @@ function UGCPlayerPawn:ReceiveBeginPlay()
         self:InitInServer()
     else
         NewGuide.OnPawnReady(self)
-        self.TrainingBarChanged = UGCDelegateUtility.CreateLuaDelegate()
-        TrainingBar.UpdateAnimation(self)
-        self.TrainingBarChanged:Add(TrainingBar.UpdateAnimation, self)
     end
 
     self:InitCarryAnim()
@@ -128,7 +123,7 @@ function UGCPlayerPawn:AlignToRunningMachine()
     end
 end
 
--- 返程绳上升：由 Pawn 的 Tick 驱动所属控制器上的上升状态。
+-- 复用 Pawn 的 Tick，避免组件与角色重复更新位移。
 function UGCPlayerPawn:ReceiveTick(DeltaTime)
     UGCPlayerPawn.SuperClass.ReceiveTick(self, DeltaTime)
 
@@ -139,23 +134,14 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
         self:EnsureMoveOrientationMode()
         self:AlignToRunningMachine()
     end
-    local controller = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
-    if UE.IsValid(controller) then controller:UpdateSdfRopeRise(DeltaTime) end
+    local climbing = self.YXRopeClimbingComponent
+    if UE.IsValid(climbing) then
+        climbing:UpdateClimbing(DeltaTime,UGCGameSystem.GetPlayerControllerByPlayerPawn(self))
+    end
     self:UpdateCarryAnim()
-    TrainingBar.Tick(self)
 end
 
 function UGCPlayerPawn:ReceiveEndPlay()
-    if UGCGameSystem.IsServer() then
-        TrainingBar.Finish(self)
-    else
-        if self.TrainingBarChanged then
-            self.TrainingBarChanged:Remove(TrainingBar.UpdateAnimation, self)
-            self.TrainingBarChanged = nil
-        end
-        TrainingBar.StopAnimation(self)
-    end
-    self.TrainingBarProp = nil
     if self.EggHoldAnim then self:ClearEggHoldVisual() end
     if self.HandEgg then self:RestoreHandEgg() end
     UGCPlayerPawn.SuperClass.ReceiveEndPlay(self)
@@ -163,21 +149,21 @@ function UGCPlayerPawn:ReceiveEndPlay()
 end
 
 function UGCPlayerPawn:GetAvailableServerRPCs()
-    return "RPC_RequestWorldGuideGoal", "RPC_PickupTrainingBar"
+    return "RPC_RequestWorldGuideGoal", "RPC_PickupTrainingBar", "RPC_PutDownTrainingBar"
 end
 
-function UGCPlayerPawn:CanPickUpTrainingBar()
-    local Prop = TrainingBar.GetPickupProp(self)
-    return UE.IsValid(Prop)
+-- C2S 只允许结束本角色正在进行的这次训练。
+function UGCPlayerPawn:RPC_PutDownTrainingBar(Serial)
+    if not UGCGameSystem.IsServer() then return end
+    local Component = self.YXDumbbellTrainingComponent
+    if UE.IsValid(Component) then Component:RequestStopTraining(Serial) end
 end
 
--- C2S 只请求拾取，服务端复核角色状态、道具归属和距离。
+-- C2S 由组件复核道具归属、距离与角色状态。
 function UGCPlayerPawn:RPC_PickupTrainingBar()
     if not UGCGameSystem.IsServer() then return end
-    local Now = UGCGameSystem.GetTimeSeconds(self)
-    if Now < (self.TrainingBarNextRequest or 0) then return end
-    self.TrainingBarNextRequest = Now + 0.25
-    TrainingBar.PickUp(self)
+    local Component = self.YXDumbbellTrainingComponent
+    if UE.IsValid(Component) then Component:TryStartTraining() end
 end
 
 -- C2S 仅上报关卡路线和到达轮次。身份取自 RPC 所属 Pawn，目标和距离由专服复核。
@@ -195,7 +181,7 @@ function UGCPlayerPawn:RPC_RequestWorldGuideGoal(route, runId)
 end
 
 function UGCPlayerPawn:GetReplicatedProperties()
-    return "RopeAnimState", "TrainingBarStartTime", "RunningMachineYaw", "HeldTreasureCount"
+    return "RopeAnimState", "RunningMachineYaw", "HeldTreasureCount"
 end
 
 function UGCPlayerPawn:OnRep_HeldTreasureCount()
@@ -217,11 +203,6 @@ function UGCPlayerPawn:OnRep_RunningMachineYaw()
     if UGCGameSystem.IsServer() then return end
     self:InitMoveOrientationMode()
     self:AlignToRunningMachine()
-end
-
-function UGCPlayerPawn:OnRep_TrainingBarStartTime()
-    if UGCGameSystem.IsServer() then return end
-    if self.TrainingBarChanged then self.TrainingBarChanged:Broadcast(self.TrainingBarStartTime) end
 end
 
 function UGCPlayerPawn:OnRep_RopeAnimState()
@@ -263,7 +244,8 @@ function UGCPlayerPawn:ChangeState(CurState)
     local PlayerState = UGCGameSystem.GetPlayerStateByPlayerPawn(self)
     local GameState = UGCGameSystem.GetGameState()
     if UGCGameplayTagSystem.IsValidTag(DeadTag) and UGCPersistEffectSystem.HasDynamicState(self, DeadTag) and tostring(CurState.TagName) == "PawnState.Dead" then
-        TrainingBar.Finish(self)
+        local Training = self.YXDumbbellTrainingComponent
+        if UE.IsValid(Training) then Training:FinishTraining() end
         -- 处理死亡状态逻辑：延时后复活玩家
         if PlayerKey then
             -- 死亡时若持有蛋，把蛋掉落在死亡位置（须早于角色销毁）

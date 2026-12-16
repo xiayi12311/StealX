@@ -4,7 +4,8 @@
 -- 区域门卫：由区域推目标，自己只认黑板（追击/回位/移动由行为树负责）
 -- 框架不会自动继承父类 Lua 方法，必须显式 require + 元表
 local Base = require("Script.Blueprint.Prefabs.Monsters.BP_GenericMonster_Base")
-local Rope = UGCGameSystem.UGCRequire("Script.Common.SdfRope")
+local Landing = UGCGameSystem.UGCRequire("Script.Common.Rope.RopeLanding")
+local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 local BP_Guardian_Base = setmetatable({}, { __index = Base })
 BP_Guardian_Base.__index = BP_Guardian_Base
 
@@ -15,7 +16,7 @@ BP_Guardian_Base.BlackboardTargetKey = "Target"
 BP_Guardian_Base.BlackboardRopeKey = "RopeLocation"
 BP_Guardian_Base.BlackboardRisingKey = "bRopeRising"
 BP_Guardian_Base.RopeSearchRadius = 200
--- 爬绳时找绳的扩大范围：怪物可能在洞里离绳较远处追击，200cm 内没有绳时用这个范围。
+-- 爬绳时找绳的扩大范围：怪物可能在洞里离绳较远处追击，与近处范围合并后只搜索一次。
 BP_Guardian_Base.RopeChaseSearchRadius = 2000
 -- 沿绳下降时停在洞底地面上方的高度余量（胶囊底离地面的距离）。
 BP_Guardian_Base.ropeDescendExtraZ = 50
@@ -423,6 +424,7 @@ function BP_Guardian_Base:UpdateSdfRopeDescend()
     if z > descend.targetZ then return end
     self:ClearSdfRopeDescend()
     if not UGCGameSystem.IsServer() then return end
+    self:SyncRopeClimbData(0, 0, 0, 0, 0)
     self.SdfReturnRope = nil
     self:ResetSdfRopeBlackboard()
     self.ReturnHomeStarted = KismetSystemLibrary.GetGameTimeInSeconds(self)
@@ -465,9 +467,8 @@ function BP_Guardian_Base:UpdateSdfRopeScan()
     if not self.bReturningHome and self.bReturnHomeFlag and self:BeginSdfReturnRope() then
         return
     end
-    -- 爬绳：先就近找绳，找不到再扩大范围；只要目标已上绳或已到地表就优先爬绳，不再施放技能。
-    local rope = Rope.FindNearest(self, BP_Guardian_Base.RopeSearchRadius)
-        or Rope.FindNearest(self, BP_Guardian_Base.RopeChaseSearchRadius)
+    -- 爬绳：一次遍历选出范围内最近的绳；只要目标已上绳或已到地表就优先爬绳，不再施放技能。
+    local rope = Rope.FindNearest(self, math.max(BP_Guardian_Base.RopeSearchRadius, BP_Guardian_Base.RopeChaseSearchRadius))
     local info = UE.IsValid(rope) and rope.SdfRopeInfo
     -- 不满足爬绳条件时清掉绳位置，把行为树让给追击。
     if not info or not self:CanClimbSdfRope(info) then
@@ -489,8 +490,8 @@ function BP_Guardian_Base:CanClimbSdfRope(info)
     if Blackboard == nil then return false end
     local Target = Blackboard:GetValueAsObject(BP_Guardian_Base.BlackboardTargetKey)
     if not UGCObjectUtility.IsObjectValid(Target) then return false end
-    local controller = UGCGameSystem.GetPlayerControllerByPlayerPawn(Target)
-    if UE.IsValid(controller) and (controller.SdfRopeRise or controller.SdfRopeArrival) then return true end
+    local climbing = Target.YXRopeClimbingComponent
+    if UE.IsValid(climbing) and climbing:IsClimbing() then return true end
     return Target:K2_GetActorLocation().Z >= depth
 end
 
@@ -568,7 +569,8 @@ end
 -- 仅服务端：到顶后找可行走落点并传送，绳索保留到区域刷新。
 function BP_Guardian_Base:CompleteSdfRopeRise(rise)
     if not UGCGameSystem.IsServer() then return end
-    local landing, reason = Rope.FindLanding(rise.rope, self)
+    self:SyncRopeClimbData(0, 0, 0, 0, 0)
+    local landing, reason = Landing.FindLanding(rise.rope, self)
     if landing then
         UGCActorComponentUtility.SetActorLocation(self, Vector.New(landing.X, landing.Y,
             landing.Z + BP_Guardian_Base.ropeLandingExtraZ))

@@ -115,9 +115,23 @@ function BPWidget_IteractionButtons:Button_Take_OnClicked()
 	local GameState = UGCGameSystem.GetGameState()
 	GameState.YX_RPCComponent:SendToServerWithKey("C2S_TakeFromTable")
 end
--- 「离开」按钮：请求服务端停止跑步（停止时服务端会解锁移动并把玩家移出 Box）
+-- 复用训练交互位，按当前模式发送对应请求。
 function BPWidget_IteractionButtons:Button_StopRunning_OnClicked()
 	local Mode, Controller, Pawn = self:GetTrainingButtonMode()
+	if Mode == "bar_stopping" then return end
+	if Mode == "bar_active" then
+		local Component = Pawn.YXDumbbellTrainingComponent
+		if not UE.IsValid(Component) then return end
+		local Serial = Component:BeginPutDown()
+		if not Serial then return end
+		self.Button_StopRunning:SetVisibility(ESlateVisibility.Collapsed)
+		if UGCGameSystem.IsServer() then
+			Pawn:RPC_PutDownTrainingBar(Serial)
+		else
+			UnrealNetwork.CallUnrealRPC(Controller, Pawn, "RPC_PutDownTrainingBar", Serial)
+		end
+		return
+	end
 	if Mode == "bar_ready" then
 		if UGCGameSystem.IsServer() then
 			Pawn:RPC_PickupTrainingBar()
@@ -214,25 +228,23 @@ function BPWidget_IteractionButtons:GetInteractionController()
 		if UE.IsValid(controller) then return controller end
 	end
 end
--- 仅供本控件使用。训练点和占位杆复用现有的交互按钮位。
+-- 仅供本控件使用。训练点和哑铃复用现有的交互按钮位。
 function BPWidget_IteractionButtons:GetTrainingButtonMode()
 	local Controller = self:GetInteractionController()
 	if not UE.IsValid(Controller) then return end
 	local State = UGCGameSystem.GetPlayerStateByPlayerController(Controller)
 	if not UE.IsValid(State) then return end
 
-	local Mode, Pawn
+	local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(Controller)
+	local Dumbbell = UE.IsValid(Pawn) and Pawn.YXDumbbellTrainingComponent or nil
+	local Mode = UE.IsValid(Dumbbell) and Dumbbell:GetInteractionMode() or nil
+	if Mode then return Mode, Controller, Pawn, State.StrengthTrainingChangedDelegate end
 	if State.bRunningMachine then
 		Mode = "running"
 	elseif State.StrengthTrainingState == "active" then
 		Mode = "strength_active"
-	else
-		Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(Controller)
-		if UE.IsValid(Pawn) and Pawn:CanPickUpTrainingBar() then
-			Mode = "bar_ready"
-		elseif State.StrengthTrainingState == "ready" and type(State.PlayerStrength) == "string" and State.PlayerStrength ~= "" then
-			Mode = "strength_ready"
-		end
+	elseif State.StrengthTrainingState == "ready" and type(State.PlayerStrength) == "string" and State.PlayerStrength ~= "" then
+		Mode = "strength_ready"
 	end
 	return Mode, Controller, Pawn, State.StrengthTrainingChangedDelegate
 end
@@ -248,15 +260,18 @@ end
 function BPWidget_IteractionButtons:RefreshState()
 	local TrainingMode, _, _, TrainingDelegate = self:GetTrainingButtonMode()
 	if self.Button_StopRunning then
-		self.Button_StopRunning:SetVisibility(TrainingMode and ESlateVisibility.Visible or ESlateVisibility.Collapsed)
+		local Visibility = TrainingMode and ESlateVisibility.Visible or ESlateVisibility.Collapsed
+		if TrainingMode == "bar_stopping" then Visibility = ESlateVisibility.Collapsed end
+		self.Button_StopRunning:SetVisibility(Visibility)
 		if UE.IsValid(self.TextBlock_3) and self.LastTrainingMode ~= TrainingMode then
-			local Label = ({ bar_ready = "捡起", strength_ready = "训练" })[TrainingMode] or "离开"
+			local Label = ({ bar_ready = "捡起", bar_active = "放下", strength_ready = "训练" })[TrainingMode] or "离开"
 			self.TextBlock_3:SetText(Label)
 			self.LastTrainingMode = TrainingMode
 		end
 	end
 	self:BindStrengthTrainingDelegate(TrainingDelegate)
-	if TrainingMode == "running" or TrainingMode == "strength_active" then
+	if TrainingMode == "running" or TrainingMode == "strength_active"
+		or TrainingMode == "bar_active" or TrainingMode == "bar_stopping" then
 		if self.HoldState then self:CancelEggHold() end
 		self.WidgetSwitcher_PickDrop:SetVisibility(ESlateVisibility.Collapsed)
 		return
@@ -329,4 +344,4 @@ function BPWidget_IteractionButtons:StopTimers()
 	end
 	self:CancelEggHold()
 end
-return BPWidget_IteractionButtons
+return BPWidget_IteractionButtons

@@ -170,15 +170,17 @@ function Completion.IsRouteCompleted(route, pawn)
 end
 
 function Completion.IsCompleted(session)
-    return session.runId ~= nil and Completion.GetVersion(session.completionSource, session.completionKey) >= session.runId
+    local c = session.completion
+    return c.runId ~= nil and Completion.GetVersion(c.source,c.key) >= c.runId
 end
 
 function Completion.Begin(session)
     if UGCGameSystem.IsServer() then return false, "server" end
     local runId, reason, key, game, source = Completion.NextRun(session.route, session.pawn)
-    session.game, session.completionSource = game, source
+    session.game = game
+    session.completion = {source=source}
     if not runId then return false, reason end
-    session.runId, session.completionKey = runId, key
+    session.completion.runId, session.completion.key = runId, key
     return true
 end
 
@@ -230,18 +232,18 @@ end
 function Completion.TryReach(session, feet, goal, now)
     if UGCGameSystem.IsServer() then return false end
     local route, pawn, controller = session.route, session.pawn, session.controller
-    if not session.runId or session.bExternalGoal or not UE.IsValid(controller) or controller.WorldGuide ~= session
+    if not session.completion.runId or session.bExternalGoal or not UE.IsValid(controller) or controller.WorldGuide ~= session
         or not UE.IsValid(route) or route.bGuideEnabled == false or not Completion.CanUsePosition(route) then return false end
     now = now or UGCGameSystem.GetTimeSeconds(controller)
-    if now < (session.nextGoalRequestAt or 0) then return false end
-    if route.CompletionMode ~= "Distance" and not session.goalBoxShape then
-        session.goalBoxShape = Completion.ReadBox(route)
+    if now < (session.completion.nextGoalRequestAt or 0) then return false end
+    if route.CompletionMode ~= "Distance" and not session.completion.goalBoxShape then
+        session.completion.goalBoxShape = Completion.ReadBox(route)
     end
-    if not Completion.IsInside(route, feet, goal, session.goalBoxShape) or Completion.IsCompleted(session) then return false end
+    if not Completion.IsInside(route, feet, goal, session.completion.goalBoxShape) or Completion.IsCompleted(session) then return false end
     if not UE.IsValid(pawn) or controller ~= UGCGameSystem.GetLocalPlayerController()
         or UGCGameSystem.GetPlayerPawnByPlayerController(controller) ~= pawn or controller:IsGameplayPawnDead(pawn) then return false end
-    session.nextGoalRequestAt = now + 0.5
-    UnrealNetwork.CallUnrealRPC(controller, pawn, "RPC_RequestWorldGuideGoal", route, session.runId)
+    session.completion.nextGoalRequestAt = now + 0.5
+    UnrealNetwork.CallUnrealRPC(controller, pawn, "RPC_RequestWorldGuideGoal", route, session.completion.runId)
     return true
 end
 

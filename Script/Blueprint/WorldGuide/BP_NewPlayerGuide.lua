@@ -1,10 +1,10 @@
 ---@type BP_NewPlayerGuide_C
 local BP_NewPlayerGuide = {}
 local Delegate = require("common.Delegate")
-local Guide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
-local Rope = UGCGameSystem.UGCRequire("Script.Common.SdfRope")
-local Markers = UGCGameSystem.UGCRequire("Script.UI.WorldGuideMarkers")
-local Monitor = UGCGameSystem.UGCRequire("Script.Common.WorldGuideMonitor")
+local Guide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
+local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
+local Markers = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.WorldGuideMarkers")
+local Monitor = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.WorldGuideMonitor")
 local ArchiveKey = "NewPlayerGuideVersion"
 
 -- 仅用关卡对象路径匹配不同 Lua 包装的同一场景实例。
@@ -62,6 +62,8 @@ function BP_NewPlayerGuide:Listen(bEnable)
         self.Events = Delegate.New()
         self.Events:Add(self.OnGuideEvent,self)
         game.NewPlayerGuideEvents = self.Events
+        self.RopeEvents = Rope.GetEvents()
+        self.RopeEvents:Add(self.OnGuideEvent,self)
         self.Entered = game:GetVoxelPawnEnteredTrigger()
         self.Entered:Add(self.OnTerrainEntered,self)
         local events = self.Events
@@ -73,6 +75,8 @@ function BP_NewPlayerGuide:Listen(bEnable)
     elseif not bEnable and self.Events then
         UGCGenericMessageSystem.UnListenMessage(self,UGCGenericMessageSystem.Messages.UGC.PlayerPawn.PawnRespawn)
         for _,s in pairs(self.Players) do self:ClearRespawnRetry(s) end
+        self.RopeEvents:Remove(self.OnGuideEvent,self)
+        self.RopeEvents = nil
         self.Entered:Remove(self.OnTerrainEntered,self)
         self.Events:Remove(self.OnGuideEvent,self)
         if UE.IsValid(game) and game.NewPlayerGuideEvents == self.Events then game.NewPlayerGuideEvents = nil end
@@ -248,15 +252,15 @@ function BP_NewPlayerGuide:ReturnPoint(s,pawn)
     -- 返程路线的终点节点标记洞底所在层。世界坐标在目标改变时读一次。
     local floor = self.ReturnRoute:WorldGuideNode(self.ReturnRoute.GoalNode)
     if not floor then return end
-    local rope = s.serial and s.ctrl:GetSdfRopeActor(s.serial)
-    if UE.IsValid(rope) and BP_NewPlayerGuide.Same(rope.SdfRopeTerrain,self.TargetTerrain) then
+    local rope = s.serial and Rope.GetBySerial(s.serial)
+    if UE.IsValid(rope) and Rope.BelongsToTerrain(rope,self.TargetTerrain) then
         return Rope.GetGuideLocation(rope,floor.Z)
     end
     s.serial = nil
     local origin = pawn:K2_GetActorLocation()
     local best,dist,radius
-    for serial,actor in pairs(UGCGameSystem.GetGameState().SdfActiveRopes or {}) do
-        if UE.IsValid(actor) and BP_NewPlayerGuide.Same(actor.SdfRopeTerrain,self.TargetTerrain) then
+    for serial,actor in Rope.ActiveRopes() do
+        if UE.IsValid(actor) and Rope.BelongsToTerrain(actor,self.TargetTerrain) then
             local p,interactionRadius = Rope.GetGuideLocation(actor,floor.Z)
             if p then
                 local d = (p.X-origin.X)^2+(p.Y-origin.Y)^2
@@ -310,7 +314,7 @@ function BP_NewPlayerGuide:Finish(s,rope)
     if not UGCGameSystem.IsServer() then return end
     if not s or s.step ~= 2 or not s.backRun or not UE.IsValid(s.ctrl) or not UE.IsValid(s.ps) or not UE.IsValid(rope)
         or not UE.IsValid(s.egg) or not s.egg:IsHeldByKey(s.key) or not s.egg:IsHeld()
-        or not BP_NewPlayerGuide.Same(rope.SdfRopeTerrain,self.TargetTerrain) then return end
+        or not Rope.BelongsToTerrain(rope,self.TargetTerrain) then return end
     local pawn = UGCGameSystem.GetPlayerPawnByPlayerController(s.ctrl)
     if not self.ReturnRoute:CompleteWorldGuide(pawn,s.backRun) then return end
     s.step = 3
@@ -332,8 +336,9 @@ function BP_NewPlayerGuide:OnGuideEvent(kind,actor,key)
     if kind == "returned" then
         self:Finish(s,actor)
     elseif kind == "rope" or kind == "removed" then
-        if kind == "rope" and (not UE.IsValid(actor) or not BP_NewPlayerGuide.Same(actor.SdfRopeTerrain,self.TargetTerrain)) then return end
-        local serial = kind == "removed" and key or actor.SdfRopeInfo.serial
+        if kind == "rope" and (not UE.IsValid(actor) or not Rope.BelongsToTerrain(actor,self.TargetTerrain)) then return end
+        local serial = kind == "removed" and key or Rope.GetSerial(actor)
+        if not serial then return end
         if kind == "removed" then s = nil end
         if kind == "rope" and s and not s.serial then s.serial = serial end
         for _,other in pairs(self.Players) do

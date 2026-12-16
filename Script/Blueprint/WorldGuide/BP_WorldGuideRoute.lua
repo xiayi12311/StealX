@@ -125,10 +125,10 @@
 ---@field KeepHalfHeightCm float
 --Edit Below--
 local BP_WorldGuideRoute = {}
-local Graph = UGCGameSystem.UGCRequire("Script.Common.WorldGuideGraph")
-local Completion = UGCGameSystem.UGCRequire("Script.Common.WorldGuideCompletion")
-local Display = UGCGameSystem.UGCRequire("Script.UI.WorldGuideDisplay")
-local Markers = UGCGameSystem.UGCRequire("Script.UI.WorldGuideMarkers")
+local Graph = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.WorldGuideGraph")
+local Completion = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.WorldGuideCompletion")
+local Session = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.WorldGuideSession")
+local Markers = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.WorldGuideMarkers")
 
 -- 蓝图数组从 1 读取。关卡编号只在配置边界换算，绝不由边字符串猜测版本。
 function BP_WorldGuideRoute:WorldGuideIndex(id)
@@ -141,11 +141,9 @@ function BP_WorldGuideRoute:WorldGuideNode(id)
     return UGCMathUtility.TransformLocation(UGCActorComponentUtility.GetActorTransform(self),self.Nodes:Get(i))
 end
 
-function BP_WorldGuideRoute:ReadWorldGuideGraph(monitor)
+function BP_WorldGuideRoute:ReadWorldGuideGraph()
     if UGCGameSystem.IsServer() then return nil end
     if self.GuideGraph then return self.GuideGraph end
-    local stat = monitor and monitor.nodes
-    local started = stat and stat.clock()
     local nodeData,floorData = self.Nodes,self.NodeFloorIds
     if not nodeData then return nil,"missing_arrays" end
     local nodes,raw,floors = {},{},{}
@@ -157,26 +155,19 @@ function BP_WorldGuideRoute:ReadWorldGuideGraph(monitor)
     if floorData then
         for i=1,floorData:Num() do floors[i]=floorData:Get(i) end
     end
-    if stat then stat:Record(started) end
-    stat = monitor and monitor.edges
-    started = stat and stat.clock()
     local edgeData = self.Edges
     if not edgeData then return nil,"missing_arrays" end
     for i=1,edgeData:Num() do raw[i]=edgeData:Get(i) end
     local edges,reason = Graph.ParseEdges(raw,self.RouteDataVersion == 2 and 0 or 1)
-    if stat then stat:Record(started) end
     if not edges then return nil,reason end
     local entry
     if self.StartMode~="External" and self.StartLocationMode=="Node" then
         if self.EntryNode==nil then return nil,"invalid_entry" end
         entry=self:WorldGuideIndex(self.EntryNode)
     end
-    self.GuideGraph,reason = Graph.Build(nodes,edges,entry,self:WorldGuideIndex(self.GoalNode),floors,monitor)
+    self.GuideGraph,reason = Graph.Build(nodes,edges,entry,self:WorldGuideIndex(self.GoalNode),floors)
     if self.GuideGraph then
-        stat = monitor and monitor.surfaceRead
-        started = stat and stat.clock()
-        Markers.ReadSurface(self.GuideGraph,self)
-        if stat then stat:Record(started) end
+        self.GuideSurface = Markers.ReadSurface(self.GuideGraph,self)
     end
     return self.GuideGraph,reason
 end
@@ -281,7 +272,7 @@ function BP_WorldGuideRoute:ReceiveBeginPlay()
         game.WorldGuideRoutes = game.WorldGuideRoutes or {}
         if not Graph.ValidId(id) or (UE.IsValid(game.WorldGuideRoutes[id]) and game.WorldGuideRoutes[id] ~= self) then
             self.bGuideEnabled = false
-            Display.Log(self,"invalid_or_duplicate_id")
+            Session.Log(self,"invalid_or_duplicate_id")
             return
         end
         game.WorldGuideRoutes[id],self.RegisteredGuideId = self,id
@@ -314,7 +305,7 @@ function BP_WorldGuideRoute:ReceiveEndPlay(reason)
         self:DisableWorldGuideEntry()
         self:StopWorldGuide()
     end
-    self.GuideGraph = nil
+    self.GuideGraph,self.GuideSurface = nil,nil
     local parent = BP_WorldGuideRoute.SuperClass
     if parent and parent.ReceiveEndPlay then parent.ReceiveEndPlay(self,reason) end
 end
@@ -329,7 +320,7 @@ function BP_WorldGuideRoute:OnWorldGuideEntry(_,pawn,component)
         local state = UE.IsValid(ctrl) and ctrl.NewPlayerGuideState
         if type(state) ~= "table" or state.step ~= 0 then return end
     end
-    Display.Log(self,"entry_triggered")
+    Session.Log(self,"entry_triggered")
     self:StartWorldGuide(pawn)
 end
 
@@ -339,7 +330,7 @@ end
 
 function BP_WorldGuideRoute:StartWorldGuide(pawn,options)
     if UGCGameSystem.IsServer() then return false end
-    return Display.Start(UGCGameSystem.GetLocalPlayerController(),self,pawn,options)
+    return Session.Start(UGCGameSystem.GetLocalPlayerController(),self,pawn,options)
 end
 
 function BP_WorldGuideRoute:IsWorldGuideActive(pawn)
@@ -352,20 +343,20 @@ end
 function BP_WorldGuideRoute:UpdateWorldGuideTarget(pawn,options)
     if UGCGameSystem.IsServer() then return false end
     if not self:IsWorldGuideActive(pawn) then return false end
-    return Display.UpdateTarget(UGCGameSystem.GetLocalPlayerController().WorldGuide,options)
+    return Session.UpdateTarget(UGCGameSystem.GetLocalPlayerController().WorldGuide,options)
 end
 
 -- 掉落或目标失效时由业务事件恢复，不保留周期刷新。
 function BP_WorldGuideRoute:PauseWorldGuideUntilTarget()
     if UGCGameSystem.IsServer() then return end
     if not self:IsWorldGuideActive() then return end
-    Display.Pause(UGCGameSystem.GetLocalPlayerController().WorldGuide,"waiting_for_target")
+    Session.Pause(UGCGameSystem.GetLocalPlayerController().WorldGuide,"waiting_for_target")
 end
 
 function BP_WorldGuideRoute:StopWorldGuide(pawn)
     if UGCGameSystem.IsServer() then return false end
     if not self:IsWorldGuideActive(pawn) then return false end
-    Display.Stop(UGCGameSystem.GetLocalPlayerController())
+    Session.Stop(UGCGameSystem.GetLocalPlayerController())
     return true
 end
 

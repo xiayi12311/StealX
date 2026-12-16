@@ -2,8 +2,7 @@
 --Edit Below--
 local UGCPlayerState = {}
 local Delegate = require("common.Delegate")
-local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
-local StrengthValue = UGCGameSystem.UGCRequire("Script.Blueprint.YXBlueprint.RunningMachine.StrengthValue")
+local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
 
 local SpeedArchiveKey = "PlayerPanelSpeed"
 local SpeedSaveInterval = 3
@@ -324,7 +323,7 @@ end
 function UGCPlayerState:LoadStrength()
     if not UGCGameSystem.IsServer() then return end
     local Saved = self:GetDataByKey(StrengthArchiveKey, "0")
-    local Value = StrengthValue.Normalize(Saved)
+    local Value = BigNumber.Normalize(Saved)
     if not Value then
         ugcprint("[OLA] type=error module=Strength side=server event=load reason=invalid_archive_value")
         return
@@ -336,7 +335,7 @@ end
 function UGCPlayerState:AddStrength(Amount)
     if not UGCGameSystem.IsServer() then return false end
     if not self.bStrengthLoaded then return false end
-    local Next = StrengthValue.Add(self.PlayerStrength, Amount)
+    local Next = BigNumber.Add(self.PlayerStrength, Amount)
     if not Next or Next == self.PlayerStrength then return false end
 
     self.PlayerStrength = Next

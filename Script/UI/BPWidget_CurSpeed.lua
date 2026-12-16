@@ -5,7 +5,6 @@
 ---@field TextBlock_CurSpeedScale UTextBlock
 --Edit Below--
 local BPWidget_CurSpeed = { bInitDoOnce = false }
-local StrengthValue = UGCGameSystem.UGCRequire("Script.Blueprint.YXBlueprint.RunningMachine.StrengthValue")
 -- 速度倍率的兜底刷新间隔（秒）
 -- 属性变化事件不一定都收得到：复活换了 Pawn 后旧委托就失效了，GM 改值也不保证每条都通知到客户端，
 -- 低频轮询保证文字始终跟着真实数值
@@ -101,7 +100,7 @@ end
 function BPWidget_CurSpeed:RefreshStrength(Value)
     if not UE.IsValid(self.TextBlock_CurStrength) or self.LastStrengthValue == Value then return end
     self.LastStrengthValue = Value
-    self.TextBlock_CurStrength:SetText("力量：" .. StrengthValue.Compact(Value))
+    self.TextBlock_CurStrength:SetText(BigNumber.Compact(Value))
 end
 
 -- 刷新显示：数值没变时不重复 SetText
@@ -171,9 +170,9 @@ function BPWidget_CurSpeed:OnRunningStep(Amount, bStrength)
     end
     local DeltaText
     if bStrength then
-        local Exact = StrengthValue.Normalize(Amount)
+        local Exact = BigNumber.Normalize(Amount)
         if not Exact or Exact == "0" then return end
-        DeltaText = StrengthValue.Compact(Exact) .. " 力量"
+        DeltaText = BigNumber.Compact(Exact) .. " 力量"
     else
         local Delta = tonumber(Amount) or 0
         if Delta >= 1 then

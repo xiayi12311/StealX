@@ -9,6 +9,8 @@ UGCGameSystem.UGCRequire('Script.Common.YX_Res')
 UGCGameSystem.UGCRequire('Script.Common.VectorHelper')
 UGCGameSystem.UGCRequire('Script.Common.UGCGameData')
 UGCGameSystem.UGCRequire('Script.Common.YX_CrowdManager')
+UGCGameSystem.UGCRequire('Script.Common.BigNumber')
+UGCGameSystem.UGCRequire('Script.Common.PerformanceMonitor')
 
 function UGCGameState:ReceiveBeginPlay()
     local parent = UGCGameState.SuperClass

@@ -1,4 +1,4 @@
--- 本地地面标记。引导的启动、暂停、跨层和完成由 WorldGuideDisplay 管理。
+-- 本地地面标记。引导的启动、暂停、跨层和完成由 WorldGuideSession 管理。
 local WorldGuideMarkers = {}
 local displayPath = "Asset/Blueprint/WorldGuide/BP_WorldGuideDisplay.BP_WorldGuideDisplay_C"
 local maxPoolSize = 40
@@ -20,18 +20,12 @@ function WorldGuideMarkers.ReadMarkerLayout(route)
     }
 end
 
-function WorldGuideMarkers.GetFeet(pawn)
-    local p, capsule = pawn:K2_GetActorLocation(), pawn.CapsuleComponent
-    local height = UE.IsValid(capsule) and capsule:GetScaledCapsuleHalfHeight() or 88
-    return {X=p.X,Y=p.Y,Z=p.Z-height}
-end
-
 -- 构造脚本按边连续写入等距采样，每个采样由位置记录和法线两个向量组成。
 -- 启动时只取组首、第二点和组尾，避免逐个复制整条路线的向量。
 function WorldGuideMarkers.ReadSurface(graph,route)
     local data = route.BakedGuideSamples
     if not data or (route.bSnapToGround==false and route.bAlignToGround==false) then return end
-    local rows = {}
+    local rows,surface = {},{}
     for i,edge in ipairs(graph.edges) do
         if not edge.bReverse then rows[edge.row or i]=edge end
     end
@@ -63,14 +57,15 @@ function WorldGuideMarkers.ReadSurface(graph,route)
             end
         end
         if last and edge and edge.kind=="Walk" and edge.invXYSq then
-            edge.surface = {route=route,first=first,steps=(last-first)/2,row=row,
+            surface[edge.order] = {route=route,first=first,steps=(last-first)/2,row=row,
                 az=edge.az,dz=edge.dz,tolerance=tolerance}
         end
         first = (last or first)+2
     end
     for _,edge in ipairs(graph.edges) do
-        if edge.bReverse then edge.surface=rows[edge.row].surface end
+        if edge.bReverse then surface[edge.order]=surface[rows[edge.row].order] end
     end
+    return surface
 end
 
 -- 仅本模块使用。只缓存实际绘制用到的高度和法线。反向边按正向边的比例共用结果。
@@ -91,10 +86,10 @@ function WorldGuideMarkers.ReadPoint(list,data,index)
 end
 
 -- 每条边等距采样，直接定位左右采样点。偏离原路的动态首段保留自身的高度。
-function WorldGuideMarkers.Surface(sample,hit)
+function WorldGuideMarkers.Surface(sample,hit,surface)
     local p,edge = sample.point,sample.edge
     hit.floor,hit.nx,hit.ny,hit.nz = p.Z,0,0,1
-    local list = edge and edge.surface
+    local list = edge and surface and surface[edge.order]
     if not list then return false end
     local x,y = p.X-edge.ax,p.Y-edge.ay
     local t = (x*edge.dx+y*edge.dy)*edge.invXYSq
@@ -130,12 +125,12 @@ function WorldGuideMarkers.Release(session)
     if UGCGameSystem.IsServer() then return end
     if UE.IsValid(session.actor) then UGCActorComponentUtility.DestroyActor(session.actor) end
     session.actor,session.markers,session.markerScale,session.markerPoses = nil,nil,nil,nil
-    session.lastDraw = nil
+    session.lastDraw,session.pathVersion = nil,nil
     session.visibleCount,session.bakedCount = 0,0
     session.materialSource,session.sharedMaterial,session.bBrushReady,session.markerResource = nil,nil,nil,nil
 end
 
--- 仅本模块使用。UI 材质与普通贴图互斥。材质就绪前所有标记保持隐藏，沿用路线的刷新定时器重试。
+-- UI 材质与普通贴图互斥。材质就绪前所有标记保持隐藏，沿用路线的刷新定时器重试。
 function WorldGuideMarkers.ApplyBrush(s)
     local source = s.materialSource
     if not UE.IsValid(source) then return false,"missing_ui_source" end
@@ -152,15 +147,6 @@ function WorldGuideMarkers.ApplyBrush(s)
     s.materialSource = nil
     s.markerResource = "ui"
     return true
-end
-
--- 仅本模块使用。每次 UI 绑定尝试单独计时，不含等待渲染目标的帧间间隔。
-function WorldGuideMarkers.BindSource(s)
-    local stat = s.monitor and s.monitor.bind
-    local started = stat and stat.clock()
-    local bReady,reason = WorldGuideMarkers.ApplyBrush(s)
-    if stat then stat:Record(started) end
-    return bReady,reason
 end
 
 -- 仅本模块使用。回调、拒绝和超时只结算其中一次。
@@ -186,10 +172,10 @@ function WorldGuideMarkers.PreloadDisplay(context,report)
     return request
 end
 
--- 只在首次需要显示时创建池。材质模式不会读取 PathTexture 或用其尺寸计算缩放。
+-- 仅本模块使用。只在首次需要显示时创建池。材质模式不会读取 PathTexture 或用其尺寸计算缩放。
 function WorldGuideMarkers.EnsureDisplay(session,feet)
     if UE.IsValid(session.actor) then
-        if session.materialSource then return WorldGuideMarkers.BindSource(session) end
+        if session.materialSource then return session.applyBrush(session) end
         if not session.markerResource then return false,"missing_ui_source" end
         return true
     end
@@ -207,34 +193,25 @@ function WorldGuideMarkers.EnsureDisplay(session,feet)
     if not UE.IsValid(class) then
         -- 请求被拒绝、超时或缓存失效时沿用原来的加载方式。晚到的回调不能覆盖结果。
         if request and request.deadline then WorldGuideMarkers.FinishPreload(request,"timeout") end
-        local load = session.monitor and session.monitor.load
-        local started = load and load.clock()
-        class = UGCObjectUtility.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(displayPath))
-        if load then load:Record(started) end
+        class = session.loadClass(UGCGameSystem.GetUGCResourcesFullPath(displayPath))
         if not UE.IsValid(class) then return false,"missing_display_class" end
         if request then request.class = class end
     end
     local controller = session.controller
-    local stat = session.monitor and session.monitor.spawn
-    local started = stat and stat.clock()
-    local actor = UGCActorComponentUtility.SpawnActor(controller,class,Vector.New(feet.X,feet.Y,feet.Z),
+    local actor = session.spawnActor(controller,class,Vector.New(feet.X,feet.Y,feet.Z),
         Rotator.New(0,0,0),Vector.New(1,1,1),controller)
-    if stat then stat:Record(started) end
     if not UE.IsValid(actor) then return false,"could_not_spawn_display" end
-    stat = session.monitor and session.monitor.pool
-    started = stat and stat.clock()
-    local bReady,reason = WorldGuideMarkers.SetupPool(session,actor,bHasMaterial,texture)
-    if stat then stat:Record(started) end
+    local bReady,reason = session.setupPool(session,actor,bHasMaterial,texture)
     if not bReady then
         UGCActorComponentUtility.DestroyActor(actor)
         actor = nil
         return false,reason
     end
-    if bHasMaterial then return WorldGuideMarkers.BindSource(session) end
+    if bHasMaterial then return session.applyBrush(session) end
     return true
 end
 
--- 仅本模块使用。初始化标记组件及共享动态材质，UI 绑定单独计时。
+-- 初始化标记组件及共享动态材质，UI 绑定单独计时。
 function WorldGuideMarkers.SetupPool(session,actor,bHasMaterial,texture)
     local markers = {actor.MarkerTemplate}
     if not UE.IsValid(markers[1]) then return false,"missing_marker_template" end
@@ -263,15 +240,12 @@ function WorldGuideMarkers.SetupPool(session,actor,bHasMaterial,texture)
     return true
 end
 
--- 仅本模块使用。静止时跳过 UE 变换和组件更新。沿有效地面法线抬高，跟坡倾斜独立控制。
+-- 静止时跳过 UE 变换和组件更新。沿有效地面法线抬高，跟坡倾斜独立控制。
 function WorldGuideMarkers.Place(session,index,sample,hit,x,y,z)
     local pose = session.markerPoses[index]
     local dx,dy = sample.x,sample.y
     if pose and pose.x == x and pose.y == y and pose.z == z and pose.dx == dx and pose.dy == dy
         and pose.nx == hit.nx and pose.ny == hit.ny and pose.nz == hit.nz then return end
-    local monitor = session.monitor
-    local calc,commit = monitor and monitor.pose,monitor and monitor.commit
-    local started = calc and calc.clock()
     local layout = session.layout
     local rotation
     if layout.bAlign and hit.nz < 0.99999 then
@@ -287,12 +261,7 @@ function WorldGuideMarkers.Place(session,index,sample,hit,x,y,z)
             dx*layout.sinYaw+dy*layout.cosYaw,0))
     end
     local transform = UGCMathUtility.MakeTransform(Vector.New(x,y,z),rotation,session.markerScale)
-    -- 两段共享一个时钟读数，统计表更新放在提交计时结束之后。
-    local timing = calc or commit
-    local boundary = timing and timing.clock()
     session.markers[index]:K2_SetWorldTransform(transform,false,nil,true)
-    if commit then commit:Record(boundary) end
-    if calc then calc:Record(started,boundary) end
     pose = pose or {}
     pose.x,pose.y,pose.z,pose.dx,pose.dy = x,y,z,dx,dy
     pose.nx,pose.ny,pose.nz = hit.nx,hit.ny,hit.nz
@@ -307,18 +276,12 @@ function WorldGuideMarkers.Draw(session,samples,feet)
         return 0,"display_disabled"
     end
     if session.actor and not UE.IsValid(session.actor) then WorldGuideMarkers.Release(session) end
-    local stat = session.monitor and session.monitor.ground
     local count,reason,hit = 0,nil,{}
     session.bakedCount = 0
     local radiusSq = radius*radius
     for _,sample in ipairs(samples) do
         if count>=layout.maxCount or (session.markers and count>=#session.markers) then break end
-        local start = stat and stat.clock()
-        if WorldGuideMarkers.Surface(sample,hit) then
-            session.bakedCount = session.bakedCount+1
-            if stat then stat.cached = stat.cached+1 end
-        end
-        if stat then stat:Record(start) end
+        if session.ground(sample,hit,session.surface) then session.bakedCount = session.bakedCount+1 end
         local p = sample.point
         local x,y = p.X+layout.lift*hit.nx,p.Y+layout.lift*hit.ny
         local z = (layout.bSnap and hit.floor or p.Z)+layout.lift*hit.nz
@@ -330,16 +293,13 @@ function WorldGuideMarkers.Draw(session,samples,feet)
                 if not bReady then break end
             end
             count = count+1
-            WorldGuideMarkers.Place(session,count,sample,hit,x,y,z)
+            session.place(session,count,sample,hit,x,y,z)
         end
     end
     local previous = session.visibleCount or 0
     if previous ~= count then
-        local visibility = session.monitor and session.monitor.visibility
-        local started = visibility and visibility.clock()
         for i=previous+1,count do session.markers[i]:SetHiddenInGame(false,false) end
         for i=count+1,previous do session.markers[i]:SetHiddenInGame(true,false) end
-        if visibility then visibility:Record(started) end
     end
     session.visibleCount = count
     if count == 0 and not reason and #samples > 0 then reason = "outside_display_radius" end

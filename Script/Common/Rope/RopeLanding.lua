@@ -1,0 +1,176 @@
+local Query = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainQuery")
+local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
+local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
+local Landing = {}
+
+-- 落点允许比原始地表低多少，超过即视为洞底。
+Landing.LandingSurfaceTolerance = 100
+-- 落点与绳的水平距离下限：避开洞口边缘，防止落地后又滑回洞里。
+Landing.LandingMinRopeDistance = 300
+
+-- 仅供本模块使用，检查旋转后的盒子能容纳完整的竖直玩家胶囊。
+function Landing.ContainsCapsule(transform, extent, center, radius, half)
+    local p = KismetMathLibrary.InverseTransformLocation(transform,center)
+    local px = KismetMathLibrary.InverseTransformLocation(transform,Vector.New(center.X+1,center.Y,center.Z))
+    local py = KismetMathLibrary.InverseTransformLocation(transform,Vector.New(center.X,center.Y+1,center.Z))
+    local pz = KismetMathLibrary.InverseTransformLocation(transform,Vector.New(center.X,center.Y,center.Z+1))
+    for _, axis in ipairs({"X","Y","Z"}) do
+        local z = pz[axis]-p[axis]
+        local support = radius*math.sqrt((px[axis]-p[axis])^2+(py[axis]-p[axis])^2+z*z)
+            + math.abs(z)*(half-radius)
+        if math.abs(p[axis])+support > extent[axis] then return false end
+    end
+    return true
+end
+
+-- 仅供落点搜索使用，角色身上的碰撞不能作为返程地面。
+function Landing.IsStandableHit(bHit, hit, walkable, pawnClass)
+    if not bHit or not hit or not hit.bBlockingHit or hit.bStartPenetrating
+        or hit.ImpactNormal.Z < walkable then return false end
+    if not hit.Actor or not UE.IsValid(pawnClass) then return true end
+    local bResolved, hitActor = pcall(UGCObjectUtility.GetObjectFromWeakObjectPtr,hit.Actor)
+    if not bResolved then hitActor = hit.Actor end
+    return not UE.IsValid(hitActor) or not UGCObjectUtility.IsA(hitActor,pawnClass)
+end
+
+-- 仅供本模块使用。与区域判定一致，按世界轴对齐的大厅盒寻找最近边界。
+function Landing.LobbyDirection(origin)
+    if not UGCGameSystem.IsServer() then return end
+    local best, dx, dy
+    for _, area in ipairs(AreaBase:GetLobbyAreaList()) do
+        local box = area.Box
+        if UE.IsValid(box) then
+            local center, extent = box:K2_GetComponentLocation(), box:GetScaledBoxExtent()
+            if center and extent then
+                local x = math.max(center.X-extent.X,math.min(center.X+extent.X,origin.X))-origin.X
+                local y = math.max(center.Y-extent.Y,math.min(center.Y+extent.Y,origin.Y))-origin.Y
+                local d = x*x+y*y
+                if not best or d < best then
+                    best, dx, dy = d, x, y
+                    if d == 0 then dx, dy = center.X-origin.X, center.Y-origin.Y end
+                end
+            end
+        end
+    end
+    if not best then return end
+    local length = math.sqrt(dx*dx+dy*dy)
+    if length > 0 then return dx/length, dy/length end
+end
+
+function Landing.FindLanding(actor, pawn, preferredPosition)
+    if not UGCGameSystem.IsServer() then return nil,"server_only" end
+    local terrain = actor.SdfRopeTerrain
+    local cellSize = Query.GetCellSize(terrain)
+    if not cellSize then
+        return nil,"terrain_unavailable"
+    end
+    local box, capsule = terrain.LandingSearchBox, pawn.CapsuleComponent
+    if not UE.IsValid(box) or not UE.IsValid(capsule) then return nil,"landing_box_or_capsule_unavailable" end
+    local transform, extent = box:K2_GetComponentToWorld(), box:GetUnscaledBoxExtent()
+    local radius, half = capsule:GetScaledCapsuleRadius(), capsule:GetScaledCapsuleHalfHeight()
+    -- 完成返程时从原候选点附近重新查找。首次查找使用玩家所在位置。
+    local origin = preferredPosition or pawn:K2_GetActorLocation()
+    local reference = KismetMathLibrary.InverseTransformLocation(transform,origin)
+    local ropeLocation = actor:K2_GetActorLocation()
+    local minDistance = Landing.LandingMinRopeDistance
+    local dx, dy = Landing.LobbyDirection(ropeLocation)
+    local target
+    if dx then
+        target = Vector.New(ropeLocation.X+dx*minDistance,ropeLocation.Y+dy*minDistance,ropeLocation.Z)
+    end
+    local candidates, seen = {}, {}
+    local x0 = math.max(-extent.X,math.min(extent.X,reference.X))
+    local y0 = math.max(-extent.Y,math.min(extent.Y,reference.Y))
+    local function add(x,y)
+        if math.abs(x) > extent.X or math.abs(y) > extent.Y then return end
+        local p = KismetMathLibrary.TransformLocation(transform,Vector.New(x,y,0))
+        local key = string.format("%.2f,%.2f",p.X,p.Y)
+        if seen[key] then return end
+        seen[key] = true
+        local candidate = {p=p,d=(p.X-origin.X)^2+(p.Y-origin.Y)^2,n=#candidates+1}
+        if target then
+            candidate.forward = (p.X-ropeLocation.X)*dx+(p.Y-ropeLocation.Y)*dy > 0
+            candidate.toTarget = (p.X-target.X)^2+(p.Y-target.Y)^2
+        end
+        candidates[#candidates+1] = candidate
+    end
+    if target then
+        local localTarget = KismetMathLibrary.InverseTransformLocation(transform,target)
+        add(localTarget.X,localTarget.Y)
+    end
+    -- 入洞点周围按格长细采样，盒内其余位置均匀粗采样。
+    local stride = math.max(cellSize,20)
+    for iy=-4,4 do
+        for ix=-4,4 do
+            add(x0+ix*stride,y0+iy*stride)
+            add(ix/4*extent.X*0.9,iy/4*extent.Y*0.9)
+        end
+    end
+    -- 先搜大厅侧，靠近离绳安全距离处，避免直接跨到搜索盒远端。
+    table.sort(candidates,function(a,b)
+        if a.forward ~= b.forward then return a.forward end
+        if a.toTarget ~= b.toTarget then return a.toTarget < b.toTarget end
+        return a.d < b.d or (a.d == b.d and a.n < b.n)
+    end)
+    local pawnClass = UGCObjectUtility.FindClass("Pawn")
+    -- 玩家用 STCharacterMovement，怪物只有 CharacterMovement。
+    local movement = pawn.STCharacterMovement or pawn.CharacterMovement
+    local walkable = UE.IsValid(movement) and movement:K2_GetWalkableFloorZ() or 0.7
+    local bWalkableFloor, bFitsInBox, bCollisionPending, bBelowSurface = false,false,false,false
+    local function tryCandidate(p)
+        local lo, hi = Rope.BoxZRange(transform,extent,p.X,p.Y,p.Z)
+        if not (lo and hi > lo) then return end
+        local surfaceZ = Query.GetSurfaceHeight(terrain,p.X,p.Y)
+        local bHit, hit = UGCSceneQueryUtility.QueryByLineSingle(terrain,Vector.New(p.X,p.Y,hi),
+            Vector.New(p.X,p.Y,lo),ESceneQueryType.TraceTeleport,{pawn},true)
+        if not Landing.IsStandableHit(bHit,hit,walkable,pawnClass) then return end
+        local floor = hit.ImpactPoint
+        -- 洞底同样可站立，只接受原始地表附近的落点。
+        if surfaceZ and floor.Z < surfaceZ-Landing.LandingSurfaceTolerance then
+            bBelowSurface = true
+            return
+        end
+        bWalkableFloor = true
+        local restZ = floor.Z+half-radius+radius/hit.ImpactNormal.Z
+        local estimated = Vector.New(p.X,p.Y,restZ+2.4)
+        local bInside = Landing.ContainsCapsule(transform,extent,estimated,radius,half)
+        local bCollisionReady = bInside and Query.IsCollisionReady(terrain,estimated,half+radius+25)
+        bFitsInBox = bFitsInBox or bInside
+        bCollisionPending = bCollisionPending or (bInside and not bCollisionReady)
+        if not bCollisionReady then return end
+        local bSupport, contact = UGCSceneQueryUtility.QueryByCapsuleSingle(terrain,
+            Vector.New(p.X,p.Y,restZ+10),Vector.New(p.X,p.Y,restZ-4),
+            ESceneQueryType.Teleport,radius,half,{pawn},true)
+        if not Landing.IsStandableHit(bSupport,contact,walkable,pawnClass) then return end
+        local center = contact.Location
+        local landing = Vector.New(center.X,center.Y,center.Z+2.4)
+        if Landing.ContainsCapsule(transform,extent,landing,radius,half)
+            and not Query.IntersectsCapsule(terrain,pawn,landing) then return landing end
+    end
+    -- 优先离洞口足够远的落点。
+    for _, candidate in ipairs(candidates) do
+        local p = candidate.p
+        if (p.X-ropeLocation.X)^2 + (p.Y-ropeLocation.Y)^2 >= minDistance^2 then
+            local landing = tryCandidate(p)
+            if landing then return landing end
+        end
+    end
+    -- 退而求其次：没有足够远的落点时，取离洞口最远的可用落点。
+    local far = {}
+    for _, candidate in ipairs(candidates) do
+        local p = candidate.p
+        far[#far+1] = {p=p, d=(p.X-ropeLocation.X)^2+(p.Y-ropeLocation.Y)^2, order=#far+1}
+    end
+    table.sort(far,function(a,b) return a.d > b.d or (a.d == b.d and a.order < b.order) end)
+    for _, candidate in ipairs(far) do
+        local landing = tryCandidate(candidate.p)
+        if landing then return landing end
+    end
+    if bCollisionPending then return nil,"collision_pending" end
+    if bFitsInBox then return nil,"capsule_blocked_or_unsupported" end
+    if bWalkableFloor then return nil,"capsule_outside_box" end
+    if bBelowSurface then return nil,"no_surface_level_floor" end
+    return nil,"no_walkable_floor"
+end
+
+return Landing

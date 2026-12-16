@@ -63,9 +63,9 @@
 --Edit Below--
 local BP_SdfTerrain = {}
 
-local Runtime = UGCGameSystem.UGCRequire("Script.Common.SdfTerrainRuntime")
-local Rope = UGCGameSystem.UGCRequire("Script.Common.SdfRope")
-local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
+local Query = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainQuery")
+local Runtime = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainRuntime")
+local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 local hitQueueInterval = 0.01
 local workFrameInterval = 0.001
 local historyRequestInterval = 0.25
@@ -105,7 +105,8 @@ function BP_SdfTerrain:OnSdfPawnEntered(box, pawn, otherComponent, bodyIndex, bF
     local controller = UGCGameSystem.GetPlayerControllerByPlayerPawn(pawn)
     if not UE.IsValid(controller) then return end
     -- 返程上升期间不再生成新绳，避免覆盖正在使用的绳子。
-    if controller.SdfRopeArrival or controller.SdfRopeRise then return end
+    local climbing = pawn.YXRopeClimbingComponent
+    if UE.IsValid(climbing) and climbing:IsClimbing() then return end
     local owner = tonumber(UGCGameSystem.GetPlayerKeyByPlayerPawn(pawn))
     if not owner or owner <= 0 then return end
     local gameState = UGCGameSystem.GetGameState()
@@ -113,33 +114,8 @@ function BP_SdfTerrain:OnSdfPawnEntered(box, pawn, otherComponent, bodyIndex, bF
         gameState:GetVoxelPawnEnteredTrigger():Broadcast(owner, pawn, self)
     end
 
-    if not self.bEnableReturnRope then return end
-    local velocity, position = pawn:GetVelocity(), pawn:K2_GetActorLocation()
-    if velocity.Z >= -1 then return end
-    local transform, extent = box:K2_GetComponentToWorld(), box:GetUnscaledBoxExtent()
-    local contact = bFromSweep and hit and hit.ImpactPoint
-    if not contact or math.abs(contact.Z-position.Z) > otherComponent:GetScaledCapsuleHalfHeight()+5 then
-        contact = position
-    end
-    local _, top = Rope.BoxZRange(transform,extent,contact.X,contact.Y,contact.Z)
-    if not top then
-        contact = position
-        _, top = Rope.BoxZRange(transform,extent,contact.X,contact.Y,contact.Z)
-    end
-    if not top then return end
-    local feet = position.Z-otherComponent:GetScaledCapsuleHalfHeight()
-    if feet < top-math.max(10,math.abs(velocity.Z)*0.12) or feet > top+10 then return end
-    local ropeContact = Vector.New(contact.X,contact.Y,top)
-    -- 触发点落在已有绳的触发盒内就直接复用，绳索保留到区域刷新才销毁。
-    local existing = Rope.FindReusable(self,ropeContact,transform,extent)
-    if existing then
-        NewGuide.Notify("rope",existing,owner)
-        return
-    end
-    local bCreated, reason, actor = Rope.Create(self,pawn,ropeContact,transform,extent)
-    if bCreated then NewGuide.Notify("rope",actor,owner) end
-    if not bCreated then
-        ugcprint(string.format("[SdfRopeSpawn] player=%d result=%s",owner,reason or "rejected"))
+    if self.bEnableReturnRope then
+        Rope.OnTerrainEntry(self,pawn,owner,box,bFromSweep,hit)
     end
 end
 
@@ -270,7 +246,6 @@ function BP_SdfTerrain:WakeSdfWork(state)
     if self.SdfWorkTimer or not state.bReady or not Runtime.HasScheduledWork(state) then return end
     local schedule = state.schedule
     local profile = schedule.jobs[schedule.first].profile
-    local startedAt = profile and profile.bSchedule and profile.clock()
     -- Re-arm a positive one-shot after each slice, so the timer manager cannot catch up by running several slices together.
     self.SdfWorkTimer, self.SdfWorkTimerDelegate = UGCGameSystem.SetTimer(self, function()
         if self.SdfRuntime ~= state then return end
@@ -279,9 +254,8 @@ function BP_SdfTerrain:WakeSdfWork(state)
         self:PublishSdfChanges(state)
         self:WakeSdfWork(state)
     end, workFrameInterval, false)
-    if startedAt then
-        local values, counts = profile.values, profile.counts
-        values.timer_arm = (values.timer_arm or 0) + profile.clock() - startedAt
+    if profile and profile.bSchedule then
+        local counts = profile.counts
         counts.timerArms = (counts.timerArms or 0) + 1
     end
 end
@@ -433,7 +407,7 @@ end
 
 function BP_SdfTerrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, normal, swing, digSettings, profile)
     if not UGCGameSystem.IsServer() or not self:HasAuthority() then return false end
-    if not self.SdfRuntime or not Runtime.IsChunkActor(self.SdfRuntime, chunkActor) then return false,"hit_other_actor" end
+    if not Query.IsChunkActor(self, chunkActor) then return false,"hit_other_actor" end
     local shovelClasses = self.AllowedShovelClasses
     if not shovelClasses or not UE.IsValid(attacker) or not UE.IsValid(shovel) then return false end
 

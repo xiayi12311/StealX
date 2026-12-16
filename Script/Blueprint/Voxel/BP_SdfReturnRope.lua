@@ -7,7 +7,7 @@
 --Edit Below--
 local BP_SdfReturnRope = {}
 
-local Rope = UGCGameSystem.UGCRequire("Script.Common.SdfRope")
+local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 local outlineThickness = 3
 local outlineWhite = {R=1,G=1,B=1,A=1}
 local outlineDistance = 2000
@@ -26,10 +26,10 @@ function BP_SdfReturnRope:ReceiveBeginPlay()
     end,outlineRefreshInterval,true)
 end
 
-function BP_SdfReturnRope:InitializeSdfRope(serial, terrain, protection, contact, variant, radius, top, minimum, length)
+function BP_SdfReturnRope:InitializeSdfRope(serial, terrain, contact, variant, radius, top, minimum, length)
     if not UGCGameSystem.IsServer() then return end
     self.SdfRopeTerrain = terrain
-    self.SdfRopeProtection, self.SdfRopeReturnPoint = protection,contact
+    self.SdfRopeReturnPoint = contact
     self.SdfRopeInfo = {serial=serial,variant=variant,radius=radius,top=top,minimum=minimum}
     self.SdfRopeData = string.format("%d,%d,%.6f,%.6f,%.6f,%.6f",serial,variant,radius,top,minimum,length or 0)
     UnrealNetwork.RepLazyProperty(self,"SdfRopeData")

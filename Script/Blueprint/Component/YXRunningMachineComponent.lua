@@ -838,6 +838,8 @@ function YXRunningMachineComponent:TryStartRunning()
     end
 
     local Pawn = self:GetOwnerPawn()
+    local Dumbbell = UE.IsValid(Pawn) and Pawn.YXDumbbellTrainingComponent or nil
+    if UE.IsValid(Dumbbell) and Dumbbell:IsTraining() then return false end
     if not self:IsPawnUsable(Pawn) then
         ugcprint("[YXRunningMachineComponent] 开始跑步被拒绝：Pawn 不存在或已死亡")
         return false
@@ -1457,6 +1459,8 @@ function YXRunningMachineComponent:StartStrengthTraining()
     if self.ActiveMachine then return false end
 
     local Pawn = self:GetOwnerPawn()
+    local Dumbbell = UE.IsValid(Pawn) and Pawn.YXDumbbellTrainingComponent or nil
+    if UE.IsValid(Dumbbell) and Dumbbell:IsTraining() then return false end
     if not self:IsPawnUsable(Pawn) then return false end
     local Machine = self:FindStrengthMachine(Pawn)
     local State = UGCGameSystem.GetPlayerStateByPlayerPawn(Pawn)

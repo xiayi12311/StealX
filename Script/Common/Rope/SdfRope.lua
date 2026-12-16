@@ -1,0 +1,405 @@
+local Query = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainQuery")
+local Delegate = require("common.Delegate")
+local Rope = {}
+
+-- 持蛋玩家的吸附半径倍率，基础半径取场景配置。
+Rope.CarryEggRadiusMultiplier = 2
+
+
+local legacyLengths = {200,400,500,600,700,800,900,1000}
+local voxelPath = "Asset/Blueprint/Voxel/"
+local ropeClassPath = voxelPath .. "BP_SdfReturnRope.BP_SdfReturnRope_C"
+
+-- 仅供本模块使用，类引用随当前 GameState 缓存。
+function Rope.GetRopeClass()
+    local game = UGCGameSystem.GetGameState()
+    if not UE.IsValid(game) then return end
+    if not UE.IsValid(game.SdfReturnRopeClass) then
+        game.SdfReturnRopeClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(ropeClassPath))
+    end
+    return game.SdfReturnRopeClass
+end
+
+function Rope.GetMeshOption(source,index)
+    local options = source.RopeMeshOptions
+    if options then
+        if index < 1 or index > options:Num() then return end
+        local option = options:Get(index)
+        if not option then return end
+        -- OE 可以导出自定义结构的值，Lua 直接访问打包后的成员会返回 nil。
+        local encoded = UGCStringTextUtility.ExportText(option)
+        if type(encoded) ~= "string" then return end
+        local length = tonumber(encoded:match("[,(]LengthCm[%w_]*%s*=%s*(%d+)"))
+        local path = encoded:match("[,(]Mesh[%w_]*%s*=%s*StaticMesh'\"?(/[^\"']+)\"?'")
+        if length and length > 0 and path then return length,path end
+        return
+    end
+    -- 已经运行的 PIE 可能仍持有改版前的蓝图类。
+    local legacy = source.RopeMeshes
+    local length = legacyLengths[index]
+    if not length or not legacy or index > legacy:Num() then return end
+    local mesh = legacy:Get(index)
+    if UE.IsValid(mesh) then return length,mesh end
+end
+
+-- 仅供本文件使用，读取各档绳索的配置长度。
+function Rope.ReadMeshLengths(config)
+    local options = config.RopeMeshOptions
+    local count = options and options:Num() or #legacyLengths
+    local lengths = {}
+    for index = 1,count do
+        local length = Rope.GetMeshOption(config,index)
+        if length then lengths[#lengths+1] = {index=index,length=length} end
+    end
+    return lengths
+end
+
+-- 优先选择能覆盖距离的最短一档，否则使用最长一档。
+function Rope.ChooseMeshLength(lengths,distance)
+    local selected, longest
+    for _, entry in ipairs(lengths) do
+        if not longest or entry.length > longest.length then longest = entry end
+        if entry.length >= distance and (not selected or entry.length < selected.length) then selected = entry end
+    end
+    return selected or longest
+end
+
+function Rope.BoxZRange(transform, extent, x, y, referenceZ)
+    local point = KismetMathLibrary.InverseTransformLocation(transform, Vector.New(x,y,referenceZ))
+    local above = KismetMathLibrary.InverseTransformLocation(transform, Vector.New(x,y,referenceZ + 1))
+    local lo, hi = -math.huge, math.huge
+    for _, axis in ipairs({"X","Y","Z"}) do
+        local p, slope, half = point[axis], above[axis] - point[axis], extent[axis]
+        if math.abs(slope) < 0.00001 then
+            if math.abs(p) > half then return end
+        else
+            local a, b = (-half - p) / slope, (half - p) / slope
+            lo, hi = math.max(lo, math.min(a,b)), math.min(hi, math.max(a,b))
+        end
+    end
+    if lo <= hi then return referenceZ + lo, referenceZ + hi end
+end
+
+-- 新触发点落在已有绳的触发盒内就复用，避免同一个洞里堆多根绳。
+function Rope.FindReusable(terrain,point,triggerTransform,triggerExtent)
+    local game = UGCGameSystem.GetGameState()
+    local active = UE.IsValid(game) and game.SdfActiveRopes
+    if not active then return end
+    local terrainPath = UGCObjectUtility.GetObjectPathName(terrain)
+    for _, actor in pairs(active) do
+        if UE.IsValid(actor) and actor.SdfRopeTriggerTransform then
+            -- Actor 不能直接比较，用对象路径判断是否同一地形。
+            local ropeTerrain = actor.SdfRopeTerrain
+            if UE.IsValid(ropeTerrain)
+                and UGCObjectUtility.GetObjectPathName(ropeTerrain) == terrainPath
+                and Rope.BoxZRange(actor.SdfRopeTriggerTransform,actor.SdfRopeTriggerExtent,
+                    point.X,point.Y,point.Z) then
+                return actor
+            end
+        end
+    end
+end
+
+function Rope.Create(terrain, pawn, contact, triggerTransform, triggerExtent)
+    if not UGCGameSystem.IsServer() then return false end
+    local anchor = Query.FindBottomAnchor(terrain, contact)
+    if not anchor then return false,"no_anchor" end
+    local class = terrain.ReturnRopeClass
+    if not UE.IsValid(class) then return false,"return_rope_class_unavailable" end
+    local defaults = UGCObjectUtility.GetClassDefaultObject(class)
+    if not UE.IsValid(defaults) then return false,"return_rope_defaults_unavailable" end
+    local lengths = Rope.ReadMeshLengths(defaults)
+    local longest = Rope.ChooseMeshLength(lengths,math.huge)
+    if not longest then return false,"no_valid_rope_mesh" end
+    -- 绳索从触发点正上方的原始地表垂下，XY 与触发点一致；侧面进入时允许起点位于地形内部。
+    local surfaceZ = Query.GetSurfaceHeight(terrain,contact.X,contact.Y)
+    if not surfaceZ then return false,"surface_unavailable" end
+    local surface = Vector.New(contact.X,contact.Y,surfaceZ)
+    local start = Vector.New(surface.X,surface.Y,surface.Z-1)
+    local limit = Vector.New(surface.X,surface.Y,surface.Z-longest.length-1)
+    local game = UGCGameSystem.GetGameState()
+    if not UE.IsValid(game) then return false,"game_state_unavailable" end
+    local ignored = {pawn}
+    local volume = game:GetSpecialBlockingVolume()
+    if volume then ignored[#ignored+1] = volume end
+    local bHit, hit = UGCSceneQueryUtility.QueryByLineSingle(terrain,start,limit,
+        ESceneQueryType.PlayerPawn,ignored,true)
+    local bottom = bHit and hit and hit.bBlockingHit and hit.ImpactPoint.Z or limit.Z
+    if surface.Z-bottom < 1 then return false,"no_clearance_below_anchor" end
+    -- 绳子必须垂到洞底：选档只决定用哪个网格资源，长度不够时由绳索按 needLength 拉伸。
+    local needLength = surface.Z-bottom
+    local choice = Rope.ChooseMeshLength(lengths,needLength)
+    local lowerPlane = Rope.BoxZRange(triggerTransform,triggerExtent,surface.X,surface.Y,surface.Z)
+    if not lowerPlane then return false,"anchor_outside_trigger" end
+    local top = math.min(surface.Z,lowerPlane)
+    local minimum = math.max(bottom,top-math.max(1,terrain.InteractionHeightCm))
+    if top <= minimum then return false,"no_interactable_rope_segment" end
+
+    local actor = UGCActorComponentUtility.SpawnActor(terrain,class,surface,Rotator.New(0,0,0),Vector.New(1,1,1),nil)
+    if not UE.IsValid(actor) then return false,"spawn_failed" end
+    if not actor.InitializeSdfRope then
+        actor:K2_DestroyActor()
+        actor = nil
+        return false,"rope_script_unavailable"
+    end
+    local active = game.SdfActiveRopes or {}
+    game.SdfActiveRopes = active
+    game.SdfRopeSerial = (game.SdfRopeSerial or 0) + 1
+    actor:InitializeSdfRope(game.SdfRopeSerial,terrain,contact,
+        choice.index,math.max(1,terrain.InteractionRadiusCm),top,minimum,needLength)
+    actor.SdfRopeTriggerTransform, actor.SdfRopeTriggerExtent = triggerTransform,triggerExtent
+    active[game.SdfRopeSerial] = actor
+    return true,nil,actor
+end
+
+-- 同一关卡实例可能由不同的 Lua 对象包装。
+function Rope.BelongsToTerrain(actor,terrain)
+    if not UGCGameSystem.IsServer() then return false end
+    local owner = UE.IsValid(actor) and actor.SdfRopeTerrain
+    return UE.IsValid(owner) and UE.IsValid(terrain) and (owner == terrain
+        or UGCObjectUtility.GetObjectPathName(owner) == UGCObjectUtility.GetObjectPathName(terrain))
+end
+
+function Rope.GetSerial(actor)
+    if not UGCGameSystem.IsServer() then return end
+    local info = UE.IsValid(actor) and actor.SdfRopeInfo
+    return info and info.serial
+end
+
+-- 绳索射线没有命中时 minimum 可落在地板下。引导使用洞底路线高度，交互和传送仍由原逻辑判定。
+function Rope.GetGuideLocation(actor,floorZ)
+    local info = UE.IsValid(actor) and actor.SdfRopeInfo
+    if not info or not info.minimum or info.minimum > info.top or not floorZ then return end
+    local p = actor:K2_GetActorLocation()
+    local z = math.max(info.minimum,math.min(floorZ,info.top))
+    return Vector.New(p.X,p.Y,z),info.radius
+end
+
+function Rope.Unregister(actor)
+    if not UGCGameSystem.IsServer() then return end
+    local game = UGCGameSystem.GetGameState()
+    local active = UE.IsValid(game) and game.SdfActiveRopes
+    local info = actor.SdfRopeInfo
+    local serial = info and info.serial
+    if active and serial and active[serial] == actor then
+        active[serial] = nil
+        Rope.Notify("removed",actor,serial)
+    end
+    actor.SdfRopeTerrain = nil
+end
+
+function Rope.Destroy(actor)
+    if not UGCGameSystem.IsServer() then return end
+    if not UE.IsValid(actor) then return end
+    Rope.Unregister(actor)
+    actor:K2_DestroyActor()
+    actor = nil
+end
+
+-- 仅供区域刷新使用，销毁落在区域盒内的绳，返回销毁数量。
+function Rope.DestroyInArea(area)
+    if not UGCGameSystem.IsServer() or not UE.IsValid(area) then return 0 end
+    local game = UGCGameSystem.GetGameState()
+    local active = UE.IsValid(game) and game.SdfActiveRopes
+    local matching = {}
+    for _, rope in pairs(active or {}) do
+        if UE.IsValid(rope) and area:IsPointInside(rope:K2_GetActorLocation()) then
+            matching[#matching+1] = rope
+        end
+    end
+    for _, rope in ipairs(matching) do Rope.Destroy(rope) end
+    return #matching
+end
+
+-- 仅供 GM 使用，销毁场景内全部绳，返回销毁数量。
+function Rope.DestroyAll()
+    if not UGCGameSystem.IsServer() then return 0 end
+    local game = UGCGameSystem.GetGameState()
+    local active = UE.IsValid(game) and game.SdfActiveRopes
+    local matching = {}
+    for _, rope in pairs(active or {}) do
+        if UE.IsValid(rope) then matching[#matching+1] = rope end
+    end
+    for _, rope in ipairs(matching) do Rope.Destroy(rope) end
+    return #matching
+end
+
+function Rope.DestroyAttached(terrain)
+    if not UGCGameSystem.IsServer() then return end
+    local game = UGCGameSystem.GetGameState()
+    local active = UE.IsValid(game) and game.SdfActiveRopes
+    local matching = {}
+    for _, rope in pairs(active or {}) do
+        if UE.IsValid(rope) and rope.SdfRopeTerrain == terrain then
+            matching[#matching+1] = rope
+        end
+    end
+    for _, rope in ipairs(matching) do Rope.Destroy(rope) end
+end
+
+-- 仅供本模块使用。先裁掉高度不重叠的轨迹，再求剩余线段到绳轴的最小水平距离。
+function Rope.SegmentDistanceSq(start,finish,anchor,low,high)
+    local dz = finish.Z-start.Z
+    local first,last = 0,1
+    if dz == 0 then
+        if start.Z < low or start.Z > high then return end
+    else
+        local a,b = (low-start.Z)/dz,(high-start.Z)/dz
+        first,last = math.max(0,math.min(a,b)),math.min(1,math.max(a,b))
+        if first > last then return end
+    end
+    local x,y = start.X-anchor.X,start.Y-anchor.Y
+    local dx,dy = finish.X-start.X,finish.Y-start.Y
+    local lengthSq = dx*dx+dy*dy
+    local t = lengthSq > 0 and math.max(first,math.min(last,-(x*dx+y*dy)/lengthSq)) or first
+    return (x+t*dx)^2 + (y+t*dy)^2
+end
+
+-- 交互范围用一段连续圆柱计算，绳子网格不参与重叠或阻挡。
+function Rope.DistanceIfReachable(actor,pawn,bCarryingEgg,path)
+    local info = UE.IsValid(actor) and actor.SdfRopeInfo
+    if not info or not UE.IsValid(pawn) then return end
+    local game = UGCGameSystem.GetGameState()
+    if not UE.IsValid(game) then return end
+    if not game.SdfRopeDeadTag then game.SdfRopeDeadTag = UGCGameplayTagSystem.RequestGameplayTag("PawnState.Dead") end
+    if UGCGameplayTagSystem.IsValidTag(game.SdfRopeDeadTag)
+        and UGCPersistEffectSystem.HasDynamicState(pawn,game.SdfRopeDeadTag) then return end
+    local p, a = pawn:K2_GetActorLocation(), actor:K2_GetActorLocation()
+    local distance = (p.X-a.X)^2 + (p.Y-a.Y)^2
+    local capsule = pawn.CapsuleComponent
+    local half = UE.IsValid(capsule) and capsule:GetScaledCapsuleHalfHeight() or 0
+    local radius = bCarryingEgg and info.radius*Rope.CarryEggRadiusMultiplier or info.radius
+    if p.Z+half >= info.minimum and p.Z-half <= info.top and distance <= radius^2 then return distance end
+    if not path or #path == 0 then return end
+    local movement = pawn.STCharacterMovement
+    if not UE.IsValid(movement) or movement.bJustTeleported == true or movement.bJustTeleported == 1 then return end
+    local best
+    for i=1,#path do
+        local finish = path[i+1]
+        if not finish or not finish.bAirborne or Rope.CanAttachFromAir(actor,finish.groundZ) then
+            local d = Rope.SegmentDistanceSq(path[i],finish or p,a,info.minimum-half,info.top+half)
+            if d and d <= radius^2 and (not best or d < best) then best = d end
+        end
+    end
+    return best
+end
+
+-- 供怪物复用玩家绳：返回水平距离内最近的绳索，不校验归属。
+function Rope.FindNearest(pawn,maxDistance)
+    if not UE.IsValid(pawn) or not maxDistance or maxDistance <= 0 then return end
+    local class = Rope.GetRopeClass()
+    if not UE.IsValid(class) then return end
+    local location = pawn:K2_GetActorLocation()
+    local nearest, nearestDistance
+    for _, actor in ipairs(UGCActorComponentUtility.GetAllActorsOfClass(pawn,class) or {}) do
+        if UE.IsValid(actor) and actor.SdfRopeInfo then
+            local ropeLocation = actor:K2_GetActorLocation()
+            local distance = (ropeLocation.X-location.X)^2 + (ropeLocation.Y-location.Y)^2
+            if distance <= maxDistance^2 and (not nearest or distance < nearestDistance) then
+                nearest, nearestDistance = actor, distance
+            end
+        end
+    end
+    return nearest
+end
+
+-- 洞口边缘可能低于原始地表，只有离地前脚底已在交互区上沿以下才算洞内起跳。
+function Rope.CanAttachFromAir(actor,groundZ)
+    local info = actor.SdfRopeInfo
+    return groundZ ~= nil and info ~= nil and groundZ < info.top
+end
+
+function Rope.GetReachable(pawn, excluded, bAirborne, groundZ, path, exited)
+    if not UE.IsValid(pawn) then return end
+    local class = Rope.GetRopeClass()
+    if not UE.IsValid(class) then return end
+    local nearest, nearestDistance
+    for _, actor in ipairs(UGCActorComponentUtility.GetAllActorsOfClass(pawn,class) or {}) do
+        local info = UE.IsValid(actor) and actor.SdfRopeInfo
+        -- 离开排除区的轨迹不能反过来触发上绳。
+        local distance = info and not (exited and exited[info.serial])
+            and Rope.DistanceIfReachable(actor,pawn,pawn.bCarryingEgg,path)
+        if distance and not (excluded and excluded[actor.SdfRopeInfo.serial]) then
+            if bAirborne and not Rope.CanAttachFromAir(actor,groundZ) then
+                excluded[actor.SdfRopeInfo.serial] = {actor=actor}
+            elseif not nearest or distance < nearestDistance then
+                nearest, nearestDistance = actor, distance
+            end
+        end
+    end
+    return nearest
+end
+
+
+-- 同一局的订阅方使用同一个委托，模块自身不保存跨局状态。
+function Rope.GetEvents()
+    if not UGCGameSystem.IsServer() then return end
+    local game = UGCGameSystem.GetGameState()
+    if not UE.IsValid(game) then return end
+    game.ReturnRopeEvents = game.ReturnRopeEvents or Delegate.New()
+    return game.ReturnRopeEvents
+end
+
+function Rope.Notify(kind, actor, key)
+    if not UGCGameSystem.IsServer() then return end
+    local game = UGCGameSystem.GetGameState()
+    local events = UE.IsValid(game) and game.ReturnRopeEvents
+    if events then events:Broadcast(kind,actor,key) end
+end
+
+-- 按局枚举有效的返程绳，订阅方不接触注册表。
+function Rope.ActiveRopes()
+    if not UGCGameSystem.IsServer() then return function() end end
+    local game = UGCGameSystem.GetGameState()
+    local active = UE.IsValid(game) and game.SdfActiveRopes or {}
+    local serial, actor
+    return function()
+        repeat
+            serial,actor = next(active,serial)
+        until not serial or UE.IsValid(actor)
+        return serial,actor
+    end
+end
+
+function Rope.GetBySerial(serial)
+    if not UGCGameSystem.IsServer() then return end
+    local game = UGCGameSystem.GetGameState()
+    local ropes = UE.IsValid(game) and game.SdfActiveRopes
+    local actor = ropes and ropes[serial]
+    if UE.IsValid(actor) and actor.SdfRopeInfo and actor.SdfRopeInfo.serial == serial then return actor end
+end
+
+-- 进盒事件由地形广播。仅对下落穿过盒顶的玩家生成或复用绳索。
+function Rope.OnTerrainEntry(terrain,pawn,owner,box,bFromSweep,hit)
+    if not UGCGameSystem.IsServer() then return end
+    local otherComponent = pawn.CapsuleComponent
+    local velocity, position = pawn:GetVelocity(), pawn:K2_GetActorLocation()
+    if velocity.Z >= -1 then return end
+    local transform, extent = box:K2_GetComponentToWorld(), box:GetUnscaledBoxExtent()
+    local contact = bFromSweep and hit and hit.ImpactPoint
+    if not contact or math.abs(contact.Z-position.Z) > otherComponent:GetScaledCapsuleHalfHeight()+5 then
+        contact = position
+    end
+    local _, top = Rope.BoxZRange(transform,extent,contact.X,contact.Y,contact.Z)
+    if not top then
+        contact = position
+        _, top = Rope.BoxZRange(transform,extent,contact.X,contact.Y,contact.Z)
+    end
+    if not top then return end
+    local feet = position.Z-otherComponent:GetScaledCapsuleHalfHeight()
+    if feet < top-math.max(10,math.abs(velocity.Z)*0.12) or feet > top+10 then return end
+    local ropeContact = Vector.New(contact.X,contact.Y,top)
+    -- 触发点落在已有绳的触发盒内就直接复用，绳索保留到区域刷新才销毁。
+    local existing = Rope.FindReusable(terrain,ropeContact,transform,extent)
+    if existing then
+        Rope.Notify("rope",existing,owner)
+        return
+    end
+    local bCreated, reason, actor = Rope.Create(terrain,pawn,ropeContact,transform,extent)
+    if bCreated then Rope.Notify("rope",actor,owner) end
+    if not bCreated then
+        ugcprint(string.format("[OLA] type=event module=SdfRope side=server event=spawn player=%d result=%s",owner,reason or "rejected"))
+    end
+end
+
+return Rope

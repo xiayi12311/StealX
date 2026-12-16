@@ -1,7 +1,6 @@
 -- 固定路线的几何数据和最短代价由蓝图实例共享。只在客户端重选接入点时按配置做单射线检测。
 local Routing = {}
-local Graph = UGCGameSystem.UGCRequire("Script.Common.WorldGuideGraph")
-local Monitor = UGCGameSystem.UGCRequire("Script.Common.WorldGuideMonitor")
+local Graph = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.WorldGuideGraph")
 
 function Routing.InLayer(s,a,b)
     return math.abs(a.Z-b.Z)<=s.height
@@ -27,20 +26,23 @@ function Routing.Configure(s)
         -- 会话内复用命中结构，按 Pawn 通道查询，避开旧接口缺失调试参数的异常。
         local hit=UGCObjectUtility.NewStruct("HitResult")
         local channel=ECollisionChannel.ECC_Pawn
-        local stat=s.monitor and s.monitor.trace
         s.selection.blocked=function(a,b)
             if UGCGameSystem.IsServer() then return false end
             -- 目标 Actor 自身的碰撞不应挡住连向它的射线。
             ignored[3] = b==s.goal and s.goalActor and UE.IsValid(s.goalActor) and s.goalActor or nil
             local start=Vector.New(a.X,a.Y,a.Z+lift)
             local finish=Vector.New(b.X,b.Y,b.Z+lift)
-            local started=stat and stat.clock()
-            local bHit=UGCSceneQueryUtility.QueryByLineWithChannel(hit,r,start,finish,ignored,channel)
-            if stat then stat:Record(started) end
-            return bHit
+            return UGCSceneQueryUtility.QueryByLineWithChannel(hit,r,start,finish,ignored,channel)
         end
+        s.selection.blocked = PerformanceMonitor.Bind(s.monitor,"trace",s.selection.blocked)
     end
     s.query = {}
+    s.pathVersion = s.pathVersion or 0
+    local monitor = s.monitor
+    s.selectEdge = PerformanceMonitor.Bind(monitor,"join",Routing.Select)
+    s.findPath = PerformanceMonitor.Bind(monitor,"path",Graph.Path)
+    s.selectGraph = PerformanceMonitor.Bind(monitor,"exits",Routing.SelectGraph)
+    s.crossingGraph = PerformanceMonitor.Bind(monitor,"exits",Routing.CrossingGraph)
 end
 
 -- 仅本模块使用。出口到目标的连线按目标位置缓存，false 表示该端点不合格或射线被挡。
@@ -108,12 +110,12 @@ function Routing.AutoConnection(s,feet,now)
     cache.bDirect = not config.blocked(feet,s.goal)
     cache.selected,cache.hits,cache.nextHit,cache.bHasExit = nil,nil,1,false
     if not cache.bDirect then
-        cache.selected = Monitor.Measure(s.monitor and s.monitor.exits,Routing.CrossingGraph,s,cache,feet)
+        cache.selected = s.crossingGraph(s,cache,feet)
     end
     return cache.bDirect,cache.selected
 end
 
--- 移动终点仅在需要改接出口时重算反向代价，固定终点始终复用原表。
+-- 仅本模块使用。移动终点仅在需要改接出口时重算反向代价，固定终点始终复用原表。
 function Routing.SelectGraph(s)
     local g,r = s.baseGraph,s.route
     if not g or r.GoalJoinMode~="Auto" then return g end
@@ -130,17 +132,68 @@ function Routing.SelectGraph(s)
     return Graph.WithGoals(g,costs)
 end
 
+-- 路径版本只用于本地重绘。整条替换、节点推进和原地修改终点都需要通知显示端。
+function Routing.Advance(s)
+    local id = s.path.ids[s.first]
+    if id then s.floorId = s.graph.floors[id] end
+    s.first,s.branch,s.lastSearch = s.first+1,nil,nil
+    s.pathVersion = s.pathVersion+1
+end
+
+function Routing.Pause(s,reason)
+    s.path,s.previous,s.transition,s.branch,s.floorId = nil,nil,nil,nil,nil
+    s.lastSearch,s.bDirect = nil,false
+    if s.autoConnection and reason~="blocked_no_exit" then s.autoConnection.feet=nil end
+end
+
+function Routing.SetTarget(s,goal,actor,bCanTrace)
+    -- 射线会忽略目标自身。同坐标换 Actor 也要重新检测可见性。
+    if s.goalActor~=actor then
+        s.autoConnection=nil
+    elseif s.autoConnection then
+        s.autoConnection.feet=nil
+    end
+    s.goal,s.goalActor = goal,actor
+    s.bTraceGoal = s.route.GoalJoinMode=="Auto" and bCanTrace and s.selection.blocked~=nil
+    s.lastPlanGoal,s.transition,s.floorId = nil,nil,nil
+    s.path,s.previous,s.branch,s.graph,s.bRepath = nil,nil,nil,nil,true
+    s.bDirect,s.bTail,s.exit,s.lastSearch = false,false,nil,nil
+end
+
+-- 返回是否需要重新规划。小幅移动只更新动态末段。
+function Routing.MoveGoal(s,goal)
+    s.goal = goal
+    local distance = s.route.GoalRepathDistance
+    if not s.lastPlanGoal or not Routing.InLayer(s,s.lastPlanGoal,goal)
+        or Graph.DistanceSq(s.lastPlanGoal,goal) >= distance*distance then
+        s.path,s.bRepath,s.transition,s.previous,s.floorId = nil,true,nil,nil,nil
+        return true
+    end
+    if s.path then
+        if s.bTail or s.bDirect then
+            s.path[#s.path] = goal
+        elseif Graph.DistanceSq(s.exit,goal)>1 then
+            s.path[#s.path+1],s.bTail = goal,true
+        else
+            return false
+        end
+        s.pathVersion = s.pathVersion+1
+    end
+    return false
+end
+
 function Routing.SetPath(s,path,first)
     if not path then return false end
     s.exit = path[#path]
     s.bTail = Graph.DistanceSq(s.exit,s.goal)>1
     if s.bTail then path[#path+1]=s.goal end
     s.path,s.first,s.bDirect = path,first,false
-    s.branch,s.lastDraw,s.lastPlanGoal = nil,nil,s.goal
+    s.branch,s.lastPlanGoal = nil,s.goal
+    s.pathVersion = s.pathVersion+1
     return true
 end
 
--- 只用于直达目标和地图固定出口以外的动态末段。
+-- 仅本模块使用。判断玩家是否仍在固定出口到目标的动态末段。
 function Routing.OnTail(s,feet,limit,height)
     if not s.bTail or not s.exit then return false end
     local t = Graph.ProjectXY(feet,s.exit,s.goal)
@@ -167,6 +220,7 @@ function Routing.WithinAirHeight(s,feet)
     return math.abs(feet.Z-path[i].Z)<=height
 end
 
+-- 仅本模块使用。供接入点查询与计时共用。
 function Routing.Select(s,feet,limit,current)
     return Graph.SelectEdge(s.graph,feet,s.selection,limit,s.floorId,s.query,current)
 end
@@ -193,7 +247,7 @@ function Routing.Update(s,feet,now,limit)
                         s.path,s.previous,s.branch,s.lastSearch,s.exit,s.bTail = nil,nil,nil,nil,nil,false
                     end
                     if Routing.UpdateGraph(s,feet,now,limit) then return true end
-                    graph = Monitor.Measure(s.monitor and s.monitor.exits,Routing.CrossingGraph,s,cache,feet)
+                    graph = s.crossingGraph(s,cache,feet)
                     cache.selected = graph
                 end
                 -- 有可见出口但都无法从玩家侧接入。只在直达高度和范围内兜底，保留射线被挡的事实。
@@ -215,7 +269,8 @@ function Routing.Update(s,feet,now,limit)
             end
             s.previous,s.branch,s.lastSearch = nil,nil,nil
             s.path,s.first,s.bDirect = {s.goal,ids={},edges={}},1,true
-            s.exit,s.bTail,s.lastPlanGoal,s.lastDraw = nil,false,s.goal,nil
+            s.exit,s.bTail,s.lastPlanGoal = nil,false,s.goal
+            s.pathVersion = s.pathVersion+1
         end
         return true
     end
@@ -224,7 +279,7 @@ function Routing.Update(s,feet,now,limit)
         return false,"out_of_range"
     end
     if s.bRepath or not s.graph then
-        s.graph = Monitor.Measure(s.monitor and s.monitor.exits,Routing.SelectGraph,s)
+        s.graph = s.selectGraph(s)
         s.bRepath = not s.graph
         if not s.graph then return false,"no_exit" end
     end
@@ -250,10 +305,7 @@ function Routing.UpdateGraph(s,feet,now,limit)
         end
     end
     s.lastSearch,s.nextSearch = feet,now+config.interval
-    local stat = s.monitor and s.monitor.join
-    local started = stat and stat.clock()
-    local edge,target,d,bFallback = Routing.Select(s,feet,limit,current)
-    if stat then stat:Record(started) end
+    local edge,target,d,bFallback = s.selectEdge(s,feet,limit,current)
     -- 当前边仍在持续半高内时，保留它以跨过接入高度边界或被过滤的入口。
     if bCurrentValid and (not edge or (current.to==s.graph.entry and target==current.from)) then
         s.branch,s.bFallback=nil,activeSq>config.radius*config.radius
@@ -294,7 +346,7 @@ function Routing.UpdateGraph(s,feet,now,limit)
         end
         if now-s.branchSince<config.confirm then return true end
     end
-    local path = Monitor.Measure(s.monitor and s.monitor.path,Graph.Path,s.graph,target)
+    local path = s.findPath(s.graph,target)
     if not path then return false,"no_connection" end
     local first=1
     if edge.kind=="Walk" and edge.invXYSq then

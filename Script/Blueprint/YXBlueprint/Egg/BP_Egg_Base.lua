@@ -17,7 +17,7 @@
 --                 才兑现成宠物（蛋此时不可拾取、不可再次孵化）
 --   Showcase(4)   展演中：产物已生成、蛋已隐藏，等玩家点「收入展馆」把视角归位后再销毁
 local BP_Egg_Base = {}
-local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
+local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
 
 -- 蛋状态常量
 BP_Egg_Base.STATE_FREE = 0

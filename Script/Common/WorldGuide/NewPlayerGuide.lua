@@ -1,7 +1,7 @@
 -- 新手引导只通过本端 GameState 找关卡管理器。模块不持有跨局状态。
 local Guide = {}
-local Completion = UGCGameSystem.UGCRequire("Script.Common.WorldGuideCompletion")
-local Display = UGCGameSystem.UGCRequire("Script.UI.WorldGuideDisplay")
+local Completion = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.WorldGuideCompletion")
+local Session = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.WorldGuideSession")
 
 function Guide.Manager()
     local game = UGCGameSystem.GetGameState()
@@ -48,6 +48,16 @@ function Guide.Retry(ctrl, attempt)
     ctrl.TutorialRetry,ctrl.TutorialRetryDelegate = timer,delegate
 end
 
+-- 仅本模块使用。交互和攀爬只暂停显示，完成仍由服务端返程事件确认。
+function Guide.CheckReturnPause(pawn,feet,goal,height,options)
+    if UGCGameSystem.IsServer() then return end
+    local climbing = pawn.YXRopeClimbingComponent
+    if UE.IsValid(climbing) and climbing:IsUsingRope() then return "rope_rise" end
+    if math.abs(feet.Z-goal.Z)<=height and (feet.X-goal.X)^2+(feet.Y-goal.Y)^2<=options.ropeRadiusSq then
+        return "rope_interaction"
+    end
+end
+
 -- 从本地控制器读取最新阶段。换 Pawn 时先释放旧会话，包括不带刷新定时器的等待状态。
 function Guide.Apply(ctrl, attempt)
     if UGCGameSystem.IsServer() then return end
@@ -66,13 +76,13 @@ function Guide.Apply(ctrl, attempt)
     local route = step == 1 and find or step == 2 and back or nil
     local pawn = UGCGameSystem.GetLocalPlayerPawn()
     if ctrl.WorldGuide and UE.IsValid(pawn) and ctrl.WorldGuide.pawn ~= pawn then
-        Display.Stop(ctrl)
+        Session.Stop(ctrl)
     end
     local active = ctrl.WorldGuide and ctrl.WorldGuide.route
     -- 旧 Pawn 可能仍然存活且归本地控制器。等专服确认的 Pawn 在本地完成接管后再恢复。
     local bAwaitingRespawnPawn = state.respawnRevision ~= nil and (not UE.IsValid(state.pawn) or state.pawn ~= pawn)
     if bAwaitingRespawnPawn and active and (active == entry or active == find or active == back) then
-        Display.Stop(ctrl)
+        Session.Stop(ctrl)
         active = nil
     end
     if step == 2 and not state.x and UE.IsValid(back) and active == back then
@@ -81,7 +91,7 @@ function Guide.Apply(ctrl, attempt)
     end
     local desired = step == 0 and entry or (state.x and route)
     if active and active ~= desired and (active == entry or active == find or active == back) then
-        Display.Stop(ctrl)
+        Session.Stop(ctrl)
     end
     if step > 0 and UE.IsValid(entry) and not entry.bGuideRetired then entry:DisableWorldGuideEntry() end
     if step == 3 or (step ~= 0 and not state.x) then return end
@@ -103,8 +113,12 @@ function Guide.Apply(ctrl, attempt)
         end
         return
     end
-    target:StartWorldGuide(pawn,{GoalLocation={X=state.x,Y=state.y,Z=state.z},
-        RopeRadiusCm=step == 2 and state.ropeRadius or nil})
+    local options = {GoalLocation={X=state.x,Y=state.y,Z=state.z}}
+    local radius = step == 2 and tonumber(state.ropeRadius)
+    if radius and radius>0 then
+        options.ShouldPause,options.ropeRadiusSq = Guide.CheckReturnPause,radius*radius
+    end
+    target:StartWorldGuide(pawn,options)
 end
 
 -- 复活后沿用所属控制器上的阶段。其他玩家的 Pawn 不触发本地切线。
