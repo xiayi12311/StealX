@@ -11,6 +11,11 @@
 -- 客户端：只维护本机玩家的重叠计数，供 UI 查询。
 local BP_RunningMachine_Base = {}
 
+--- 本地 +X 在水平面上的世界朝向，统一到 [0, 360)。
+function BP_RunningMachine_Base:GetRunningYaw()
+    return UGCActorComponentUtility.GetActorRotation(self).Yaw % 360
+end
+
 --- 引擎回调：Actor 进入场景时执行一次，初始化本地状态并绑定 Box 重叠事件
 --- 执行端：双端可用（服务器与客户端各执行一次）
 function BP_RunningMachine_Base:ReceiveBeginPlay()

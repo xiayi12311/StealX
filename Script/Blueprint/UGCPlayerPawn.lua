@@ -5,6 +5,7 @@
 local UGCPlayerPawn = {
     -- 第三人称转身速度（度/秒）；第一人称角色 Yaw 硬跟镜头，不使用该速率
     MoveOrientRotationRate = 720,
+    RunningMachineYaw = -1, -- 负值表示未上机，0 是有效朝向
     TrainingBarStartTime = 0,
     RopeAnimState = 0, -- 0 脱离，1 悬停，2 升降
 }
@@ -49,7 +50,8 @@ function UGCPlayerPawn:ApplyMoveOrientationMode(IsFPP)
 
     local MoveComp = self:GetCharacterMovementComponent()
 
-    if IsFPP then
+    local Running = self.RunningMachineYaw >= 0
+    if IsFPP and not Running then
         -- 第一人称还原框架原生：角色 Yaw 严格跟控制器（镜头）
         self.bUseControllerRotationYaw = true
         self.bShouldDisableFaceRotation = false
@@ -63,18 +65,18 @@ function UGCPlayerPawn:ApplyMoveOrientationMode(IsFPP)
         return
     end
 
-    -- 第三人称：角色 Yaw 不跟镜头，否则右摇杆会把角色拽着转
+    -- 第三人称或跑步机上：角色 Yaw 不跟镜头
     self.bUseControllerRotationYaw = false
     -- 框架层每帧会把 Yaw 拉回控制器旋转，必须一并关掉
     self.bShouldDisableFaceRotation = true
     self.bDisableFaceRotation = true
     if MoveComp then
-        MoveComp.bOrientRotationToMovement = true
+        MoveComp.bOrientRotationToMovement = not Running
         MoveComp.bUseControllerDesiredRotation = false
         MoveComp.RotationRate = { Pitch = 0, Yaw = UGCPlayerPawn.MoveOrientRotationRate, Roll = 0 }
     end
     -- 各方向等速，否则后退/斜跑比前进慢
-    self.bIsEightWayUniformSpeedEnabled = true
+    self.bIsEightWayUniformSpeedEnabled = not IsFPP
 end
 
 function UGCPlayerPawn:InitMoveOrientationMode()
@@ -85,25 +87,56 @@ end
 function UGCPlayerPawn:EnsureMoveOrientationMode()
     local IsFPP = UGCPlayerPawnSystem.GetIsFPP(self) == true
     local MoveComp = self:GetCharacterMovementComponent()
+    local Running = self.RunningMachineYaw >= 0
+    local FollowCamera = IsFPP and not Running
     if self.MoveOrientAppliedFPP == IsFPP
-        and self.bUseControllerRotationYaw == (not IsFPP)
-        and self.bShouldDisableFaceRotation == (not IsFPP)
+        and self.bUseControllerRotationYaw == FollowCamera
+        and self.bShouldDisableFaceRotation == (not FollowCamera)
+        and self.bDisableFaceRotation == (not FollowCamera)
         and self.bIsEightWayUniformSpeedEnabled == (not IsFPP)
-        and MoveComp and MoveComp.bOrientRotationToMovement == (not IsFPP) then
+        and MoveComp and MoveComp.bOrientRotationToMovement == (not IsFPP and not Running) then
         return
     end
     self:ApplyMoveOrientationMode(IsFPP)
+end
+
+--- 服务端保留机器引用，只把水平朝向同步给客户端。
+function UGCPlayerPawn:SetFacingMachine(Machine)
+    if not UGCGameSystem.IsServer() then return end
+    self.FacingMachine = Machine
+    self.RunningMachineYaw = Machine and Machine:GetRunningYaw() or -1
+    self:InitMoveOrientationMode()
+    self:AlignToRunningMachine()
+end
+
+function UGCPlayerPawn:AlignToRunningMachine()
+    if self.RunningMachineYaw < 0 then return end
+    if self.FacingMachine and UGCObjectUtility.IsObjectValid(self.FacingMachine) then
+        local Yaw = self.FacingMachine:GetRunningYaw()
+        if self.RunningMachineYaw ~= Yaw then
+            self.RunningMachineYaw = Yaw
+        end
+    end
+    local Rotation = UGCActorComponentUtility.GetActorRotation(self)
+    if Rotation.Yaw % 360 == self.RunningMachineYaw then return end
+    Rotation.Yaw = self.RunningMachineYaw
+    if UGCGameSystem.IsServer() then
+        UGCActorComponentUtility.SetActorRotation(self, Rotation)
+    else
+        self:K2_SetActorRotation(Rotation, false)
+    end
 end
 
 -- 返程绳上升：由 Pawn 的 Tick 驱动所属控制器上的上升状态。
 function UGCPlayerPawn:ReceiveTick(DeltaTime)
     UGCPlayerPawn.SuperClass.ReceiveTick(self, DeltaTime)
 
-    -- 池复用兜底：约 10 帧校准一次，正常路径只读不写
+    -- 跑步期间每帧校准，平时每 10 帧检查池复用或视角切换。
     self.MoveOrientCheckTick = (self.MoveOrientCheckTick or 0) + 1
-    if self.MoveOrientCheckTick >= 10 then
+    if self.RunningMachineYaw >= 0 or self.MoveOrientCheckTick >= 10 then
         self.MoveOrientCheckTick = 0
         self:EnsureMoveOrientationMode()
+        self:AlignToRunningMachine()
     end
     local controller = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
     if UE.IsValid(controller) then controller:UpdateSdfRopeRise(DeltaTime) end
@@ -161,7 +194,13 @@ function UGCPlayerPawn:RPC_RequestWorldGuideGoal(route, runId)
 end
 
 function UGCPlayerPawn:GetReplicatedProperties()
-    return "RopeAnimState", "TrainingBarStartTime"
+    return "RopeAnimState", "TrainingBarStartTime", "RunningMachineYaw"
+end
+
+function UGCPlayerPawn:OnRep_RunningMachineYaw()
+    if UGCGameSystem.IsServer() then return end
+    self:InitMoveOrientationMode()
+    self:AlignToRunningMachine()
 end
 
 function UGCPlayerPawn:OnRep_TrainingBarStartTime()
