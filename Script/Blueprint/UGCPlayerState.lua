@@ -5,6 +5,10 @@ local Delegate = require("common.Delegate")
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
 local StrengthValue = UGCGameSystem.UGCRequire("Script.Blueprint.YXBlueprint.RunningMachine.StrengthValue")
 
+local SpeedArchiveKey = "PlayerPanelSpeed"
+local SpeedSaveInterval = 3
+local InitialPanelSpeed = 10
+
 local StrengthArchiveKey = "PlayerStrength"
 local StrengthSaveInterval = 10
 local StrengthRetryInterval = 2
@@ -12,9 +16,19 @@ local StrengthRetryLimit = 3
 UGCPlayerState.PlayerStrength = ""
 UGCPlayerState.StrengthTrainingState = ""
 
--- 玩家当前面板速度（复制属性，仅用于显示；权威值在服务端 YXRunningMachineComponent.PanelSpeed）
--- 面板速度是永久累加值，实际移动速度倍率由它按分段对数公式推算
-UGCPlayerState.PlayerPanelSpeed = 10
+-- 同步与存档共用字符串，17 位有效数字可还原 Lua double。
+UGCPlayerState.PlayerPanelSpeed = string.format("%.17g", InitialPanelSpeed)
+
+function UGCPlayerState:GetPanelSpeed()
+    return tonumber(self.PlayerPanelSpeed) or InitialPanelSpeed
+end
+
+function UGCPlayerState:OnRep_PlayerPanelSpeed()
+    if UGCGameSystem.IsServer() then return end
+    if self.PanelSpeedChangedDelegate then
+        self.PanelSpeedChangedDelegate:Broadcast(self.PlayerPanelSpeed)
+    end
+end
 
 -- 是否正在跑步机上跑步（复制属性：UI 用它决定「离开」按钮是否可见，UI 重建也能读到正确状态）
 UGCPlayerState.bRunningMachine = false
@@ -42,6 +56,7 @@ local ARCHIVE_WAIT_TIMEOUT = 10
 UGCPlayerState.ArchiveReadyDelegate = Delegate.New()
 
 function UGCPlayerState:ReceiveBeginPlay()
+    self.PanelSpeedChangedDelegate = Delegate.New()
     self.StrengthChangedDelegate = Delegate.New()
     self.StrengthTrainingChangedDelegate = Delegate.New()
     UGCPlayerState.SuperClass.ReceiveBeginPlay(self)
@@ -190,6 +205,7 @@ function UGCPlayerState:InitArchiveWhenReady(Elapsed)
     if self:IsArchiveReady() then
         self:InitArchive()
         self.bArchiveInited = true
+        self:LoadPanelSpeed()
         self:LoadStrength()
         ugcprint("[YXArchive] 存档就绪")
         self.ArchiveReadyDelegate:Broadcast()
@@ -210,6 +226,98 @@ function UGCPlayerState:InitArchiveWhenReady(Elapsed)
         self.ArchiveReadyTimer = nil -- 一次性定时器已触发，句柄作废
         self:InitArchiveWhenReady(Elapsed + ARCHIVE_WAIT_INTERVAL)
     end, false)
+end
+
+-- 服务端读档前可能已经踩上跑步机。按顺序重放这段时间的增减或直接设置。
+function UGCPlayerState:LoadPanelSpeed()
+    if not UGCGameSystem.IsServer() then return end
+    local Value = tonumber(self:GetDataByKey(SpeedArchiveKey, InitialPanelSpeed))
+    if not Value or not (Value >= 0 and Value < math.huge) then
+        ugcprint("[UGCPlayerState] 面板速度存档无效，使用初始值")
+        Value = InitialPanelSpeed
+    end
+    local Current = Value
+    for _, Change in ipairs(self.PendingSpeedChanges or {}) do
+        Current = self:CalculatePanelSpeed(Current, Change.Value, Change.bAdd)
+    end
+    self.PendingSpeedChanges = nil
+    self.PlayerPanelSpeed = string.format("%.17g", Current)
+    self.bSpeedDirty = Current ~= Value
+    if not self.bRunningMachine then self:SavePanelSpeed() end
+end
+
+function UGCPlayerState:CalculatePanelSpeed(Current, Value, bAdd)
+    if not UGCGameSystem.IsServer() then return end
+    local Target = bAdd and math.max(0, Current + Value) or Value
+    if Target >= 0 and Target < math.huge then return Target end
+    return Current
+end
+
+function UGCPlayerState:ChangePanelSpeed(Value, bAdd)
+    if not UGCGameSystem.IsServer() then return end
+    if not self.bArchiveInited then
+        -- 直接设置会覆盖此前操作，连续训练增量只保留一条。
+        local Pending = bAdd and self.PendingSpeedChanges or {}
+        Pending = Pending or {}
+        local Last = Pending[#Pending]
+        if Last and Last.bAdd and Last.Value >= 0 and Value >= 0 then
+            Last.Value = Last.Value + Value
+        else
+            table.insert(Pending, { Value = Value, bAdd = bAdd })
+        end
+        self.PendingSpeedChanges = Pending
+    end
+    local Current = self:GetPanelSpeed()
+    local Target = self:CalculatePanelSpeed(Current, Value, bAdd)
+    if Target ~= Current then
+        self.PlayerPanelSpeed = string.format("%.17g", Target)
+        self.bSpeedDirty = true
+        if not self.bRunningMachine then self:SavePanelSpeed() end
+    end
+    return Target
+end
+
+-- 从上机开始计时，步进不会重置三秒窗口。离机时立即提交尾段。
+function UGCPlayerState:SetRunningMachineState(bRunning)
+    if not UGCGameSystem.IsServer() then return end
+    self.bRunningMachine = bRunning
+    self:StopSpeedSaveTimer()
+    if self.bSpeedEnding then return end
+    if not bRunning then
+        self:SavePanelSpeed()
+        return
+    end
+    self.SpeedSaveTimer = UGCTimerUtility.CreateLuaTimer(SpeedSaveInterval, function()
+        if UE.IsValid(self) and self.bRunningMachine then self:SavePanelSpeed() end
+    end, true, nil, SpeedSaveInterval, false, false)
+end
+
+function UGCPlayerState:StopSpeedSaveTimer()
+    if not UGCGameSystem.IsServer() then return end
+    if self.SpeedSaveTimer then
+        UGCTimerUtility.RemoveLuaTimer(self.SpeedSaveTimer)
+        self.SpeedSaveTimer = nil
+    end
+end
+
+function UGCPlayerState:SavePanelSpeed(bRetry)
+    if not UGCGameSystem.IsServer() then return false end
+    if not self.bSpeedDirty then return true end
+    if not self.bArchiveInited then return false end
+    if not self.bRunningMachine then self:StopSpeedSaveTimer() end
+    if not self:SaveDataByKey(SpeedArchiveKey, self.PlayerPanelSpeed) then
+        -- 训练中由下个周期重试，离机后单独补写一次最新值。
+        if not self.bRunningMachine and not self.bSpeedEnding and not bRetry then
+            self.SpeedSaveTimer = UGCTimerUtility.CreateLuaTimer(SpeedSaveInterval, function()
+                if not UE.IsValid(self) or self.bSpeedEnding or self.bRunningMachine then return end
+                self.SpeedSaveTimer = nil
+                self:SavePanelSpeed(true)
+            end, false)
+        end
+        return false
+    end
+    self.bSpeedDirty = false
+    return true
 end
 
 -- 仅本文件使用。存档成功读回后才开放力量训练。
@@ -300,6 +408,7 @@ function UGCPlayerState:FlushArchive()
         return false
     end
     local bSaved = self:SaveStrength()
+    if not self:SavePanelSpeed() then bSaved = false end
     for _, Item in ipairs(self.ArchiveFlushHandlers or {}) do
         local bOk, Result = pcall(Item.Handler, Item.Self)
         if not bOk or Result == false then
@@ -374,6 +483,8 @@ end
 function UGCPlayerState:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
         self.bStrengthEnding = true
+        self.bSpeedEnding = true
+        self:StopSpeedSaveTimer()
         local guide = NewGuide.Manager()
         if guide then guide:ForgetPlayer(self) end
         self:FlushArchive()

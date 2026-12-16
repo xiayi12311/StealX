@@ -14,8 +14,6 @@ local GuardianArrow = UGCGameSystem.UGCRequire("Script.UI.RopeGuardianArrow")
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.NewPlayerGuide")
 local GuideCompletion = UGCGameSystem.UGCRequire("Script.Common.WorldGuideCompletion")
 local GuideDisplay = UGCGameSystem.UGCRequire("Script.UI.WorldGuideDisplay")
--- 面板速度 → 倍率 的换算纯函数（GM 打印当前倍率用）；组件实例上不一定能取到静态函数，统一走模块
-local RunningMachineComp = UGCGameSystem.UGCRequire("Script.Blueprint.Component.YXRunningMachineComponent")
 local arrivalCheckInterval = 0.1
 local ropeRiseSpeed = 600
 local ropeFallGraceSpeed = 300
@@ -1235,11 +1233,8 @@ function UGCPlayerController:SetPanelSpeed(Value)
                 ugcprint("[GM] 本玩家 PC 上没有 YXRunningMachineComponent")
                 return false
             end
-            local Cur = Comp.PanelSpeed or 0
-            local Scale = 0
-            if RunningMachineComp ~= nil and RunningMachineComp.CalcSpeedScaleByPanelSpeed ~= nil then
-                Scale = RunningMachineComp:CalcSpeedScaleByPanelSpeed(Cur)
-            end
+            local Cur = Comp:GetPanelSpeed() or 0
+            local Scale = Comp:CalcSpeedScaleByPanelSpeed(Cur)
             ugcprint(string.format("[GM] 面板速度=%.2f, 倍率=%.4f", Cur, Scale))
         else
             -- 客户端读复制属性（面板速度）与本机 Pawn 属性（倍率）
