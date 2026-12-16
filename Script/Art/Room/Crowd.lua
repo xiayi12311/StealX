@@ -177,7 +177,9 @@ end
 
 function Crowd:RefreshDissolve(NewMember)
     if UGCGameSystem.IsServer() then return end
-    local Progress = GetProgress(self, ServerTime(self))
+    local Fade = self.CrowdFade
+    local Now = Fade.LocalEntrance and UGCGameSystem.GetTimeSeconds(self) or ServerTime(self)
+    local Progress = GetProgress(self, Now)
     if self.CrowdProgress ~= Progress then
         self.CrowdProgress = Progress
         local Body, Hair = GetAmounts(Progress)
@@ -200,6 +202,21 @@ function Crowd:RefreshDissolve(NewMember)
     end
 end
 
+local function FinishMember(Actor, Character)
+    if UGCGameSystem.IsServer() then return end
+    if Actor.PendingEntrance then
+        if Character then
+            Character:ApplyCrowdDissolve(HiddenDissolve, HiddenDissolve, true)
+        end
+        Actor.PendingEntrance = Actor.PendingEntrance - 1
+        if Actor.PendingEntrance > 0 then return end
+        Actor.PendingEntrance = nil
+        Actor.CrowdFade.LocalEntrance = true
+        Actor.CrowdFade.Start = UGCGameSystem.GetTimeSeconds(Actor)
+    end
+    Actor:RefreshDissolve(Character)
+end
+
 local function LoadCharacter(Actor, Index, Key, Position)
     if UGCGameSystem.IsServer() then return end
     local Members = Actor.CrowdMembers
@@ -208,20 +225,24 @@ local function LoadCharacter(Actor, Index, Key, Position)
         if not UGCObjectUtility.IsObjectValid(Actor) or Actor.CrowdMembers ~= Members or Members[Index] then return end
         if not UGCObjectUtility.IsObjectValid(Class) or not UGCObjectUtility.IsObjectValid(Position) then
             ugcprint("[Crowd] 站位或人物加载失败 " .. Index .. "=" .. Key)
+            FinishMember(Actor)
             return
         end
         local Character = UGCActorComponentUtility.SpawnActor(Actor, Class, Position:K2_GetComponentLocation(),
             Position:K2_GetComponentRotation(), Position:K2_GetComponentScale(), Actor)
         if not UGCObjectUtility.IsObjectValid(Character) then
             ugcprint("[Crowd] 生成人物失败 " .. Key)
+            FinishMember(Actor)
             return
         end
         if not Character.InitCrowdDissolve or not Character.ApplyCrowdDissolve then
             ugcprint("[Crowd] 人物缺少基类溶解接口 " .. Key)
             UGCActorComponentUtility.DestroyActor(Character)
+            FinishMember(Actor)
             return
         end
 
+        if Actor.PendingEntrance then Character:SetActorHiddenInGame(true) end
         Character:SetActorEnableCollision(false)
         local Snap = EAttachmentRule.SnapToTarget
         Character.RootComponent:K2_AttachToComponent(Position, "", Snap, Snap, Snap, false)
@@ -230,25 +251,38 @@ local function LoadCharacter(Actor, Index, Key, Position)
         local Hair = Materials:Num() >= 2 and Materials:Get(2) or nil
         Character:InitCrowdDissolve(Body, Hair)
         Members[Index] = Character
-        Actor:RefreshDissolve(Character)
+        FinishMember(Actor, Character)
     end)
 end
 
 function Crowd:ApplyCrowdData(Data)
     if UGCGameSystem.IsServer() then return end
-    if not Data or Data == "" then return end
+    if not Data or Data == "" or Data == self.AppliedCrowdData then return end
     local Start, From, Target, Roster = Data:match("^([^,]+),([^,]+),([%-0-9]+)\n(.+)$")
     if not Roster then return end
-    self.CrowdFade = { Start = tonumber(Start), From = tonumber(From), Target = tonumber(Target) }
+    self.AppliedCrowdData = Data
+    local Fade = { Start = tonumber(Start), From = tonumber(From), Target = tonumber(Target) }
+    if Fade.Target == 1 and (self.PendingEntrance or (self.CrowdFade and self.CrowdFade.LocalEntrance and self.CrowdProgress > 0)) then
+        -- 提前取走时不能让尚未显现的部分突然亮出来。
+        Fade.From = math.max(Fade.From, self.CrowdProgress or 1)
+        Fade.Start = ServerTime(self)
+    end
+    self.PendingEntrance = nil
+    self.CrowdFade = Fade
     if not self.CrowdMembers then
         self.CrowdMembers = {}
+        if Fade.From == 1 and Fade.Target == 0 then
+            -- 缓存命中会同步回调，须先统计整个阵容。
+            local _, Count = Roster:gsub("(%d+)=([^\n]+)", "")
+            if Count > 0 then self.PendingEntrance = Count end
+        end
         local Positions = GetPositions(self)
         for Number, Key in Roster:gmatch("(%d+)=([^\n]+)") do
             local Index = tonumber(Number)
             LoadCharacter(self, Index, Key, Positions[Index])
         end
     end
-    self:RefreshDissolve()
+    if not self.PendingEntrance then self:RefreshDissolve() end
 end
 
 -- 蓝图暂留的旧人物只供编辑器摆放参考。
@@ -288,6 +322,8 @@ function Crowd:ReceiveEndPlay(Reason)
     local Members = self.CrowdMembers
     self.CrowdMembers = nil
     self.CrowdFade = nil
+    self.AppliedCrowdData = nil
+    self.PendingEntrance = nil
     if Members then
         for _, Character in pairs(Members) do
             if UGCObjectUtility.IsObjectValid(Character) then

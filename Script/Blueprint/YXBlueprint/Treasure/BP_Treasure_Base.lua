@@ -64,6 +64,7 @@ end
 function BP_Treasure_Base:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
         self:ReleaseDisplay()
+        self:RemoveCrowd(true)
     else
         self:CancelDisplayCheck()
     end
@@ -287,7 +288,7 @@ function BP_Treasure_Base:SpawnCrowd(Table)
         Position.Z = Hit.ImpactPoint.Z
     end
 
-    local Facing = { Roll = 0, Pitch = 0, Yaw = Rot.Yaw + 180 }
+    local Facing = { Roll = 0, Pitch = 0, Yaw = Rot.Yaw + 90 }
     local Crowd = UGCGameSystem.UGCRequire("Script.Art.Room.Crowd")
     self.CrowdActor = Crowd.SpawnCrowd(Position, Facing, CrowdLineup, true)
 end
@@ -303,11 +304,6 @@ function BP_Treasure_Base:RemoveCrowd(bImmediate)
     else
         Actor:DissolveOut(true)
     end
-end
-
-function BP_Treasure_Base:ReceiveEndPlay(Reason)
-    if UGCGameSystem.IsServer() then self:RemoveCrowd(true) end
-    BP_Treasure_Base.SuperClass.ReceiveEndPlay(self, Reason)
 end
 
 -- 复制属性可能分批到达。只刷新表现，客户端不改动服务器复制的世界坐标。
@@ -426,26 +422,7 @@ function BP_Treasure_Base:PickUpByPawn(Pawn, Table)
     self.HolderKey = Key
     self.TreasureState = self.STATE_HELD
     self:RefreshPresentation()
-    -- ⚠️ 顺序很重要：**先把 Actor 摆到头顶，再附着**（KeepWorld）。
-    -- 反过来（先 Attach 再 SetActorLocation）时，附着关系复制给客户端的是「附着那一刻」的相对变换(0,0,0)，
-    -- 随后那次位移不会跟着复制，客户端就只能看到产物贴在角色原点而不是头顶（实测症状：抱起后位置完全没变）。
-    local OffsetZ = tonumber(self.CarryOffsetZ) or 100
-    local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
-    if PawnLoc ~= nil then
-        UGCActorComponentUtility.SetActorLocation(self, Vector.New(PawnLoc.X, PawnLoc.Y, PawnLoc.Z + OffsetZ))
-    end
-
-    -- KeepWorld(1)：附着瞬间保持世界变换，于是相对变换正好是「角色头顶」
-    UGCActorComponentUtility.AttachToActor(self, Pawn, 1, 1, 1, "")
-
-    self:SetHolderKey(HolderKey)
-    self:SetTreasureState(self.STATE_HELD)
     self:RemoveCrowd(false)
-
-    local NowLoc = UGCActorComponentUtility.GetActorLocation(self)
-    ugcprint(string.format("[BP_Treasure_Base] 产物已被抱起 HolderKey=%s 位置=(%.0f,%.0f,%.0f)",
-        tostring(HolderKey),
-        NowLoc and NowLoc.X or -1, NowLoc and NowLoc.Y or -1, NowLoc and NowLoc.Z or -1))
     return true
 end
 
@@ -512,30 +489,7 @@ function BP_Treasure_Base:PlaceOnTable(Table, Top)
     self.TreasureState = self.STATE_PLACED
     self:RefreshPresentation()
     LogDisplay(self, Name)
-    -- 显式同步摆放点：客户端不依赖移动复制，收到序号后自己贴过来
-    self.DisplayX = Loc.X
-    self.DisplayY = Loc.Y
-    self.DisplayZ = Loc.Z
-    self.DisplaySeq = (tonumber(self.DisplaySeq) or 0) + 1
-
-    self:SetTreasureState(self.STATE_PLACED)
     self:SpawnCrowd(Table)
-
-    -- 打点：摆放点与实际落位，排查「产物不见了」时看这三个坐标
-    local FinalLoc = UGCActorComponentUtility.GetActorLocation(self)
-    ugcprint(string.format("[BP_Treasure_Base] 产物已摆到展台 展台=%s 摆放点=(%.0f,%.0f,%.0f) 实际=(%.0f,%.0f,%.0f)",
-        tostring(UGCActorComponentUtility.ToString and UGCActorComponentUtility.ToString(Table) or Table),
-        Loc.X, Loc.Y, Loc.Z,
-        FinalLoc and FinalLoc.X or -1, FinalLoc and FinalLoc.Y or -1, FinalLoc and FinalLoc.Z or -1))
-
-    -- 尺寸打点：判断产物是否被埋在展台模型里（半尺寸小 + 摆放点在模型内部 = 看不到）
-    local TableOrigin, TableExtent = UGCActorComponentUtility.GetActorBounds(Table, false)
-    local PetOrigin, PetExtent = UGCActorComponentUtility.GetActorBounds(self, false)
-    ugcprint(string.format("[BP_Treasure_Base] 尺寸 展台原点=%s 展台半尺寸=%s 产物原点=%s 产物半尺寸=%s 缩放=%s",
-        self:BoundsToString(TableOrigin), self:BoundsToString(TableExtent),
-        self:BoundsToString(PetOrigin), self:BoundsToString(PetExtent),
-        tostring(self.TreasureScale)))
-
     return true
 end
 
