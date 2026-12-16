@@ -8,8 +8,7 @@
 ---@field HairSTMesh UStaticMeshComponent
 ---@field HairSKMesh USkeletalMeshComponent
 ---@field MasterMesh USkeletalMeshComponent
---Edit Below--
----@class Test_SpecialCharacter_C:YX_SpecialCharacterBase_C
+
 local Base = require("Script.Blueprint.YXBlueprint.SpecialCharacter.YX_SpecialCharacterBase")
 local Test_SpecialCharacter = setmetatable({}, { __index = Base })
 Test_SpecialCharacter.__index = Test_SpecialCharacter

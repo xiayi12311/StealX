@@ -346,21 +346,18 @@ function YX_RPCComponent:S2C_RunningState(bRunning)
     PlayerState.RunningMachineStateDelegate:Broadcast(bRunning)
 end
 
---- 本端是否需要播放表现：客户端一律要；服务端只有存在本地玩家（Listen Server 主机）才要，纯 DS 跳过
---- 服务端不能调 GetLocalPlayerController（客户端专属，会刷环境错误警告），用 IsLocalController 遍历找主机玩家
---- 执行端：双端可用
----@return boolean 本端需要播放表现为 true
-local function ShouldPlayAnimOnThisEnd()
+-- Listen Server 通过本地控制器识别主机，纯 DS 无本地玩家。
+local function GetLocalPlayerController()
     if not UGCGameSystem.IsServer() then
-        return true
+        return UGCGameSystem.GetLocalPlayerController()
     end
 
     for _, PC in pairs(UGCGameSystem.GetAllPlayerController(false) or {}) do
         if UGCPlayerControllerSystem.IsLocalController(PC) then
-            return true
+            return PC
         end
     end
-    return false
+    return nil
 end
 
 -- MC：所有客户端统一执行「原地跑表现」广播（远程角色的表现只能各端自己播）
@@ -368,11 +365,8 @@ end
 ---@param PlayerKey number 目标玩家 Key
 ---@param bRunning boolean true 播放原地跑，false 还原
 function YX_RPCComponent:MC_RunningAnim(PlayerKey, bRunning)
-    if not ShouldPlayAnimOnThisEnd() then
-        return
-    end
     -- 只做通道：表现逻辑在 YXRunningMachineComponent（挂在 PC 上），转调本机 PC 的那份
-    local PC = UGCGameSystem.GetLocalPlayerController()
+    local PC = GetLocalPlayerController()
     local Comp = PC and PC.YXRunningMachineComponent
     if Comp == nil then
         return
@@ -385,13 +379,10 @@ end
 --- 执行端：双端可用（客户端必执行；服务端只有 Listen Server 主机才执行，纯 DS 跳过）
 ---@param KeysText string 逗号分隔的 PlayerKey 文本
 function YX_RPCComponent:MC_RunningAnimSnapshot(KeysText)
-    if not ShouldPlayAnimOnThisEnd() then
-        return
-    end
     if KeysText == nil or KeysText == "" then
         return
     end
-    local PC = UGCGameSystem.GetLocalPlayerController()
+    local PC = GetLocalPlayerController()
     local Comp = PC and PC.YXRunningMachineComponent
     if Comp == nil then
         return
@@ -431,8 +422,9 @@ end
 -- 状态禁用要等同步到客户端才生效，这之前按下的蹲/开火在本地先打断掉
 function YX_RPCComponent:StartActionGuard()
     self:StopActionGuard()
+    local PC = GetLocalPlayerController()
     self.ActionGuardTimer = UGCTimerUtility.CreateLuaTimer(ActionGuardInterval, function()
-        self:OnActionGuardTick()
+        self:OnActionGuardTick(PC)
     end, true)
 end
 
@@ -443,8 +435,8 @@ function YX_RPCComponent:StopActionGuard()
     end
 end
 
-function YX_RPCComponent:OnActionGuardTick()
-    local Pawn = UGCGameSystem.GetLocalPlayerPawn()
+function YX_RPCComponent:OnActionGuardTick(PC)
+    local Pawn = PC and UE.IsValid(PC) and UGCGameSystem.GetPlayerPawnByPlayerController(PC) or nil
     if Pawn == nil or not UE.IsValid(Pawn) then
         self:StopActionGuard()
         return

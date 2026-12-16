@@ -299,9 +299,13 @@ local function RopeJumpPressed(pawn)
 end
 
 -- 落地帧先保留离地前的高度，避免把地表跳洞误判为洞内起跳。
-local function TrackRopeGround(pawn)
+local function TrackRopeGround(pc,pawn)
     local movement = pawn.STCharacterMovement
-    if not UE.IsValid(movement) then return end
+    if not UE.IsValid(movement) or pc:IsSdfRopePawnDead(pawn) then
+        pawn.RopePath = nil
+        return
+    end
+    local position = pawn:K2_GetActorLocation()
     local grounded = movement:IsMovingOnGround()
     local landed = grounded and pawn.RopeWasAirborne
     local lastZ = pawn.RopeLastGroundZ
@@ -309,11 +313,28 @@ local function TrackRopeGround(pawn)
     if grounded then
         local capsule = pawn.CapsuleComponent
         pawn.RopeLastGroundZ = UE.IsValid(capsule)
-            and pawn:K2_GetActorLocation().Z - capsule:GetScaledCapsuleHalfHeight() or nil
+            and position.Z - capsule:GetScaledCapsuleHalfHeight() or nil
     elseif not movement:IsFalling() then
         pawn.RopeLastGroundZ = nil
         lastZ = nil
     end
+    local path = pawn.RopePath
+    if movement.bJustTeleported == true or movement.bJustTeleported == 1
+        or (not grounded and not movement:IsFalling()) then
+        path = nil
+    end
+    local now = KismetSystemLibrary.GetGameTimeInSeconds(pc)
+    if not path then
+        path = {}
+    elseif UGCGameSystem.IsServer() then
+        -- 保留跨过扫描窗口起点的那一段，供服务端独立复核。
+        while #path > 1 and path[2].time < now - arrivalCheckInterval do
+            table.remove(path,1)
+        end
+    end
+    pawn.RopePath = path
+    path[#path+1] = {X=position.X,Y=position.Y,Z=position.Z,time=now,
+        airborne=not grounded or landed,groundZ=lastZ}
     return grounded,landed,lastZ
 end
 
@@ -322,15 +343,20 @@ function UGCPlayerController:FindRopeToAttach(pawn,airborne,groundZ)
     if UGCGameSystem.IsServer() then return end
     local excluded = self.RopeExcluded or {}
     self.RopeExcluded = excluded
+    local exited
     for serial, entry in pairs(excluded) do
         local distanceSq = Rope.DistanceIfReachable(entry.actor,pawn,pawn.bCarryingEgg)
         if not distanceSq or (entry.lastDistanceSq and distanceSq < entry.lastDistanceSq) then
+            if not distanceSq then
+                exited = exited or {}
+                exited[serial] = true
+            end
             excluded[serial] = nil
         elseif distanceSq > entry.actor.SdfRopeInfo.radius^2 then
             entry.lastDistanceSq = distanceSq
         end
     end
-    return Rope.GetReachable(pawn,excluded,airborne,groundZ)
+    return Rope.GetReachable(pawn,excluded,airborne,groundZ,pawn.RopePath,exited)
 end
 
 function UGCPlayerController:CheckRopeEntry(dt)
@@ -338,13 +364,14 @@ function UGCPlayerController:CheckRopeEntry(dt)
     if self ~= UGCGameSystem.GetLocalPlayerController() or self.SdfRopeActiveAttempt then return end
     local pawn = UGCGameSystem.GetLocalPlayerPawn()
     if not UE.IsValid(pawn) then return end
-    local grounded,landed,groundZ = TrackRopeGround(pawn)
+    local grounded,landed,groundZ = TrackRopeGround(self,pawn)
     if grounded == nil then return end
     -- 落地帧补查，避免最后一段下落短于扫描间隔。
     self.RopeScanTime = (self.RopeScanTime or 0) - dt
     if not landed and self.RopeScanTime > 0 then return end
     self.RopeScanTime = arrivalCheckInterval
     local actor = self:FindRopeToAttach(pawn,not grounded or landed,groundZ)
+    pawn.RopePath = {pawn.RopePath[#pawn.RopePath]}
     if not actor then return end
     local game = UGCGameSystem.GetGameState()
     local net = UE.IsValid(game) and game.YX_RPCComponent
@@ -382,7 +409,7 @@ function UGCPlayerController:HandleRopeInput(action,serial,attempt,direction)
         return
     end
     local pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
-    if not Rope.DistanceIfReachable(actor,pawn,pawn.bCarryingEgg) then
+    if not UE.IsValid(pawn) or not Rope.DistanceIfReachable(actor,pawn,pawn.bCarryingEgg,pawn.RopePath) then
         self:ReportSdfRopeHold(serial,"out_of_range")
         return
     end
@@ -599,6 +626,7 @@ function UGCPlayerController:BeginSdfRopeRise(serial,attempt,targetZ,terrain,rop
         movement:StopMovementImmediately()
         movement:SetMovementMode(EMovementMode.MOVE_Flying,0)
     end
+    pawn.RopePath = nil
     pawn.RopeLastGroundZ, pawn.RopeWasAirborne = nil, nil
     self.SdfRopeActiveAttempt, self.SdfRopeFlightPawn = attempt,pawn
     local startZ = pawn:K2_GetActorLocation().Z
@@ -726,7 +754,7 @@ function UGCPlayerController:UpdateSdfRopeRise(dt)
     if not rise then
         if UGCGameSystem.IsServer() then
             local pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
-            if UE.IsValid(pawn) then TrackRopeGround(pawn) end
+            if UE.IsValid(pawn) then TrackRopeGround(self,pawn) end
         else
             self:CheckRopeEntry(dt)
         end
@@ -1109,6 +1137,29 @@ function UGCPlayerController:GM_DumpEggTable()
     ugcprint("[GM] 蛋表行数=" .. RowCount)
 end
 
+function UGCPlayerController:GM_SpawnCrowd()
+    if not UGCGameSystem.IsServer() then return end
+    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
+    if not UGCObjectUtility.IsObjectValid(Pawn) or not UGCObjectUtility.IsObjectValid(Pawn.CapsuleComponent) then
+        ugcprint("[GM] SpawnCrowd 失败，找不到玩家或胶囊组件")
+        return
+    end
+
+    local Forward = VectorHelper.ToLuaTable(Pawn:GetActorForwardVector())
+    Forward.Z = 0
+    local Location = VectorHelper.Add(Pawn:K2_GetActorLocation(), VectorHelper.MulNumber(VectorHelper.Normalize(Forward), 300))
+    Location.Z = Location.Z - Pawn.CapsuleComponent:GetScaledCapsuleHalfHeight()
+
+    local Lineup = {}
+    for Index = 1, 5 do
+        Lineup[Index] = "Test_SpecialCharacter"
+    end
+    -- 保持 Crowd 零旋转，人物朝向由各自的 Position 决定。
+    local Crowd = UGCGameSystem.UGCRequire("Script.Art.Room.Crowd")
+    local Actor = Crowd.SpawnCrowd(Location, VectorHelper.RotZero(), Lineup)
+    ugcprint("[GM] SpawnCrowd " .. (Actor and "成功 " or "失败 ") .. VectorHelper.ToString(Location))
+end
+
 -- GM：销毁绳索；带 AreaID 只清该区域盒内的绳，不带参数清全部
 function UGCPlayerController:GM_ClearRopes(AreaID)
     if not UGCGameSystem.IsServer() then return end
@@ -1298,6 +1349,13 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                 self:GM_DumpEggTable()
             else
                 UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "DumpEggTable", InData)
+            end
+        end,
+        ["SpawnCrowd"] = function(self, InData)
+            if UGCGameSystem.IsServer() then
+                self:GM_SpawnCrowd()
+            else
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "SpawnCrowd", InData)
             end
         end,
         -- 绳索清场测试：ClearRopes [AreaID]，不带参数清全部

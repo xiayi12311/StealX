@@ -303,8 +303,26 @@ function Rope.DestroyAttached(terrain)
     for _, rope in ipairs(matching) do Rope.Destroy(rope) end
 end
 
+-- 先裁掉高度不重叠的轨迹，再求剩余线段到绳轴的最小水平距离。
+local function SegmentDistanceSq(start,finish,anchor,low,high)
+    local dz = finish.Z-start.Z
+    local first,last = 0,1
+    if dz == 0 then
+        if start.Z < low or start.Z > high then return end
+    else
+        local a,b = (low-start.Z)/dz,(high-start.Z)/dz
+        first,last = math.max(0,math.min(a,b)),math.min(1,math.max(a,b))
+        if first > last then return end
+    end
+    local x,y = start.X-anchor.X,start.Y-anchor.Y
+    local dx,dy = finish.X-start.X,finish.Y-start.Y
+    local lengthSq = dx*dx+dy*dy
+    local t = lengthSq > 0 and math.max(first,math.min(last,-(x*dx+y*dy)/lengthSq)) or first
+    return (x+t*dx)^2 + (y+t*dy)^2
+end
+
 -- 交互范围用一段连续圆柱计算，绳子网格不参与重叠或阻挡。
-function Rope.DistanceIfReachable(actor,pawn,carryingEgg)
+function Rope.DistanceIfReachable(actor,pawn,carryingEgg,path)
     local info = UE.IsValid(actor) and actor.SdfRopeInfo
     if not info or not UE.IsValid(pawn) then return end
     local game = UGCGameSystem.GetGameState()
@@ -318,6 +336,18 @@ function Rope.DistanceIfReachable(actor,pawn,carryingEgg)
     local half = UE.IsValid(capsule) and capsule:GetScaledCapsuleHalfHeight() or 0
     local radius = carryingEgg and info.radius*Rope.CarryEggRadiusMultiplier or info.radius
     if p.Z+half >= info.minimum and p.Z-half <= info.top and distance <= radius^2 then return distance end
+    if not path or #path == 0 then return end
+    local movement = pawn.STCharacterMovement
+    if not UE.IsValid(movement) or movement.bJustTeleported == true or movement.bJustTeleported == 1 then return end
+    local best
+    for i=1,#path do
+        local finish = path[i+1]
+        if not finish or not finish.airborne or Rope.CanAttachFromAir(actor,finish.groundZ) then
+            local d = SegmentDistanceSq(path[i],finish or p,a,info.minimum-half,info.top+half)
+            if d and d <= radius^2 and (not best or d < best) then best = d end
+        end
+    end
+    return best
 end
 
 -- 供怪物复用玩家绳：返回水平距离内最近的绳索，不校验归属。
@@ -345,13 +375,16 @@ function Rope.CanAttachFromAir(actor,groundZ)
     return groundZ ~= nil and info ~= nil and groundZ < info.top
 end
 
-function Rope.GetReachable(pawn, excluded, airborne, groundZ)
+function Rope.GetReachable(pawn, excluded, airborne, groundZ, path, exited)
     if not UE.IsValid(pawn) then return end
     local class = Rope.GetRopeClass()
     if not UE.IsValid(class) then return end
     local nearest, nearestDistance
     for _, actor in ipairs(UGCActorComponentUtility.GetAllActorsOfClass(pawn,class) or {}) do
-        local distance = Rope.DistanceIfReachable(actor,pawn,pawn.bCarryingEgg)
+        local info = UE.IsValid(actor) and actor.SdfRopeInfo
+        -- 离开排除区的轨迹不能反过来触发上绳。
+        local distance = info and not (exited and exited[info.serial])
+            and Rope.DistanceIfReachable(actor,pawn,pawn.bCarryingEgg,path)
         if distance and not (excluded and excluded[actor.SdfRopeInfo.serial]) then
             if airborne and not Rope.CanAttachFromAir(actor,groundZ) then
                 excluded[actor.SdfRopeInfo.serial] = {actor=actor}
