@@ -29,16 +29,8 @@ BP_Treasure_Base.HolderKey = 0
 -- 被抱在头顶时相对角色原点的 Z 偏移（角色原点在胶囊体中心，原点上方约 130 是头顶）
 BP_Treasure_Base.CarryOffsetZ = 100
 
--- 摆放点（复制属性）：位置本来靠 bReplicateMovement 同步，但 attach/detach 期间容易错位，
--- 这里显式存一份，客户端在 OnRep_DisplaySeq 里自己贴过去
-BP_Treasure_Base.DisplayX = 0
-BP_Treasure_Base.DisplayY = 0
-BP_Treasure_Base.DisplayZ = 0
--- 摆放序号：同一个坐标重复摆放也能触发 OnRep
-BP_Treasure_Base.DisplaySeq = 0
-
--- 客户端位置与摆放点允许的偏差（cm）：超过就报警，便于发现「复制没跟上」
-BP_Treasure_Base.SyncWarnDistance = 50
+-- 展台名称仅用于核对复制后的附着目标，空串表示未陈列。
+BP_Treasure_Base.DisplayTableName = ""
 
 -- 网格缓存：路径 -> UStaticMesh，同一路径只 LoadObject 一次
 BP_Treasure_Base.MeshCache = {}
@@ -63,7 +55,19 @@ function BP_Treasure_Base:ReceiveBeginPlay()
     end
 
     -- 缩放同理：初始复制不一定触发 OnRep，这里按已同步的值补一次
-    self:ApplyTreasureScale(self.TreasureScale)
+    self:RefreshPresentation()
+    if not UGCGameSystem.IsServer() then
+        self:OnRep_DisplayTableName()
+    end
+end
+
+function BP_Treasure_Base:ReceiveEndPlay()
+    if UGCGameSystem.IsServer() then
+        self:ReleaseDisplay()
+    else
+        self:CancelDisplayCheck()
+    end
+    BP_Treasure_Base.SuperClass.ReceiveEndPlay(self)
 end
 
 --- 声明需要网络复制的属性（服务端写、客户端收）
@@ -71,7 +75,7 @@ end
 ---@return string 复制属性名列表
 function BP_Treasure_Base:GetReplicatedProperties()
     return "TreasureMeshPath", "TreasureScale", "TreasureState", "HolderKey",
-        "DisplayX", "DisplayY", "DisplayZ", "DisplaySeq"
+        "DisplayTableName"
 end
 
 --- 声明本类可用的服务端 RPC（当前没有）
@@ -85,6 +89,13 @@ end
 --   1) '/Game/Arts_Timeliness/.../CG013_2th_chicken_01.CG013_2th_chicken_01'（编辑器复制出来的引用，带引号）
 --   2) /Game/...（和平精英目录资源，原样使用）
 --   3) Asset/Mesh/X/X.X（项目习惯的相对路径，补工程前缀）
+
+-- 蛋表旧路径修正：宝物网格已从 Asset/Mesh/Ding 迁到 Asset/Art/Treasure/Ding（对象名大小写也不同），
+-- 表里仍写旧路径时按映射改到现有资源；蛋表更新后可删掉这张表
+local LegacyAssetPathMap = {
+    ["Asset/Mesh/Ding/DIng_2.Ding_2"] = "Asset/Art/Treasure/Ding/Ding_2.Ding_2",
+    ["Asset/Mesh/Ding/Ding_original.Ding_original"] = "Asset/Art/Treasure/Ding/Ding_original.Ding_original",
+}
 
 --- 规范化资源路径
 --- 执行端：双端可用（服务端写入与客户端应用都走这里）
@@ -106,6 +117,21 @@ local function NormalizeAssetPath(Path)
 
     if P == "" or P == "None" then
         return nil
+    end
+
+    -- 旧目录/旧大小写的路径改到现有资源路径（相对与绝对写法都兼容）
+    local NewPath = LegacyAssetPathMap[P]
+    if NewPath == nil then
+        for OldPath, MappedPath in pairs(LegacyAssetPathMap) do
+            local Suffix = "/" .. OldPath
+            if string.sub(P, -#Suffix) == Suffix then
+                NewPath = MappedPath
+                break
+            end
+        end
+    end
+    if NewPath ~= nil then
+        P = NewPath
     end
 
     if string.sub(P, 1, 1) ~= "/" then
@@ -164,7 +190,9 @@ end
 --- 网格路径同步过来后换网格
 --- 执行端：仅客户端（复制属性回调）
 function BP_Treasure_Base:OnRep_TreasureMeshPath()
+    if UGCGameSystem.IsServer() then return end
     self:ApplyTreasureMesh(self.TreasureMeshPath)
+    self:RefreshPresentation()
 end
 
 -- ⭐ 外观缩放：按蛋表 Scale 做 XYZ 统一缩放 ⭐
@@ -204,7 +232,8 @@ end
 --- 缩放同步过来后应用
 --- 执行端：仅客户端（复制属性回调）
 function BP_Treasure_Base:OnRep_TreasureScale()
-    self:ApplyTreasureScale(self.TreasureScale)
+    if UGCGameSystem.IsServer() then return end
+    self:RefreshPresentation()
 end
 
 --- 取归属玩家 Key（0 = 未知）
@@ -217,49 +246,17 @@ end
 -- ⭐ 携带 / 陈列（状态由服务端推进，走复制属性同步）⭐
 -- 产物不能随手放下：唯一的去处是展台（交互按钮「展示」）
 
---- 切换携带状态（复制属性，客户端自动收到）
---- 执行端：仅服务端
----@param NewState number STATE_HELD / STATE_PLACED / STATE_FREE
-function BP_Treasure_Base:SetTreasureState(NewState)
-    if not UGCGameSystem.IsServer() then
-        return
-    end
-
-    self.TreasureState = NewState
-end
-
---- 是否被玩家抱着
---- 执行端：双端可用
----@return boolean
 function BP_Treasure_Base:IsHeld()
     return self.TreasureState == self.STATE_HELD
 end
 
---- 是否摆在展台上
---- 执行端：双端可用
----@return boolean
 function BP_Treasure_Base:IsPlaced()
     return self.TreasureState == self.STATE_PLACED
 end
 
---- 写入持有者 Key（0 = 无人持有）
---- 执行端：仅服务端
----@param NewKey number 玩家 Key
-function BP_Treasure_Base:SetHolderKey(NewKey)
-    if not UGCGameSystem.IsServer() then
-        return
-    end
-
-    self.HolderKey = tonumber(NewKey) or 0
-end
-
---- 是否被指定玩家抱着
---- 执行端：双端可用
----@param PlayerKey number 玩家 Key
----@return boolean
 function BP_Treasure_Base:IsHeldByKey(PlayerKey)
     local Holder = tonumber(self.HolderKey) or 0
-    return Holder ~= 0 and Holder == tonumber(PlayerKey)
+    return self:IsHeld() and Holder ~= 0 and Holder == tonumber(PlayerKey)
 end
 
 function BP_Treasure_Base:SpawnCrowd(Table)
@@ -313,26 +310,122 @@ function BP_Treasure_Base:ReceiveEndPlay(Reason)
     BP_Treasure_Base.SuperClass.ReceiveEndPlay(self, Reason)
 end
 
---- 被玩家抱起：附着到角色身上，摆到头顶，进入 HELD
---- 执行端：仅服务端
----@param Pawn UGCPlayerPawn 抱起的玩家
----@return boolean 成功为 true
-function BP_Treasure_Base:PickUpByPawn(Pawn)
+-- 复制属性可能分批到达。只刷新表现，客户端不改动服务器复制的世界坐标。
+function BP_Treasure_Base:RefreshPresentation()
+    self:ApplyTreasureScale(self.TreasureScale)
+    if not self:IsHeld() and not self:IsPlaced() then return end
+    self:SetActorHiddenInGame(false)
+    local Root = UGCActorComponentUtility.GetRootComponent(self)
+    if Root and UGCObjectUtility.IsObjectValid(Root) then
+        Root:SetHiddenInGame(false, false)
+        Root:SetVisibility(true, false, false)
+    end
+    local Mesh = self.StaticMesh
+    if Mesh and UGCObjectUtility.IsObjectValid(Mesh) then
+        Mesh:SetHiddenInGame(false, false)
+        Mesh:SetVisibility(true, false, false)
+    end
+end
+
+function BP_Treasure_Base:OnRep_TreasureState()
+    if UGCGameSystem.IsServer() then return end
+    self:RefreshPresentation()
+end
+
+function BP_Treasure_Base:OnRep_HolderKey()
+    if UGCGameSystem.IsServer() then return end
+    self:RefreshPresentation()
+end
+
+-- 等待附着和移动复制落地，再看网格实际位置与近期渲染记录。
+local function LogDisplay(Treasure, Name)
+    local Mesh = Treasure.StaticMesh
+    if not Mesh or not UGCObjectUtility.IsObjectValid(Mesh) then return end
+    local Parent = Treasure:GetAttachParentActor()
+    local Center, Extent = Mesh:GetBoundsOirgin(), Mesh:GetBoundsBoxExtent()
+    if not Center or not Extent then return end
+    local Rendered = "server"
     if not UGCGameSystem.IsServer() then
+        Rendered = tostring(Treasure:WasRecentlyRendered(0.5))
+    end
+    ugcprint(string.format("[BP_Treasure_Base] 展台=%s 父=%s 网格底面=(%.1f,%.1f,%.1f) 可见=%s 近期渲染=%s",
+        Name, Parent and UGCObjectUtility.GetObjectName(Parent) or "nil",
+        Center.X, Center.Y, Center.Z - Extent.Z, tostring(Mesh:IsVisible()), Rendered))
+end
+
+function BP_Treasure_Base:OnRep_DisplayTableName()
+    if UGCGameSystem.IsServer() then return end
+    self:CancelDisplayCheck()
+    local Name = self.DisplayTableName
+    if Name and Name ~= "" then
+        self.DisplayCheck = UGCTimerUtility.CreateLuaTimer(3, function()
+            if not UGCObjectUtility.IsObjectValid(self) then return end
+            self.DisplayCheck = nil
+            if self:IsPlaced() and self.DisplayTableName == Name then
+                LogDisplay(self, Name)
+            end
+        end, false)
+    end
+end
+
+function BP_Treasure_Base:CancelDisplayCheck()
+    if UGCGameSystem.IsServer() then return end
+    if self.DisplayCheck then
+        UGCTimerUtility.RemoveLuaTimer(self.DisplayCheck)
+        self.DisplayCheck = nil
+    end
+end
+
+-- 仅释放仍属于自己的槽位，防止旧宝物销毁时清掉新展品。
+function BP_Treasure_Base:ReleaseDisplay()
+    if not UGCGameSystem.IsServer() then return end
+    local Table = self.DisplayTable
+    if Table and UGCObjectUtility.IsObjectValid(Table) and Table.DisplayedTreasure == self then
+        Table.DisplayedTreasure = nil
+    end
+    self.DisplayTable = nil
+    self.DisplayTableName = ""
+end
+
+-- 孵化完成直接抱起，展台取回则必须与当前占用者一致。
+function BP_Treasure_Base:PickUpByPawn(Pawn, Table)
+    if not UGCGameSystem.IsServer() then return false end
+    if not Pawn or not UGCObjectUtility.IsObjectValid(Pawn) or self:IsHeld() then return false end
+    if Table then
+        if not UGCObjectUtility.IsObjectValid(Table) or self.DisplayTable ~= Table
+            or Table.DisplayedTreasure ~= self then return false end
+    elseif self:IsPlaced() then
         return false
     end
 
-    if Pawn == nil or not UGCObjectUtility.IsObjectValid(Pawn) then
+    local Key = tonumber(UGCGameSystem.GetPlayerKeyByPlayerPawn(Pawn)) or 0
+    local Pos = UGCActorComponentUtility.GetActorLocation(Pawn)
+    if Key == 0 or not Pos then return false end
+
+    -- 先到头顶，再保持世界变换附着，保留已有携带高度。
+    local OldPos = UGCActorComponentUtility.GetActorLocation(self)
+    if Table then
+        local Root = UGCActorComponentUtility.GetRootComponent(self)
+        if not Root then return false end
+        UGCActorComponentUtility.DetachFromParent(Root, true, false)
+        if self:GetAttachParentActor() then return false end
+    end
+    UGCActorComponentUtility.SetActorLocation(self, Vector.New(Pos.X, Pos.Y, Pos.Z + self.CarryOffsetZ))
+    local Keep = EAttachmentRule.KeepWorld
+    UGCActorComponentUtility.AttachToActor(self, Pawn, Keep, Keep, Keep, "")
+    if self:GetAttachParentActor() ~= Pawn then
+        if OldPos then UGCActorComponentUtility.SetActorLocation(self, OldPos) end
+        if Table then
+            UGCActorComponentUtility.AttachToActor(self, Table, Keep, Keep, Keep, "")
+        end
+        ugcprint("[BP_Treasure_Base] 抱起失败，未附着到角色")
         return false
     end
 
-    -- 取不到 Key 就不进 HELD，否则会留下“状态是抱着、HolderKey 却是 0”的死产物
-    local HolderKey = tonumber(UGCGameSystem.GetPlayerKeyByPlayerPawn(Pawn)) or 0
-    if HolderKey == 0 then
-        ugcprint("[BP_Treasure_Base] 拿起失败：取不到玩家 Key")
-        return false
-    end
-
+    self:ReleaseDisplay()
+    self.HolderKey = Key
+    self.TreasureState = self.STATE_HELD
+    self:RefreshPresentation()
     -- ⚠️ 顺序很重要：**先把 Actor 摆到头顶，再附着**（KeepWorld）。
     -- 反过来（先 Attach 再 SetActorLocation）时，附着关系复制给客户端的是「附着那一刻」的相对变换(0,0,0)，
     -- 随后那次位移不会跟着复制，客户端就只能看到产物贴在角色原点而不是头顶（实测症状：抱起后位置完全没变）。
@@ -356,33 +449,69 @@ function BP_Treasure_Base:PickUpByPawn(Pawn)
     return true
 end
 
---- 摆到展台上：脱离携带，落在展台 STCustomMesh 的摆放点，进入 PLACED
---- 执行端：仅服务端
----@param Table BP_DisplayTable_Base 目标展台
----@return boolean 成功为 true
-function BP_Treasure_Base:PlaceOnTable(Table)
-    if not UGCGameSystem.IsServer() then
-        return false
-    end
+-- 先验证双方网格，再解除附着。旋转和缩放生效后，用世界包围盒底面中心对齐台面。
+function BP_Treasure_Base:PlaceOnTable(Table, Top)
+    if not UGCGameSystem.IsServer() then return false end
+    if not self:IsHeld() or not Table or not UGCObjectUtility.IsObjectValid(Table)
+        or (Table.DisplayedTreasure and UGCObjectUtility.IsObjectValid(Table.DisplayedTreasure)) then return false end
 
-    if Table == nil or not UGCObjectUtility.IsObjectValid(Table) then
-        return false
-    end
-
-    local Loc = Table:GetDisplayLocation()
-    if Loc == nil then
-        ugcprint("[BP_Treasure_Base] 展台没有可用的摆放点，放置失败")
-        return false
-    end
-
+    local Name = UGCObjectUtility.GetObjectName(Table)
+    local Rotation = UGCActorComponentUtility.GetActorRotation(Table)
     local Root = UGCActorComponentUtility.GetRootComponent(self)
-    if Root ~= nil then
-        UGCActorComponentUtility.DetachFromParent(Root, true, false)
+    local Mesh = self.StaticMesh
+    if not Top or not Name or Name == "" or not Rotation or not Root
+        or not Mesh or not UGCObjectUtility.IsObjectValid(Mesh) then
+        ugcprint("[BP_Treasure_Base] 展台或宝物组件不可用，保留手持")
+        return false
+    end
+    local Pawn = self:GetAttachParentActor()
+    local Pos = UGCActorComponentUtility.GetActorLocation(self)
+    local OldRotation = UGCActorComponentUtility.GetActorRotation(self)
+    if not Pawn or not Pos or not OldRotation then return false end
+    local Extent = Mesh:GetBoundsBoxExtent()
+    if not Extent or Extent.Z <= 0 or not Mesh:GetBoundsOirgin() then
+        ugcprint("[BP_Treasure_Base] 宝物包围盒无效，保留手持")
+        return false
     end
 
-    UGCActorComponentUtility.SetActorLocation(self, Loc)
-    self:SetHolderKey(0)
+    UGCActorComponentUtility.DetachFromParent(Root, true, false)
+    if self:GetAttachParentActor() then
+        ugcprint("[BP_Treasure_Base] 解除附着失败，保留手持")
+        return false
+    end
+    UGCActorComponentUtility.SetActorRotation(self, Rotation)
+    self:ApplyTreasureScale(self.TreasureScale)
+    local Center = Mesh:GetBoundsOirgin()
+    Extent = Mesh:GetBoundsBoxExtent()
+    if not Center or not Extent or Extent.Z <= 0 then
+        UGCActorComponentUtility.SetActorRotation(self, OldRotation)
+        local Keep = EAttachmentRule.KeepWorld
+        UGCActorComponentUtility.AttachToActor(self, Pawn, Keep, Keep, Keep, "")
+        ugcprint("[BP_Treasure_Base] 旋转后包围盒无效，取消摆放")
+        return false
+    end
+    local Target = Vector.New(Top.X - (Center.X - Pos.X), Top.Y - (Center.Y - Pos.Y),
+        Top.Z - (Center.Z - Pos.Z - Extent.Z))
+    UGCActorComponentUtility.SetActorLocation(self, Target)
 
+    -- 和抱持时一样保持世界变换，最终父对象改为展台。附着失败时不写入占用。
+    local Keep = EAttachmentRule.KeepWorld
+    UGCActorComponentUtility.AttachToActor(self, Table, Keep, Keep, Keep, "")
+    if self:GetAttachParentActor() ~= Table then
+        UGCActorComponentUtility.SetActorLocation(self, Pos)
+        UGCActorComponentUtility.SetActorRotation(self, OldRotation)
+        UGCActorComponentUtility.AttachToActor(self, Pawn, Keep, Keep, Keep, "")
+        ugcprint("[BP_Treasure_Base] 无法附着到展台，取消摆放")
+        return false
+    end
+
+    Table.DisplayedTreasure = self
+    self.DisplayTable = Table
+    self.DisplayTableName = Name
+    self.HolderKey = 0
+    self.TreasureState = self.STATE_PLACED
+    self:RefreshPresentation()
+    LogDisplay(self, Name)
     -- 显式同步摆放点：客户端不依赖移动复制，收到序号后自己贴过来
     self.DisplayX = Loc.X
     self.DisplayY = Loc.Y
@@ -408,74 +537,6 @@ function BP_Treasure_Base:PlaceOnTable(Table)
         tostring(self.TreasureScale)))
 
     return true
-end
-
---- 携带状态同步过来：打一行客户端实测坐标，便于排查「看不到产物」
---- 执行端：仅客户端（复制属性回调）
-function BP_Treasure_Base:OnRep_TreasureState()
-    local Loc = UGCActorComponentUtility.GetActorLocation(self)
-
-    -- 抱着的时候顺便核对「有没有跟到头顶」：差值应≈(0,0,CarryOffsetZ)。
-    -- 差值≈(0,0,0) = 客户端贴在角色原点（附着复制了但相对变换没带上）；查不到角色 = 本端是服务端
-    local Extra = ""
-    local Pawn = nil
-    if self.TreasureState == self.STATE_HELD and not UGCGameSystem.IsServer() then
-        Pawn = UGCGameSystem.GetLocalPlayerPawn()
-    end
-    local PawnLoc = nil
-    if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
-        PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
-    end
-    if PawnLoc ~= nil and Loc ~= nil then
-        Extra = string.format(" 角色=(%.0f,%.0f,%.0f) 差=(%.0f,%.0f,%.0f)",
-            PawnLoc.X, PawnLoc.Y, PawnLoc.Z,
-            Loc.X - PawnLoc.X, Loc.Y - PawnLoc.Y, Loc.Z - PawnLoc.Z)
-    end
-
-    ugcprint(string.format("[BP_Treasure_Base] 客户端状态=%s 位置=(%.0f,%.0f,%.0f)%s",
-        tostring(self.TreasureState),
-        Loc and Loc.X or -1, Loc and Loc.Y or -1, Loc and Loc.Z or -1,
-        Extra))
-end
-
---- 摆放点同步过来：客户端只做核对与打点
---- ⚠️ 客户端不能移动 Actor（UGCActorComponentUtility.SetActorLocation 仅服务器生效，
----    Actor 类上也没有 SetActorLocation 方法），位置靠 bReplicateMovement 复制过来
---- 执行端：仅客户端（复制属性回调）
-function BP_Treasure_Base:OnRep_DisplaySeq()
-    local Loc = UGCActorComponentUtility.GetActorLocation(self)
-    local DX = (Loc and Loc.X or 0) - self.DisplayX
-    local DY = (Loc and Loc.Y or 0) - self.DisplayY
-    local DZ = (Loc and Loc.Z or 0) - self.DisplayZ
-    local Dist = math.sqrt(DX * DX + DY * DY + DZ * DZ)
-
-    -- seq 还是 0 说明这次 OnRep 是 spawn 时的初始同步（摆放点尚未写入），不该报警
-    if (tonumber(self.DisplaySeq) or 0) > 0 and Dist > self.SyncWarnDistance then
-        ugcprint(string.format("[BP_Treasure_Base] ⚠️ 客户端位置与服务端摆放点不一致 差=%.0fcm 摆放点=(%.0f,%.0f,%.0f) 客户端=(%.0f,%.0f,%.0f)",
-            Dist, self.DisplayX, self.DisplayY, self.DisplayZ,
-            Loc and Loc.X or -1, Loc and Loc.Y or -1, Loc and Loc.Z or -1))
-    end
-
-    -- 定位「看不到」：可见性 + 包围盒（原点与半尺寸）+ 网格是否有效
-    local BoundsOrigin, BoundsExtent = UGCActorComponentUtility.GetActorBounds(self, false)
-    ugcprint(string.format("[BP_Treasure_Base] 客户端摆放 可见=%s 网格=%s 位置=(%.0f,%.0f,%.0f) 包围盒原点=%s 半尺寸=%s 路径=%s",
-        tostring(UGCActorComponentUtility.IsActorVisible(self)),
-        tostring(self.StaticMesh ~= nil),
-        Loc and Loc.X or -1, Loc and Loc.Y or -1, Loc and Loc.Z or -1,
-        self:BoundsToString(BoundsOrigin), self:BoundsToString(BoundsExtent),
-        tostring(self.TreasureMeshPath)))
-end
-
---- 把包围盒返回值打成文本（不同版本可能给 Origin+Extent 或只给 Extent）
---- 执行端：双端可用
----@param V Vector|nil 包围盒相关向量
----@return string 文本形式
-function BP_Treasure_Base:BoundsToString(V)
-    if V == nil then
-        return "nil"
-    end
-
-    return string.format("(%.0f,%.0f,%.0f)", tonumber(V.X) or 0, tonumber(V.Y) or 0, tonumber(V.Z) or 0)
 end
 
 return BP_Treasure_Base

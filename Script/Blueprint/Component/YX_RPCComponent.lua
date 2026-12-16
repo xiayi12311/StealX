@@ -257,11 +257,11 @@ function YX_RPCComponent:C2S_DisplayTreasure(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
     if PC == nil then return end
-    if PC.YXEggComponent == nil then
-        NetLog("C2S_DisplayTreasure 发送者 PC 上没有 YXEggComponent")
+    if PC.YX_TreasureComponent == nil then
+        NetLog("C2S_DisplayTreasure 发送者 PC 上没有 YX_TreasureComponent")
         return
     end
-    PC.YXEggComponent:TryDisplayTreasure()
+    PC.YX_TreasureComponent:TryDisplayTreasure()
 end
 
 -- C2S：请求从脚下的展台拿起产物（服务端执行）
@@ -269,11 +269,11 @@ function YX_RPCComponent:C2S_TakeFromTable(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
     if PC == nil then return end
-    if PC.YXEggComponent == nil then
-        NetLog("C2S_TakeFromTable 发送者 PC 上没有 YXEggComponent")
+    if PC.YX_TreasureComponent == nil then
+        NetLog("C2S_TakeFromTable 发送者 PC 上没有 YX_TreasureComponent")
         return
     end
-    PC.YXEggComponent:TryTakeFromTable()
+    PC.YX_TreasureComponent:TryTakeFromTable()
 end
 
 -- C2S：请求切换第一/第三人称视角（服务端执行）
