@@ -10,6 +10,7 @@
 ---@field Button_Take UButton
 ---@field ProgressBar_Pick UProgressBar
 ---@field Text_SdfRope UTextBlock
+---@field TextBlock_3 UTextBlock
 ---@field WidgetSwitcher_PickDrop UWidgetSwitcher
 --Edit Below--
 local BPWidget_IteractionButtons = { bInitDoOnce = false }

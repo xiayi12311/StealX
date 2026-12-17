@@ -160,6 +160,7 @@ end
 function BP_Egg_Base:ReceiveEndPlay()
     self:StopIncubateTimer()
     if UGCGameSystem.IsServer() then
+        self:ReleaseBagSlot()
         self:ResetShowcase()
     end
     self:SetHolderKey(0)
@@ -184,24 +185,29 @@ function BP_Egg_Base:GetReplicatedProperties()
 end
 
 -- ⭐ 表数据 ⭐
---- 按 EggTypeID 读取宝物配置，设置网格并随机抽取尺寸。
+--- 新生成时随机尺寸，背包取出时恢复存档尺寸。
 --- 执行端：仅服务端
-function BP_Egg_Base:LoadConfig()
+function BP_Egg_Base:LoadConfig(SavedScale, TypeID)
     if not UGCGameSystem.IsServer() then
         return
     end
 
     local Index = GameData.GetTreasureIndex(self.TreasureTablePath)
     if not Index then return end
-    self.Config = Index.ByType[tonumber(self.EggTypeID)]
-    if self.Config == nil then
-        ugcprint("[BP_Egg_Base] 宝物表中未找到 EggTypeID=" .. tostring(self.EggTypeID))
-        return
+    TypeID = tonumber(TypeID or self.EggTypeID)
+    local Config = Index.ByType[TypeID]
+    if not Config then
+        ugcprint("[BP_Egg_Base] 宝物表中未找到 EggTypeID=" .. tostring(TypeID))
+        return false
     end
 
-    -- 外观：按表里的 MeshPath 换静态网格（没配就保持蓝图默认网格）
-    self:SetOriginalEggMeshPath(self.Config.MeshPath)
-    self:SetOriginalEggScale(self:RollTreasureScale())
+    -- 换抱时先确认新模型可用，失败则保留旧物品的类型、模型和大小。
+    local bApplied = self:SetOriginalEggMeshPath(Config.MeshPath)
+    if SavedScale and not bApplied then return false end
+    self.EggTypeID = TypeID
+    self.Config = Config
+    self:SetOriginalEggScale(SavedScale or self:RollTreasureScale())
+    return true
 end
 
 --- 服务端按浮点权重选尺寸档，再在该档的两个端点间均匀取值。
@@ -223,14 +229,12 @@ end
 --- 原始宝物的 BeginPlay 早于外部对 EggTypeID 的赋值，光靠 BeginPlay 里的 LoadConfig 读不到配置
 --- 执行端：仅服务端
 ---@param EggTypeID number 原始宝物类型 ID（宝物表的 TypeID / ID）
-function BP_Egg_Base:InitOriginalEggType(EggTypeID)
+function BP_Egg_Base:InitOriginalEggType(EggTypeID, SavedScale)
     if not UGCGameSystem.IsServer() then
         return
     end
 
-    self.EggTypeID = tonumber(EggTypeID) or 0
-    self.Config = nil
-    self:LoadConfig()
+    return self:LoadConfig(SavedScale, EggTypeID)
 end
 
 -- ⭐ 外观：按宝物表 MeshPath 换静态网格 ⭐
@@ -285,15 +289,16 @@ function BP_Egg_Base:SetOriginalEggMeshPath(MeshPath)
         return false
     end
 
+    if not self:ApplyOriginalEggMesh(Path) then return false end
     self.OriginalEggMeshPath = Path
-    return self:ApplyOriginalEggMesh()
+    return true
 end
 
 --- 换网格（服务端/客户端都会调用）：同一路径只加载一次，换完做枢轴校正
 --- 执行端：双端可用
 ---@return boolean 换网格成功为 true
-function BP_Egg_Base:ApplyOriginalEggMesh()
-    local Path = self.OriginalEggMeshPath
+function BP_Egg_Base:ApplyOriginalEggMesh(Path)
+    Path = Path or self.OriginalEggMeshPath
     if self.StaticMesh == nil or not Path or Path == "" then
         return false
     end
@@ -342,7 +347,9 @@ end
 --- 网格路径同步过来后换网格
 --- 执行端：仅客户端（复制属性回调）
 function BP_Egg_Base:OnRep_OriginalEggMeshPath()
+    if UGCGameSystem.IsServer() then return end
     self:ApplyOriginalEggMesh()
+    self:ApplyOriginalEggScale()
 end
 
 -- ⭐ 外观缩放：按抽取的尺寸做 XYZ 统一缩放 ⭐
@@ -459,9 +466,11 @@ end
 --- 持有者变更回调（客户端）：只广播全局消息，使用方按自己的 Key 判断是否与自己有关
 --- 执行端：仅客户端（复制属性回调）
 function BP_Egg_Base:OnRep_HolderKey()
+    if UGCGameSystem.IsServer() then return end
     local New = tonumber(self.HolderKey) or 0
     local Prev = tonumber(self.LastHolderKey) or 0
     self.LastHolderKey = New
+    if New > 0 then self:ApplyOriginalEggScale() end
     self:NotifyHolderKeyChanged(New, Prev)
 end
 
@@ -653,11 +662,31 @@ function BP_Egg_Base:PickUpByPawn(Pawn)
         return false
     end
 
+    self:ApplyOriginalEggScale()
     self:SetHolderKey(HolderKey)
     self:SetState(self.STATE_HELD)
     NewGuide.Notify("originalEgg",self,HolderKey)
 
     return true
+end
+
+function BP_Egg_Base:ReleaseBagSlot()
+    if not UGCGameSystem.IsServer() then return end
+    local PC = self.BagController
+    if UE.IsValid(PC) and PC.HeldOriginalTreasureSlot == self.BagSlot then
+        PC.HeldOriginalTreasureSlot = 0
+    end
+    self.BagController = nil
+    self.BagSlot = nil
+end
+
+-- 背包手持物只在场景中临时展示，不允许落地成为可被他人拾取的物品。
+function BP_Egg_Base:ReturnToBag()
+    if not UGCGameSystem.IsServer() or not self.BagSlot then return end
+    self.bStoredInBag = true
+    self:ReleaseBagSlot()
+    self:SetHolderKey(0)
+    UGCActorComponentUtility.DestroyActor(self)
 end
 
 --- 放下原始宝物：脱离携带并贴到角色脚下的地面，回到 Free 状态
@@ -675,6 +704,18 @@ function BP_Egg_Base:DropByPawn(Pawn, bSkipSettle)
         return
     end
 
+    if self.BagSlot then
+        -- 私人物品只允许交付给鉴定流程，普通放下请求不改变持有状态。
+        if not bSkipSettle then return false end
+        local State = UGCGameSystem.GetPlayerStateByPlayerPawn(Pawn)
+        if not UE.IsValid(State) or not State:ConsumeBagTreasure(self) then
+            if UE.IsValid(self.BagController) and UE.IsValid(self.BagController.YXWidgetMangerComponent) then
+                self.BagController.YXWidgetMangerComponent:ShowTipsUI_Server("背包保存失败，请重试鉴定")
+            end
+            return false
+        end
+        self:ReleaseBagSlot()
+    end
     local Root = UGCActorComponentUtility.GetRootComponent(self)
     if Root then
         UGCActorComponentUtility.DetachFromParent(Root, true, false)
@@ -729,6 +770,10 @@ function BP_Egg_Base:ReleaseInPlace()
     end
 
     if not self:IsHeld() then
+        return
+    end
+    if self.BagSlot then
+        self:ReturnToBag()
         return
     end
 

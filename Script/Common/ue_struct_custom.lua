@@ -54,21 +54,6 @@
 ---@field BaseIncubateTime float
 ---@field PetSizeCoef float
 
----@class YX_TreasureStruct
----@field TypeID int32
----@field Name FString
----@field Quality int32
----@field Desc FString
----@field AuthenticateTime int32
----@field  int32
----@field IndexSpeedReward int32
----@field IndexCoinsReward int32
----@field DropWeight int32
----@field AreaID int32
----@field  int32
----@field MeshPath FString
----@field TreasurePath FString
-
 ---@class YX_ResourceRow
 ---@field SoftClass table<FString,UClass>
 ---@field SoftObject table<FString,UObject>
@@ -76,12 +61,6 @@
 
 ---@class YX_Resource
 ---@field Resource table<FString,YX_ResourceRow>
-
----@class YX_TreasureSizeStruct
----@field SizeName FString
----@field MaxSize float
----@field MinSize float
----@field Weight float
 
 ---@class YX_RopeSpeedStruct
 ---@field  int32
@@ -110,4 +89,26 @@
 ---@field  FString
 ---@field  FString
 ---@field  FString
+
+---@class YX_TreasureSizeStruct
+---@field SizeName FString
+---@field MaxSize float
+---@field MinSize float
+---@field Weight float
+
+---@class YX_TreasureStruct
+---@field TypeID int32
+---@field Name FString
+---@field Quality int32
+---@field Desc FString
+---@field AuthenticateTime int32
+---@field  int32
+---@field IndexSpeedReward int32
+---@field IndexCoinsReward int32
+---@field DropWeight int32
+---@field AreaID int32
+---@field  int32
+---@field MeshPath FString
+---@field TreasurePath FString
+---@field Image UTexture2D
 

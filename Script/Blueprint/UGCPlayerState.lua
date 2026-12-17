@@ -9,6 +9,7 @@ local SpeedSaveInterval = 3
 local InitialPanelSpeed = 10
 
 local StrengthArchiveKey = "PlayerStrength"
+local OriginalTreasureBagKey = "OriginalTreasureBag"
 local StrengthSaveInterval = 10
 local StrengthRetryInterval = 2
 local StrengthRetryLimit = 3
@@ -190,7 +191,10 @@ function UGCPlayerState:InitArchive()
     local Data = UGCPlayerStateSystem.GetPlayerArchiveData(UID)
     if type(Data) ~= "table" then return false end
     if Data[ARCHIVE_VERSION_KEY] ~= ARCHIVE_VERSION then
-        UGCPlayerStateSystem.SavePlayerArchiveData(UID, { [ARCHIVE_VERSION_KEY] = ARCHIVE_VERSION })
+        if not UGCPlayerStateSystem.SavePlayerArchiveData(UID, { [ARCHIVE_VERSION_KEY] = ARCHIVE_VERSION }) then
+            ugcprint("[UGCPlayerState] 初始化存档版本失败 UID=" .. tostring(UID))
+            return false
+        end
         ugcprint("[YXArchive] 版本不符, 已清档")
     end
     return true
@@ -199,19 +203,29 @@ end
 -- 档案未回填时先等待，避免把「还没传到」当成「新玩家」覆盖真实存档；超时只停轮询、不强制放行
 function UGCPlayerState:InitArchiveWhenReady(Elapsed)
     if not UGCGameSystem.IsServer() then return end
-    if self.bArchiveInited then return end
+    if self.bArchiveInited then
+        self:SyncRawTreasures()
+        return
+    end
     Elapsed = Elapsed or 0
-    if self:IsArchiveReady() then
-        self:InitArchive()
+    if self:IsArchiveReady() and self:InitArchive() then
         self.bArchiveInited = true
+        self:LoadRawTreasures()
         self:LoadPanelSpeed()
         self:LoadStrength()
         ugcprint("[YXArchive] 存档就绪")
         self.ArchiveReadyDelegate:Broadcast()
+        local Pending = self.PendingRawTreasure
+        self.PendingRawTreasure = nil
+        if Pending and UE.IsValid(Pending.Lobby) and UE.IsValid(Pending.Lobby.Box) and UE.IsValid(Pending.Egg)
+            and UE.IsValid(Pending.Pawn) and Pending.Lobby.Box:IsOverlappingActor(Pending.Pawn) then
+            Pending.Lobby:TryStoreRawTreasure(Pending.Pawn, Pending.Egg)
+        end
         NewGuide.Register(self)
         return
     end
     if Elapsed >= ARCHIVE_WAIT_TIMEOUT then
+        self.PendingRawTreasure = nil
         ugcprint("[YXArchive] 等待存档超时, 停止轮询")
         NewGuide.Register(self,true) -- 仅本局引导，不读写未就绪存档。
         return
@@ -222,9 +236,106 @@ function UGCPlayerState:InitArchiveWhenReady(Elapsed)
         self.ArchiveReadyTimer = nil
     end
     self.ArchiveReadyTimer = UGCTimerUtility.CreateLuaTimer(ARCHIVE_WAIT_INTERVAL, function()
+        if not UE.IsValid(self) then return end
         self.ArchiveReadyTimer = nil -- 一次性定时器已触发，句柄作废
         self:InitArchiveWhenReady(Elapsed + ARCHIVE_WAIT_INTERVAL)
     end, false)
+end
+
+-- 只同步给所属控制器。重连更换控制器时重新推送当前存档。
+function UGCPlayerState:SyncRawTreasures()
+    if not UGCGameSystem.IsServer() then return end
+    local PC = UGCGameSystem.GetPlayerControllerByPlayerState(self)
+    if UE.IsValid(PC) then PC.OriginalTreasureBag = self.OriginalTreasureBag end
+end
+
+-- 读档与入包使用相同的字段和数值范围。
+function UGCPlayerState.MakeRawTreasure(TypeID, Scale)
+    TypeID, Scale = tonumber(TypeID), tonumber(Scale)
+    if not TypeID or TypeID <= 0 or TypeID % 1 ~= 0 then return end
+    if not Scale or not (Scale > 0 and Scale < math.huge) then return end
+    return { TypeID = TypeID, Scale = Scale }
+end
+
+function UGCPlayerState:LoadRawTreasures()
+    if not UGCGameSystem.IsServer() then return end
+    local Saved = self:GetDataByKey(OriginalTreasureBagKey, nil)
+    if Saved == nil then
+        Saved = self:GetDataByKey("RawTreasureBag", {})
+    end
+    local Items = {}
+    if type(Saved) ~= "table" then
+        ugcprint("[UGCPlayerState] 原始宝物存档类型异常，停止写入")
+        return
+    end
+    -- 存档反序列化后的数字下标可能是字符串。拒绝覆盖异常存档。
+    local Count = 0
+    for Key, Item in pairs(Saved) do
+        local Position = tonumber(Key)
+        local Entry
+        if type(Item) == "table" then
+            Entry = UGCPlayerState.MakeRawTreasure(Item.TypeID, Item.Scale)
+        end
+        if not Entry or not Position or Position < 1 or Position % 1 ~= 0 or Items[Position] then
+            ugcprint("[UGCPlayerState] 原始宝物存档异常，格子=" .. tostring(Key))
+            return
+        end
+        Items[Position] = Entry
+        Count = Count + 1
+    end
+    for i = 1, Count do
+        if not Items[i] then
+            ugcprint("[UGCPlayerState] 原始宝物存档缺少格子=" .. tostring(i))
+            return
+        end
+    end
+    self.OriginalTreasureBag = Items
+    self:SyncRawTreasures()
+end
+
+-- 手持期间保留存档，交给鉴定流程时再扣除对应格子。
+function UGCPlayerState:ConsumeBagTreasure(Egg)
+    if not UGCGameSystem.IsServer() then return false end
+    if not self.bArchiveInited or not UE.IsValid(Egg) or not Egg.BagSlot
+        or not Egg:IsHeld() or not Egg:IsHeldByKey(UGCGameSystem.GetPlayerKeyByPlayerState(self))
+        or Egg.BagController ~= UGCGameSystem.GetPlayerControllerByPlayerState(self) then return false end
+    local Entry = self.OriginalTreasureBag and self.OriginalTreasureBag[Egg.BagSlot]
+    if not Entry or Entry.TypeID ~= Egg.EggTypeID or Entry.Scale ~= Egg.OriginalEggScale then return false end
+    local Items = {}
+    for i, Item in ipairs(self.OriginalTreasureBag) do
+        if i ~= Egg.BagSlot then Items[#Items + 1] = Item end
+    end
+    if not self:SaveDataByKey(OriginalTreasureBagKey, Items) then return false end
+    self.OriginalTreasureBag = Items
+    self:SyncRawTreasures()
+    return true
+end
+
+-- 写成功后才替换缓存，失败时旧存档和手持物都保留。
+function UGCPlayerState:StoreRawTreasure(Egg)
+    if not UGCGameSystem.IsServer() then return false end
+    if not self.bArchiveInited or not self.OriginalTreasureBag or not UE.IsValid(Egg)
+        or Egg.BagSlot or Egg.bStoredInBag or not Egg:IsHeld()
+        or not Egg:IsHeldByKey(UGCGameSystem.GetPlayerKeyByPlayerState(self)) then return false end
+    local Entry = UGCPlayerState.MakeRawTreasure(Egg.EggTypeID, Egg.OriginalEggScale)
+    if not Entry or not Egg.Config or tonumber(Egg.Config.TypeID or Egg.Config.ID) ~= Entry.TypeID then
+        ugcprint("[UGCPlayerState] 原始宝物数据无效 TypeID=" .. tostring(Egg.EggTypeID)
+            .. " Scale=" .. tostring(Egg.OriginalEggScale))
+        return false
+    end
+
+    local Items = {}
+    for i, Item in ipairs(self.OriginalTreasureBag) do Items[i] = Item end
+    Items[#Items + 1] = Entry
+    if not self:IsSingleSaveSizeEnough(Items) or not self:IsTotalSizeEnough(OriginalTreasureBagKey, Items)
+        or not self:SaveDataByKey(OriginalTreasureBagKey, Items) then
+        ugcprint("[UGCPlayerState] 原始宝物写档失败 PlayerKey=" .. tostring(Egg.HolderKey) .. " TypeID=" .. Entry.TypeID)
+        return false
+    end
+    Egg.bStoredInBag = true
+    self.OriginalTreasureBag = Items
+    self:SyncRawTreasures()
+    return true
 end
 
 -- 服务端读档前可能已经踩上跑步机。按顺序重放这段时间的增减或直接设置。
@@ -481,6 +592,7 @@ end
 
 function UGCPlayerState:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
+        self.PendingRawTreasure = nil
         self.bStrengthEnding = true
         self.bSpeedEnding = true
         self:StopSpeedSaveTimer()

@@ -77,11 +77,16 @@ end
 --- 玩家离开时释放持有的原始宝物：角色仍可用则正常落地，已销毁则就地释放
 --- 执行端：仅服务端
 function YXEggComponent:ReleaseHeldOriginalEggOnLeave()
+    if not UGCGameSystem.IsServer() then return end
     local OriginalEgg = self:FindMyHeldOriginalEgg()
     if OriginalEgg == nil then
         return
     end
 
+    if OriginalEgg.BagSlot then
+        OriginalEgg:ReturnToBag()
+        return
+    end
     local Pawn = self:GetOwnerPawn()
     if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
         OriginalEgg:DropByPawn(Pawn)     -- 角色仍可用：正常落地
@@ -409,8 +414,8 @@ function YXEggComponent:GetInteractionState()
         if self:IsLocalPlayerInOwnTerritory() then
             return "Incubate"
         end
-        -- 大厅内不放原始宝物：手上有原始宝物进了大厅，整个交互按钮都不显示（野外区域照旧显示「放下」）
-        if self:IsLocalPlayerInLobby() then
+        -- 只有未入包的野外原始宝物允许放下。
+        if (PC and (PC.HeldOriginalTreasureSlot or 0) > 0) or self:IsLocalPlayerInLobby() then
             return "None"
         end
         return "Drop"
@@ -448,6 +453,10 @@ function YXEggComponent:DropOriginalEggOnDeath(DeathPawn)
         return
     end
 
+    if OriginalEgg.BagSlot then
+        OriginalEgg:ReturnToBag()
+        return
+    end
     if DeathPawn == nil or not UGCObjectUtility.IsObjectValid(DeathPawn) then
         -- 此时没有可用 Pawn 落脚，就地释放让原始宝物回到 Free（否则原始宝物会跟着尸体一起没掉）
         OriginalEgg:ReleaseInPlace()
@@ -459,9 +468,54 @@ function YXEggComponent:DropOriginalEggOnDeath(DeathPawn)
     ugcprint("[YXEggComponent] 玩家死亡，原始宝物已掉落在死亡位置")
 end
 
+-- 成功返回 nil，失败返回供玩家查看的原因。
+function YXEggComponent:CarryBagTreasure(PC, Position, Entry, bReturn)
+    if not UGCGameSystem.IsServer() then return end
+    local Pawn = self:GetOwnerPawn()
+    if not UE.IsValid(Pawn) or not Pawn:IsAlive()
+        or UGCGameSystem.GetPlayerKeyByPlayerPawn(Pawn) ~= self:GetOwnerPlayerKey() then
+        return "当前无法操作背包"
+    end
+    local Held = self:FindMyHeldOriginalEgg()
+    if bReturn then
+        if not Held or Held.BagSlot ~= Position or Held.BagController ~= PC or not Held:IsHeld() then
+            return "该物品不在手中"
+        end
+        Held:ReturnToBag()
+        return
+    end
+    if UE.IsValid(self.ActiveShowcaseOriginalEgg) then return "请先完成鉴定演出" end
+    if Held and Held.BagSlot then
+        if Held.BagController ~= PC or PC.HeldOriginalTreasureSlot ~= Held.BagSlot
+            or not Held:IsHeld() or Held:GetAttachParentActor() ~= Pawn then
+            return "手持状态已变化，请重试"
+        end
+        if Held.BagSlot == Position then return end
+        if not Held:InitOriginalEggType(Entry.TypeID, Entry.Scale) then return "换抱失败，仍保留原物品" end
+        Held.BagSlot = Position
+        PC.HeldOriginalTreasureSlot = Position
+        return
+    end
+    if Held or PC.HeldOriginalTreasureSlot > 0 or Pawn:NeedsCarryPose() then
+        return "请先放下手中的物品"
+    end
+    local Class = self:GetOriginalEggClass()
+    local Location = UGCActorComponentUtility.GetActorLocation(Pawn)
+    if not Class or not Location then return "无法生成原始宝物" end
+    local Egg = UGCActorComponentUtility.SpawnActor(UGCGameSystem.GetGameState(), Class, Location,
+        { Roll = 0, Pitch = 0, Yaw = 0 }, Vector.New(Entry.Scale, Entry.Scale, Entry.Scale), nil)
+    if not UE.IsValid(Egg) then return "无法生成原始宝物" end
+    if not Egg:InitOriginalEggType(Entry.TypeID, Entry.Scale) or not Egg:PickUpByPawn(Pawn) then
+        UGCActorComponentUtility.DestroyActor(Egg)
+        return "抱起失败，物品仍在背包中"
+    end
+    Egg.BagController = PC
+    Egg.BagSlot = Position
+    PC.HeldOriginalTreasureSlot = Position
+    self.OriginalEggListCache = nil
+end
+
 -- ⭐ 拾取（仅服务端）：拾取附近最近的、未被持有的原始宝物 ⭐
---- 拾取附近最近的、未被持有的原始宝物（服务端入口，交互按钮「拾取」触发）
---- 执行端：仅服务端
 function YXEggComponent:TryPickOriginalEgg()
     if not UGCGameSystem.IsServer() then
         return false
@@ -563,6 +617,7 @@ function YXEggComponent:TryDropOriginalEgg()
         ugcprint("[YXEggComponent] 当前没有携带原始宝物")
         return
     end
+    if OriginalEgg.BagSlot then return end
 
     local Pawn = self:GetOwnerPawn()
     if Pawn == nil then
@@ -603,7 +658,7 @@ function YXEggComponent:TryIncubateOriginalEggInTerritory()
     end
 
     -- 鉴定流程跳过落点结算：原始宝物要留在玩家脚下开始鉴定，不能被传回生成点
-    OriginalEgg:DropByPawn(Pawn, true)
+    if OriginalEgg:DropByPawn(Pawn, true) == false then return false end
     local PlayerKey = self:GetOwnerPlayerKey()
     OriginalEgg:StartIncubate(PlayerKey)
     return OriginalEgg:IsIncubating()
@@ -633,7 +688,7 @@ function YXEggComponent:TryIncubateOriginalEgg()
     end
 
     -- 鉴定流程跳过落点结算（同上：GM 触发鉴定也不把原始宝物传回生成点）
-    OriginalEgg:DropByPawn(Pawn, true)
+    if OriginalEgg:DropByPawn(Pawn, true) == false then return false end
     local PlayerKey = self:GetOwnerPlayerKey()
     OriginalEgg:StartIncubate(PlayerKey)
 end

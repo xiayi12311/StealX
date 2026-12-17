@@ -8,6 +8,7 @@
 ---@field YXRunningMachineComponent YXRunningMachineComponent_C
 --Edit Below--
 local UGCPlayerController = {}
+UGCPlayerController.HeldOriginalTreasureSlot = 0
 local Delegate = require("common.Delegate")
 local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 local GuardianArrow = UGCGameSystem.UGCRequire("Script.UI.RopeGuardianArrow")
@@ -99,7 +100,11 @@ function UGCPlayerController:ReceiveBeginPlay()
         ugcprint("[YXBackpack] 注册背包 GamePart 就绪监听")
         UGCGenericMessageSystem.ListenGlobalMessage(self, UGCGenericMessageSystem.Messages.UGC.GamePart.GamePartLoadedForPlayer, self,
             function(...) self:OnBackpackGamePartLoaded(...) end)
-        NewGuide.Register(UGCGameSystem.GetPlayerStateByPlayerController(self),false,self)
+        local State = UGCGameSystem.GetPlayerStateByPlayerController(self)
+        if UE.IsValid(State) and State.bArchiveInited then
+            self.OriginalTreasureBag = State.OriginalTreasureBag
+        end
+        NewGuide.Register(State,false,self)
         self.GuardianArrowState = 0
         self.bGuardianChaseWarning = self.bGuardianChaseWarning == true
     else
@@ -160,7 +165,24 @@ function UGCPlayerController:ReceiveEndPlay()
 end
 
 function UGCPlayerController:GetReplicatedProperties()
-    return "GuardianArrowState", "bGuardianChaseWarning", "NewPlayerGuideState", "WorldGuidePrivateCompleted"
+    return "GuardianArrowState", "bGuardianChaseWarning", "NewPlayerGuideState", "WorldGuidePrivateCompleted",
+        "OriginalTreasureBag", "HeldOriginalTreasureSlot"
+end
+
+function UGCPlayerController:OnRep_HeldOriginalTreasureSlot()
+    if UGCGameSystem.IsServer() then return end
+    self:GetOriginalTreasureBagChanged():Broadcast(self.OriginalTreasureBag)
+end
+
+function UGCPlayerController:GetOriginalTreasureBagChanged()
+    if UGCGameSystem.IsServer() then return end
+    if not self.OriginalTreasureBagChanged then self.OriginalTreasureBagChanged = Delegate.New() end
+    return self.OriginalTreasureBagChanged
+end
+
+function UGCPlayerController:OnRep_OriginalTreasureBag()
+    if UGCGameSystem.IsServer() then return end
+    self:GetOriginalTreasureBagChanged():Broadcast(self.OriginalTreasureBag)
 end
 
 -- 私有路线只唤醒所属控制器上的会话，公有路线使用 GameState 的委托。
@@ -285,7 +307,33 @@ function UGCPlayerController:RefreshGuardianArrowOwnership()
 end
 
 function UGCPlayerController:GetAvailableServerRPCs()
-    return "GM_Function", "RPC_RequestSdfHistory", "RPC_SetStrengthTraining"
+    return "GM_Function", "RPC_RequestSdfHistory", "RPC_SetStrengthTraining", "C2S_CarryOriginalTreasure"
+end
+
+-- 客户端只指定选择，实际生成数据以所属 PlayerState 的存档为准。
+function UGCPlayerController:C2S_CarryOriginalTreasure(Position, TypeID, Scale, bReturn)
+    if not UGCGameSystem.IsServer() then return end
+    local State = UGCGameSystem.GetPlayerStateByPlayerController(self)
+    local Key = UGCGameSystem.GetPlayerKeyByPlayerController(self)
+    local Eggs = self.YXEggComponent
+    if not UE.IsValid(State) or not State.bArchiveInited or not UE.IsValid(Eggs)
+        or not Key or Key <= 0 or UGCGameSystem.GetPlayerKeyByPlayerState(State) ~= Key
+        or type(Position) ~= "number" or Position < 1 or Position % 1 ~= 0
+        or type(bReturn) ~= "boolean" or not Eggs:PassActionInterval() then
+        ugcprint("[UGCPlayerController] 拒绝背包操作，身份、格子或频率异常 PlayerKey=" .. tostring(Key))
+        return
+    end
+    local Entry = State.OriginalTreasureBag and State.OriginalTreasureBag[Position]
+    if not Entry or Entry.TypeID ~= TypeID or type(Scale) ~= "number"
+        or not (math.abs(Entry.Scale - Scale) < 0.0001) then
+        ugcprint("[UGCPlayerController] 背包格子数据不匹配 PlayerKey=" .. Key .. " Slot=" .. Position)
+        return
+    end
+    local Reason = Eggs:CarryBagTreasure(self, Position, Entry, bReturn)
+    if Reason then
+        ugcprint("[UGCPlayerController] 拒绝背包操作 PlayerKey=" .. Key .. " 原因=" .. Reason)
+        if UE.IsValid(self.YXWidgetMangerComponent) then self.YXWidgetMangerComponent:ShowTipsUI_Server(Reason) end
+    end
 end
 
 -- C2S 仅请求开始或停止，训练范围和奖励由当前控制器的服务端组件校验。

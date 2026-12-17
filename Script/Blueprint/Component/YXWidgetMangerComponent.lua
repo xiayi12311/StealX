@@ -20,6 +20,11 @@ function YXWidgetMangerComponent:ReceiveBeginPlay()
                 ZOrder = 12000,
                 Widget = nil,
             },
+            TreasureBag = {
+                ClassPath = UGCGameSystem.GetUGCResourcesFullPath("Asset/UI/BPWidget_TreasureBag.BPWidget_TreasureBag_C"),
+                ZOrder = 11900,
+                Tag = "bNotAutoCreate",
+            },
             GuardianChaseWarning = {
                 ClassPath = UGCGameSystem.GetUGCResourcesFullPath(
                     "Asset/UI/BPWidget_GuardianChaseWarning.BPWidget_GuardianChaseWarning_C"),
@@ -44,10 +49,14 @@ function YXWidgetMangerComponent:ReceiveEndPlay()
         self.ChaseWarningChanged:Remove(self.SetGuardianChaseWarning, self)
         self.ChaseWarningChanged = nil
     end
-    local warning = self.WidgetTable and self.WidgetTable.GuardianChaseWarning
-    if warning then
-        self.WidgetTable.GuardianChaseWarning = nil
-        if UE.IsValid(warning.Widget) then warning.Widget:RemoveFromParent() end
+    -- 先清空注册和待显示请求，避免控件销毁回调重新打开界面。
+    local Widgets = self.WidgetTable
+    self.WidgetTable = {}
+    self.PendingShow = {}
+    for _, Data in pairs(Widgets or {}) do
+        if UE.IsValid(Data.Widget) then
+            Data.Widget:RemoveFromParent()
+        end
     end
     YXWidgetMangerComponent.SuperClass.ReceiveEndPlay(self)
 end

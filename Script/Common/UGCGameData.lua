@@ -35,7 +35,6 @@ local TreasureIndexes = {}
 local SizePools = {}
 
 function UGCGameData.GetTreasureIndex(Path)
-    if not UGCGameSystem.IsServer() then return end
     if TreasureIndexes[Path] then return TreasureIndexes[Path] end
 
     local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(Path))
@@ -44,6 +43,8 @@ function UGCGameData.GetTreasureIndex(Path)
         return
     end
 
+    -- 背包客户端只查类型，区域掉落池只在服务端构建。
+    local bIsServer = UGCGameSystem.IsServer()
     local Index = { ByType = {}, ByArea = {} }
     for _, Row in pairs(Rows) do
         local TypeID = tonumber(Row.TypeID) or tonumber(Row.ID) or 0
@@ -51,7 +52,7 @@ function UGCGameData.GetTreasureIndex(Path)
         local Weight = tonumber(Row.DropWeight) or 0
         if TypeID > 0 then
             Index.ByType[TypeID] = Index.ByType[TypeID] or Row
-            if AreaID > 0 and Weight > 0 then
+            if bIsServer and AreaID > 0 and Weight > 0 then
                 local Pool = Index.ByArea[AreaID] or {}
                 Index.ByArea[AreaID] = Pool
                 local Total = #Pool > 0 and Pool[#Pool].Limit or 0
