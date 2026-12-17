@@ -53,10 +53,11 @@ local function CollectSlots(Character, Mesh, Slots, BodyTemplate, HairTemplate)
 end
 
 -- 所有部位校验通过后再换材质，避免只溶解半个人物。
-function YX_SpecialCharacterBase:InitCrowdDissolve(BodyTemplate, HairTemplate)
+function YX_SpecialCharacterBase:InitCrowdDissolve(BodyTemplate, HairTemplate, CacheMeshes)
     if UGCGameSystem.IsServer() then return end
     local Slots = {}
-    local MaterialsValid = true
+    local MaterialsValid = not CacheMeshes or (BodyTemplate and HairTemplate)
+    if CacheMeshes then self.CrowdSkeletalMeshes = {} end
     for _, ClassName in ipairs({ "SkeletalMeshComponent", "StaticMeshComponent" }) do
         local Class = UGCObjectUtility.FindClass(ClassName)
         if not UGCObjectUtility.IsObjectValid(Class) then
@@ -67,6 +68,9 @@ function YX_SpecialCharacterBase:InitCrowdDissolve(BodyTemplate, HairTemplate)
             if UGCObjectUtility.IsObjectValid(Mesh) then
                 Mesh:SetCastShadow(false)
                 Mesh:SetReceivesDecals(false)
+                if CacheMeshes and ClassName == "SkeletalMeshComponent" then
+                    self.CrowdSkeletalMeshes[#self.CrowdSkeletalMeshes + 1] = Mesh
+                end
                 if MaterialsValid then
                     MaterialsValid = CollectSlots(self, Mesh, Slots, BodyTemplate, HairTemplate)
                 end
@@ -84,8 +88,12 @@ function YX_SpecialCharacterBase:SetCrowdAnimationInterval(Interval)
     if UGCGameSystem.IsServer() then return end
     if Interval and not self.CrowdMeshIntervals then
         self.CrowdMeshIntervals = {}
-        local Class = UGCObjectUtility.FindClass("SkeletalMeshComponent")
-        for _, Mesh in ipairs(UGCActorComponentUtility.GetComponentsByClass(self, Class) or {}) do
+        local Meshes = self.CrowdSkeletalMeshes
+        if not Meshes then
+            local Class = UGCObjectUtility.FindClass("SkeletalMeshComponent")
+            Meshes = UGCActorComponentUtility.GetComponentsByClass(self, Class)
+        end
+        for _, Mesh in ipairs(Meshes or {}) do
             if UGCObjectUtility.IsObjectValid(Mesh) and Mesh:IsComponentTickEnabled() then
                 local Original = Mesh:GetComponentTickInterval()
                 if Original < Interval then

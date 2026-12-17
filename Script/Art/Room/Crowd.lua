@@ -22,9 +22,6 @@ Crowd.CrowdData = ""
 
 local CrowdKey = "Crowd"
 local PositionPattern = "^Position_(%d+)$"
-local IncomeTextHeight = 220
-local IncomeTextScale = 1.0
-local IncomeTextColor = { R = 1, G = 0.65, B = 0.02, A = 1 }
 local Preview = -1
 local VisibleSeconds, HiddenSeconds = 1.5, 0.8
 local VisibleDissolve, HiddenDissolve = -0.10, 1.36
@@ -70,7 +67,7 @@ local function Publish(Actor, Now, From, Target)
 end
 
 --- 服务端入口。Lineup 为站位编号到 Actor 资源 Key 的映射，可跳过空位。
-function Crowd.SpawnCrowd(Location, Rotation, Lineup, bDissolveIn, IncomeOwnerKey, CoinsPerSecond)
+function Crowd.SpawnCrowd(Location, Rotation, Lineup, bDissolveIn)
     if not UGCGameSystem.IsServer() then return end
     if type(Lineup) ~= "table" or not next(Lineup) then return nil end
     local Rows = {}
@@ -102,9 +99,6 @@ function Crowd.SpawnCrowd(Location, Rotation, Lineup, bDissolveIn, IncomeOwnerKe
         end
     end
     Actor.CrowdRoster = table.concat(Rows, "\n")
-    if IncomeOwnerKey and IncomeOwnerKey > 0 and CoinsPerSecond and CoinsPerSecond > 0 then
-        Actor.CrowdRoster = string.format("income:%d:%d\n%s", IncomeOwnerKey, CoinsPerSecond, Actor.CrowdRoster)
-    end
     if bDissolveIn then
         Publish(Actor, ServerTime(Actor), 1, 0)
     else
@@ -165,7 +159,7 @@ function Crowd:OnRep_CrowdData()
     if self.CrowdChanged then self.CrowdChanged:Broadcast(self.CrowdData) end
 end
 
-local function GetAmounts(Progress)
+function Crowd.GetDissolveAmounts(Progress)
     if Progress >= 1 then return HiddenDissolve, HiddenDissolve end
     local Body, Hair
     if Progress <= 0.10 then
@@ -188,14 +182,14 @@ function Crowd:RefreshDissolve(NewMember)
     local Progress = GetProgress(self, Now)
     if self.CrowdProgress ~= Progress then
         self.CrowdProgress = Progress
-        local Body, Hair = GetAmounts(Progress)
+        local Body, Hair = Crowd.GetDissolveAmounts(Progress)
         for _, Character in pairs(self.CrowdMembers) do
             if UGCObjectUtility.IsObjectValid(Character) then
                 Character:ApplyCrowdDissolve(Body, Hair, Progress >= 1)
             end
         end
     elseif NewMember then
-        local Body, Hair = GetAmounts(Progress)
+        local Body, Hair = Crowd.GetDissolveAmounts(Progress)
         NewMember:ApplyCrowdDissolve(Body, Hair, Progress >= 1)
     end
 
@@ -262,47 +256,11 @@ local function LoadCharacter(Actor, Index, Key, Position)
     end)
 end
 
-local function StopIncomeText(Actor)
-    if UGCGameSystem.IsServer() then return end
-    if Actor.IncomeTextTimer then
-        UGCTimerUtility.RemoveLuaTimer(Actor.IncomeTextTimer)
-        Actor.IncomeTextTimer = nil
-    end
-    if Actor.IncomeLabel then
-        Actor.IncomeLabel:Close()
-        Actor.IncomeLabel = nil
-    end
-end
-
-local function StartIncomeText(Actor, OwnerKey, Amount)
-    if UGCGameSystem.IsServer() then return end
-    local PC = UGCGameSystem.GetLocalPlayerController()
-    if not UGCObjectUtility.IsObjectValid(PC) or UGCGameSystem.GetPlayerKeyByPlayerController(PC) ~= OwnerKey then return end
-    local Text = "+" .. Amount .. "金币"
-    Actor.IncomeTextTimer = UGCTimerUtility.CreateLuaTimer(1, function()
-        if not UGCObjectUtility.IsObjectValid(Actor) or not Actor.IncomeTextTimer then return end
-        if not UGCObjectUtility.IsObjectValid(PC) or UGCGameSystem.GetPlayerKeyByPlayerController(PC) ~= OwnerKey then
-            StopIncomeText(Actor)
-            return
-        end
-        local Floats = PC.YXFloatTextComponent
-        if UGCObjectUtility.IsObjectValid(Floats) then
-            if Actor.IncomeLabel then Actor.IncomeLabel:Close() end
-            Actor.IncomeLabel = Floats:ShowFloatTextAt(Actor, IncomeTextHeight, Text, IncomeTextColor, IncomeTextScale)
-        end
-    end, true)
-end
-
 function Crowd:ApplyCrowdData(Data)
     if UGCGameSystem.IsServer() then return end
     if not Data or Data == "" or Data == self.AppliedCrowdData then return end
     local Start, From, Target, Roster = Data:match("^([^,]+),([^,]+),([%-0-9]+)\n(.+)$")
     if not Roster then return end
-    StopIncomeText(self)
-    local OwnerKey, Amount = Roster:match("^income:(%d+):(%d+)\n")
-    if OwnerKey and tonumber(Target) == 0 then
-        StartIncomeText(self, tonumber(OwnerKey), Amount)
-    end
     self.AppliedCrowdData = Data
     local Fade = { Start = tonumber(Start), From = tonumber(From), Target = tonumber(Target) }
     if self.CrowdMembers and Fade.Target == 1 and (self.PendingEntrance or (self.CrowdFade and self.CrowdFade.LocalEntrance and self.CrowdProgress > 0)) then
@@ -404,7 +362,6 @@ function Crowd:ReceiveBeginPlay()
 end
 
 function Crowd:ReceiveEndPlay(Reason)
-    StopIncomeText(self)
     StopTimer(self)
     if self.CrowdChanged then
         self.CrowdChanged:Remove(self.ApplyCrowdData, self)

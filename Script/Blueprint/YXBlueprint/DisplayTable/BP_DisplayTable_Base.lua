@@ -2,6 +2,14 @@
 ---@field Box UBoxComponent
 ---@field STCustomMesh USTCustomMeshComponent
 ---@field DefaultSceneRoot USceneComponent
+---@field LeftVisitCount integer
+---@field Left_01 UArrowComponent
+---@field Left_02 UArrowComponent
+---@field Left_03 UArrowComponent
+---@field RightVisitCount integer
+---@field Right_01 UArrowComponent
+---@field Right_02 UArrowComponent
+---@field Right_03 UArrowComponent
 --Edit Below--
 ---@type BP_DisplayTable_Base_C
 local BP_DisplayTable_Base = {}
@@ -66,6 +74,25 @@ end
 
 function BP_DisplayTable_Base:GetDisplayMesh()
     return self.STCustomMesh
+end
+
+function BP_DisplayTable_Base:GetVisitPoints()
+    if UGCGameSystem.IsServer() then return end
+    if self.VisitPoints then return self.VisitPoints end
+
+    local Points = {}
+    local function AddSide(Side, Count, Arrows)
+        for Index = 1, math.min(Count or 0, 3) do
+            local Arrow = Arrows[Index]
+            if UGCObjectUtility.IsObjectValid(Arrow) then
+                Points[#Points + 1] = { Side = Side, Index = Index, Arrow = Arrow }
+            end
+        end
+    end
+    AddSide("Left", self.LeftVisitCount, { self.Left_01, self.Left_02, self.Left_03 })
+    AddSide("Right", self.RightVisitCount, { self.Right_01, self.Right_02, self.Right_03 })
+    self.VisitPoints = Points
+    return Points
 end
 
 return BP_DisplayTable_Base

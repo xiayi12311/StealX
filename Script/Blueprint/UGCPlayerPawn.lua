@@ -1,4 +1,6 @@
 ---@class UGCPlayerPawn_C:BP_UGCPlayerPawn_C
+---@field YXRopeClimbingComponent YXRopeClimbingComponent_C
+---@field YXDumbbellTrainingComponent YXDumbbellTrainingComponent_C
 ---@field StealBlendSpace UBlendSpace
 ---@field ExtraAnimList ULuaMapHelper<FString, UAnimSequence>
 --Edit Below--

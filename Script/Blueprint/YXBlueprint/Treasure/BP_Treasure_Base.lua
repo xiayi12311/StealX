@@ -39,11 +39,55 @@ BP_Treasure_Base.MeshCache = {}
 
 local CoinItemID = 8310002
 local SettlementSeconds = 5
+local IncomeTextHeight = 220
+local IncomeTextScale = 1.0
+local IncomeTextColor = { R = 1, G = 0.65, B = 0.02, A = 1 }
+BP_Treasure_Base.IncomeTextData = ""
 
 -- Crowd 中心沿展物水平前向偏移的距离（厘米）
 local CrowdDistance = 300
 -- 在 Crowd 中心垂直向下探地，起点和终点分别高于、低于展物原点的距离（厘米）
 local CrowdTraceUp, CrowdTraceDown = 2000, 5000
+
+local function StopIncomeText(Actor)
+    if UGCGameSystem.IsServer() then return end
+    if Actor.IncomeTextTimer then
+        UGCTimerUtility.RemoveLuaTimer(Actor.IncomeTextTimer)
+        Actor.IncomeTextTimer = nil
+    end
+    if Actor.IncomeLabel then
+        Actor.IncomeLabel:Close()
+        Actor.IncomeLabel = nil
+    end
+end
+
+function BP_Treasure_Base:ApplyIncomeText(Data)
+    if UGCGameSystem.IsServer() then return end
+    StopIncomeText(self)
+    local Owner, Amount = (Data or ""):match("^(%d+):(%d+)$")
+    if not Owner then return end
+    local OwnerKey = tonumber(Owner)
+    local PC = UGCGameSystem.GetLocalPlayerController()
+    if not UGCObjectUtility.IsObjectValid(PC) or UGCGameSystem.GetPlayerKeyByPlayerController(PC) ~= OwnerKey then return end
+    local Text = "+" .. Amount .. "金币"
+    self.IncomeTextTimer = UGCTimerUtility.CreateLuaTimer(1, function()
+        if not UGCObjectUtility.IsObjectValid(self) or not self.IncomeTextTimer then return end
+        if not UGCObjectUtility.IsObjectValid(PC) or UGCGameSystem.GetPlayerKeyByPlayerController(PC) ~= OwnerKey then
+            StopIncomeText(self)
+            return
+        end
+        local Floats = PC.YXFloatTextComponent
+        if UGCObjectUtility.IsObjectValid(Floats) then
+            if self.IncomeLabel then self.IncomeLabel:Close() end
+            self.IncomeLabel = Floats:ShowFloatTextAt(self, IncomeTextHeight, Text, IncomeTextColor, IncomeTextScale)
+        end
+    end, true)
+end
+
+function BP_Treasure_Base:OnRep_IncomeTextData()
+    if UGCGameSystem.IsServer() then return end
+    if self.IncomeTextChanged then self.IncomeTextChanged:Broadcast(self.IncomeTextData) end
+end
 
 --- 引擎回调：按已同步过来的路径补一次网格（客户端初始复制不一定触发 OnRep，这里兜底）
 --- 执行端：双端可用
@@ -57,6 +101,10 @@ function BP_Treasure_Base:ReceiveBeginPlay()
     -- 缩放同理：初始复制不一定触发 OnRep，这里按已同步的值补一次
     self:RefreshPresentation()
     if not UGCGameSystem.IsServer() then
+        self.VisitTargetChanged = UGCDelegateUtility.CreateLuaDelegate()
+        self.IncomeTextChanged = UGCDelegateUtility.CreateLuaDelegate()
+        self.IncomeTextChanged:Add(self.ApplyIncomeText, self)
+        self:ApplyIncomeText(self.IncomeTextData)
         self:OnRep_DisplayTableName()
     end
 end
@@ -67,6 +115,15 @@ function BP_Treasure_Base:ReceiveEndPlay()
         self:ReleaseDisplay()
         self:RemoveCrowd(true)
     else
+        if self.VisitTargetChanged then
+            self.VisitTargetChanged:Broadcast(false, "")
+            self.VisitTargetChanged = nil
+        end
+        StopIncomeText(self)
+        if self.IncomeTextChanged then
+            self.IncomeTextChanged:Remove(self.ApplyIncomeText, self)
+            self.IncomeTextChanged = nil
+        end
         self:CancelDisplayCheck()
     end
     BP_Treasure_Base.SuperClass.ReceiveEndPlay(self)
@@ -77,7 +134,7 @@ end
 ---@return string 复制属性名列表
 function BP_Treasure_Base:GetReplicatedProperties()
     return "TreasureMeshPath", "TreasureScale", "TreasureState", "HolderKey",
-        "DisplayTableName"
+        "DisplayTableName", "IncomeTextData"
 end
 
 --- 声明本类可用的服务端 RPC（当前没有）
@@ -286,6 +343,7 @@ function BP_Treasure_Base:StartIncome()
     if Key <= 0 or self.CoinsPerSecond <= 0 or self.DisplayIncome then return end
     local Income = { OwnerKey = Key, Start = UGCGameSystem.GetTimeSeconds(self), Paid = 0 }
     self.DisplayIncome = Income
+    self.IncomeTextData = string.format("%d:%d", Key, self.CoinsPerSecond)
     Income.Timer = UGCTimerUtility.CreateLuaTimer(SettlementSeconds, function()
         if UGCObjectUtility.IsObjectValid(self) and self.DisplayIncome == Income and self:IsPlaced() then
             SettleIncome(self, Income)
@@ -298,6 +356,7 @@ function BP_Treasure_Base:StopIncome()
     local Income = self.DisplayIncome
     if not Income then return end
     self.DisplayIncome = nil
+    self.IncomeTextData = ""
     if Income.Timer then UGCTimerUtility.RemoveLuaTimer(Income.Timer) end
     SettleIncome(self, Income)
 end
@@ -334,7 +393,7 @@ function BP_Treasure_Base:SpawnCrowd(Table)
 
     local Facing = { Roll = 0, Pitch = 0, Yaw = Rot.Yaw + 90 }
     local Crowd = UGCGameSystem.UGCRequire("Script.Art.Room.Crowd")
-    self.CrowdActor = Crowd.SpawnCrowd(Position, Facing, Lineup, true, self:GetOwnerKey(), self.CoinsPerSecond)
+    self.CrowdActor = Crowd.SpawnCrowd(Position, Facing, Lineup, true)
 end
 
 function BP_Treasure_Base:RemoveCrowd(bImmediate)
@@ -369,6 +428,9 @@ end
 
 function BP_Treasure_Base:OnRep_TreasureState()
     if UGCGameSystem.IsServer() then return end
+    if self.VisitTargetChanged then
+        self.VisitTargetChanged:Broadcast(self:IsPlaced(), self.DisplayTableName)
+    end
     self:RefreshPresentation()
 end
 
@@ -397,6 +459,9 @@ function BP_Treasure_Base:OnRep_DisplayTableName()
     if UGCGameSystem.IsServer() then return end
     self:CancelDisplayCheck()
     local Name = self.DisplayTableName
+    if self.VisitTargetChanged then
+        self.VisitTargetChanged:Broadcast(self:IsPlaced(), Name)
+    end
     if Name and Name ~= "" then
         self.DisplayCheck = UGCTimerUtility.CreateLuaTimer(3, function()
             if not UGCObjectUtility.IsObjectValid(self) then return end
@@ -548,7 +613,6 @@ function BP_Treasure_Base:PlaceOnTable(Table, Top)
     self:RefreshPresentation()
     LogDisplay(self, Name)
     self:StartIncome()
-    self:SpawnCrowd(Table)
     return true
 end
 
