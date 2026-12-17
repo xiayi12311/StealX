@@ -20,7 +20,8 @@ function UGCGameState:GetNumberDisplayConfig()
     local UnitTable = self.NumberUnitTable
     if not UE.IsValid(UnitTable) then return end
     local Rows = UGCGameSystem.GetDataTableData(UnitTable)
-    if not Rows or not next(Rows) then return end
+    -- OE 返回的 TableStruct 由 pairs 枚举行，空表和无有效行都由 BuildUnits 判断。
+    if not Rows then return end
     local Units = BigNumber.BuildUnits(Rows)
     if not Units then return end
     self.NumberDisplayConfig = {
