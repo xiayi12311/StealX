@@ -4,7 +4,7 @@
 ---@field Widget UWidgetComponent
 ---@field StaticMesh UStaticMeshComponent
 ---@field DefaultSceneRoot USceneComponent
----@field EggTypeID int32
+---@field TypeID int32
 --Edit Below--
 local BP_OriginalTreasure_Base = {}
 
@@ -108,8 +108,8 @@ function BP_OriginalTreasure_Base:ReceiveBeginPlay()
     BP_OriginalTreasure_Base.SuperClass.ReceiveBeginPlay(self)
     if UGCGameSystem.IsServer() then
         self.Config = nil
-        -- EggTypeID 为 0 说明是运行时生成（点位生成后才写入类型），等 InitOriginalEggType 再读配置
-        if (tonumber(self.EggTypeID) or 0) > 0 then
+        -- TypeID 为 0 说明是运行时生成（点位生成后才写入类型），等 InitOriginalEggType 再读配置
+        if (tonumber(self.TypeID) or 0) > 0 then
             self:LoadConfig()
         end
         self:SetState(self.STATE_FREE)
@@ -194,17 +194,17 @@ function BP_OriginalTreasure_Base:LoadConfig(SavedScale, TypeID)
 
     local Index = GameData.GetTreasureIndex(self.TreasureTablePath)
     if not Index then return end
-    TypeID = tonumber(TypeID or self.EggTypeID)
+    TypeID = tonumber(TypeID or self.TypeID)
     local Config = Index.ByType[TypeID]
     if not Config then
-        ugcprint("[BP_OriginalTreasure_Base] 宝物表中未找到 EggTypeID=" .. tostring(TypeID))
+        ugcprint("[BP_OriginalTreasure_Base] 宝物表中未找到 TypeID=" .. tostring(TypeID))
         return false
     end
 
     -- 换抱时先确认新模型可用，失败则保留旧物品的类型、模型和大小。
     local bApplied = self:SetOriginalEggMeshPath(Config.MeshPath)
     if SavedScale and not bApplied then return false end
-    self.EggTypeID = TypeID
+    self.TypeID = TypeID
     self.Config = Config
     self:SetOriginalEggScale(SavedScale or self:RollTreasureScale())
     return true
@@ -226,15 +226,15 @@ function BP_OriginalTreasure_Base:RollTreasureScale()
 end
 
 --- 运行时生成的原始宝物用：先写入原始宝物类型 ID，再重新读一次表配置
---- 原始宝物的 BeginPlay 早于外部对 EggTypeID 的赋值，光靠 BeginPlay 里的 LoadConfig 读不到配置
+--- 原始宝物的 BeginPlay 早于外部对 TypeID 的赋值，光靠 BeginPlay 里的 LoadConfig 读不到配置
 --- 执行端：仅服务端
----@param EggTypeID number 原始宝物类型 ID（宝物表的 TypeID / ID）
-function BP_OriginalTreasure_Base:InitOriginalEggType(EggTypeID, SavedScale)
+---@param TypeID number 原始宝物类型 ID（宝物表的 TypeID / ID）
+function BP_OriginalTreasure_Base:InitOriginalEggType(TypeID, SavedScale)
     if not UGCGameSystem.IsServer() then
         return
     end
 
-    return self:LoadConfig(SavedScale, EggTypeID)
+    return self:LoadConfig(SavedScale, TypeID)
 end
 
 -- ⭐ 外观：按宝物表 MeshPath 换静态网格 ⭐
@@ -956,7 +956,7 @@ function BP_OriginalTreasure_Base:CalcIncubateTime()
 
     local BaseTime = self.Config and tonumber(self.Config.AuthenticateTime)
     if not BaseTime or BaseTime < 0 then
-        ugcprint("[BP_OriginalTreasure_Base] AuthenticateTime 无效，基础时间按 10 秒计算，EggTypeID=" .. tostring(self.EggTypeID))
+        ugcprint("[BP_OriginalTreasure_Base] AuthenticateTime 无效，基础时间按 10 秒计算，TypeID=" .. tostring(self.TypeID))
         BaseTime = 10
     end
 
@@ -990,7 +990,7 @@ function BP_OriginalTreasure_Base:FinishIncubate()
     -- 围观教授在鉴定完成时立即消失（原始宝物留在原地等主人来领）
     self:ClearIncubateProfessers()
     self:SetState(self.STATE_HATCHED)
-    ugcprint("[BP_OriginalTreasure_Base] 鉴定计时结束，等待玩家确认 EggTypeID=" .. tostring(self.EggTypeID)
+    ugcprint("[BP_OriginalTreasure_Base] 鉴定计时结束，等待玩家确认 TypeID=" .. tostring(self.TypeID)
         .. " OwnerKey=" .. tostring(self.IncubateOwnerKey))
 end
 
@@ -1020,7 +1020,7 @@ function BP_OriginalTreasure_Base:SpawnTreasure()
     end
 
     if self.Config == nil then
-        ugcprint("[BP_OriginalTreasure_Base] 没有原始宝物配置，无法生成宝物 EggTypeID=" .. tostring(self.EggTypeID))
+        ugcprint("[BP_OriginalTreasure_Base] 没有原始宝物配置，无法生成宝物 TypeID=" .. tostring(self.TypeID))
         return nil
     end
 
@@ -1040,7 +1040,7 @@ function BP_OriginalTreasure_Base:SpawnTreasure()
 
     local Treasure = UGCActorComponentUtility.SpawnActor(UGCGameSystem.GetGameState(), TreasureClass, Loc, SpawnRot, Vector.New(Scale, Scale, Scale), nil)
     if Treasure == nil then
-        ugcprint("[BP_OriginalTreasure_Base] 生成宝物失败 EggTypeID=" .. tostring(self.EggTypeID))
+        ugcprint("[BP_OriginalTreasure_Base] 生成宝物失败 TypeID=" .. tostring(self.TypeID))
         return nil
     end
 
@@ -1058,7 +1058,7 @@ function BP_OriginalTreasure_Base:SpawnTreasure()
     local TreasurePath = self.Config.TreasurePath
     if Treasure.SetTreasureMeshPath ~= nil then
         if TreasurePath == nil or tostring(TreasurePath) == "" then
-            ugcprint("[BP_OriginalTreasure_Base] 宝物表 TreasurePath 未配置，宝物保持蓝图默认网格 EggTypeID=" .. tostring(self.EggTypeID))
+            ugcprint("[BP_OriginalTreasure_Base] 宝物表 TreasurePath 未配置，宝物保持蓝图默认网格 TypeID=" .. tostring(self.TypeID))
         else
             Treasure:SetTreasureMeshPath(TreasurePath)
         end
@@ -1211,7 +1211,7 @@ function BP_OriginalTreasure_Base:FinishAuthenticationSequence()
 
     -- 先确认宝物能生成：生成失败就把视角与操作还回去，原始宝物留着可以重试
     if self:SpawnTreasure() == nil then
-        ugcprint("[BP_OriginalTreasure_Base] 生成宝物失败，原始宝物保留等待重试 EggTypeID=" .. tostring(self.EggTypeID))
+        ugcprint("[BP_OriginalTreasure_Base] 生成宝物失败，原始宝物保留等待重试 TypeID=" .. tostring(self.TypeID))
         self:ResetShowcase()
         return
     end

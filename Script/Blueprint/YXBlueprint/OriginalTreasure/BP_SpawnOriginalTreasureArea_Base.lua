@@ -7,7 +7,7 @@ local BP_SpawnOriginalTreasureArea_Base = {}
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 
 -- 原始宝物生成点位：按点位 AreaID 在宝物表里筛出同 AreaID 的行，按 DropWeight 加权随机抽取一种原始宝物，
--- 在点位位置生成对应的原始宝物（BP_OriginalTreasure_Base），并把宝物表的 TypeID 写进原始宝物的 EggTypeID。
+-- 在点位位置生成对应的原始宝物（BP_OriginalTreasure_Base），并把宝物表的 TypeID 写进原始宝物的 TypeID。
 -- 不在开局自动生成：只能由外部手动调用 SpawnOriginalEggByAreaID() 触发（GM 指令 SpawnOriginalEggArea，或玩法代码按需调用）。
 -- 刷新语义：同一轮调用中先生成新的，再清掉本点位上一轮留下的原始宝物，反复调用不会越叠越多。
 -- 放下规则：本点位生成的原始宝物，若在「AreaID 对应的区域」内被放下 → 传回原生成点；在区域外放下则留在原地。
@@ -115,7 +115,7 @@ function BP_SpawnOriginalTreasureArea_Base:SpawnOriginalEggByAreaID()
     self:ClearSpawnedOriginalEggs()
     self.SpawnedOriginalEggs = { OriginalEgg }
 
-    -- 原始宝物的 BeginPlay 早于这里，生成时 EggTypeID 还是 0，需要再初始化一次配置
+    -- 原始宝物的 BeginPlay 早于这里，生成时 TypeID 还是 0，需要再初始化一次配置
     OriginalEgg:InitOriginalEggType(TypeID)
 
     -- 记录出生信息（仅服务端，不需要同步）：放下时若在对应区域内，原始宝物会传回这个位置

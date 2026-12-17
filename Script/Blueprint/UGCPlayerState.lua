@@ -300,7 +300,7 @@ function UGCPlayerState:ConsumeBagTreasure(Egg)
         or not Egg:IsHeld() or not Egg:IsHeldByKey(UGCGameSystem.GetPlayerKeyByPlayerState(self))
         or Egg.BagController ~= UGCGameSystem.GetPlayerControllerByPlayerState(self) then return false end
     local Entry = self.OriginalTreasureBag and self.OriginalTreasureBag[Egg.BagSlot]
-    if not Entry or Entry.TypeID ~= Egg.EggTypeID or Entry.Scale ~= Egg.OriginalEggScale then return false end
+    if not Entry or Entry.TypeID ~= Egg.TypeID or Entry.Scale ~= Egg.OriginalEggScale then return false end
     local Items = {}
     for i, Item in ipairs(self.OriginalTreasureBag) do
         if i ~= Egg.BagSlot then Items[#Items + 1] = Item end
@@ -317,9 +317,9 @@ function UGCPlayerState:StoreRawTreasure(Egg)
     if not self.bArchiveInited or not self.OriginalTreasureBag or not UE.IsValid(Egg)
         or Egg.BagSlot or Egg.bStoredInBag or not Egg:IsHeld()
         or not Egg:IsHeldByKey(UGCGameSystem.GetPlayerKeyByPlayerState(self)) then return false end
-    local Entry = UGCPlayerState.MakeRawTreasure(Egg.EggTypeID, Egg.OriginalEggScale)
+    local Entry = UGCPlayerState.MakeRawTreasure(Egg.TypeID, Egg.OriginalEggScale)
     if not Entry or not Egg.Config or tonumber(Egg.Config.TypeID or Egg.Config.ID) ~= Entry.TypeID then
-        ugcprint("[UGCPlayerState] 原始宝物数据无效 TypeID=" .. tostring(Egg.EggTypeID)
+        ugcprint("[UGCPlayerState] 原始宝物数据无效 TypeID=" .. tostring(Egg.TypeID)
             .. " Scale=" .. tostring(Egg.OriginalEggScale))
         return false
     end
