@@ -74,6 +74,7 @@ BP_Egg_Base.RandBiasExp = 2.0
 -- 放下时蛋相对“角色脚下地面”的额外抬高：0 = 蛋原点贴地；
 -- 若蛋模型的网格原点不在底部（放地上会陷进地面或仍略悬空），微调此值即可
 BP_Egg_Base.DropGroundOffsetZ = 0
+BP_Egg_Base.CarryOffsetZ = 100
 
 -- 复制属性（服务端与客户端都需要初始值）
 BP_Egg_Base.EggState = BP_Egg_Base.STATE_FREE
@@ -130,9 +131,8 @@ function BP_Egg_Base:ReceiveBeginPlay()
         self:ApplyEggMesh(self.EggMeshPath)
         self:ApplyEggScale(self.EggScale)
         local Holder = tonumber(self.HolderKey) or 0
-        if Holder > 0 then
-            self.LastHolderKey = Holder
-            self:ApplyHeldMesh(Holder)
+        if Holder > 0 and self.LastHolderKey ~= Holder then
+            self:OnRep_HolderKey()
         end
     end
 
@@ -726,22 +726,8 @@ function BP_Egg_Base:TickIncubateWidget(DeltaTime)
     self:RefreshProgressWidget(self.ClientIncubateRemain, tonumber(self.IncubateTime) or 0)
 end
 
-function BP_Egg_Base:ApplyHeldMesh(HolderKey)
-    if UGCGameSystem.IsServer() then return end
-    local Pawn = HolderKey > 0 and UGCGameSystem.GetPlayerPawnByPlayerKey(HolderKey) or nil
-    local Previous = self.HandPawn
-    if UE.IsValid(Previous) and Previous.HandEgg and Previous.HandEgg.Egg == self then
-        if Previous == Pawn then return end
-        Previous:RestoreHandEgg()
-    end
-    if UE.IsValid(Pawn) then
-        Pawn:AttachEggToHand(self, true)
-    end
-end
-
 function BP_Egg_Base:NotifyHolderKeyChanged(NewHolderKey, PreviousHolderKey)
     UGCGenericMessageSystem.BroadcastUserDefinedGlobalMessage("YX.Egg.HolderKeyChanged", NewHolderKey, PreviousHolderKey)
-    if not UGCGameSystem.IsServer() then self:ApplyHeldMesh(NewHolderKey) end
 end
 -- ⭐ 拾取/放下（仅服务端） ⭐
 -- 在写入实际持有者后，通知涉及的两个玩家重新读取宝物持有状态。
@@ -786,9 +772,18 @@ function BP_Egg_Base:PickUpByPawn(Pawn)
         return false
     end
 
-    -- DS 只同步根组件跟随，骨骼插槽仅客户端可用。
+    -- 与宝物一致，先移到角色头顶，再保持世界变换附着。
+    local Pos = UGCActorComponentUtility.GetActorLocation(Pawn)
+    local OldPos = UGCActorComponentUtility.GetActorLocation(self)
+    if not Pos or not OldPos then return false end
+    UGCActorComponentUtility.SetActorLocation(self, Vector.New(Pos.X, Pos.Y, Pos.Z + self.CarryOffsetZ))
     local Keep = EAttachmentRule.KeepWorld
-    UGCActorComponentUtility.AttachToActor(self, Pawn, EAttachmentRule.SnapToTarget, Keep, Keep, "")
+    UGCActorComponentUtility.AttachToActor(self, Pawn, Keep, Keep, Keep, "")
+    if self:GetAttachParentActor() ~= Pawn then
+        UGCActorComponentUtility.SetActorLocation(self, OldPos)
+        ugcprint("[BP_Egg_Base] 抱起失败，未附着到角色 PlayerKey=" .. tostring(HolderKey))
+        return false
+    end
 
     self:SetHolderKey(HolderKey)
     self:SetState(self.STATE_HELD)

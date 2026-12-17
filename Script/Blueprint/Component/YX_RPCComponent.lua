@@ -168,7 +168,14 @@ function YX_RPCComponent:S2C_EggHoldAnim(Key, PlayerKey)
         Pawn:StopEggHoldAnim()
         return
     end
-    Pawn:StartEggHoldAnim(Key)
+    local Egg
+    if Key == "EggPutDown" then
+        local PC = UGCGameSystem.GetLocalPlayerController()
+        if UE.IsValid(PC) and UE.IsValid(PC.YXEggComponent) then
+            Egg = PC.YXEggComponent:FindHeldEggByKey(PlayerKey)
+        end
+    end
+    Pawn:StartEggHoldAnim(Key, Egg)
 end
 
 function YX_RPCComponent:RequestEggHoldAction(Pawn, State)

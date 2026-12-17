@@ -297,16 +297,14 @@ function UGCPlayerPawn:OnEggHolderChanged(_, NewHolderKey, PreviousHolderKey)
         IsNewHolder = New > 0 and UGCGameSystem.GetPlayerPawnByPlayerKey(New) == self
         IsPrevHolder = Prev > 0 and UGCGameSystem.GetPlayerPawnByPlayerKey(Prev) == self
     end
-    local Hand = self.HandEgg
-    if Hand and not Hand.Carrying and UE.IsValid(Hand.Egg) and Hand.Egg:IsOccupied() then
-        if IsNewHolder and Hand.Egg:IsHeldByKey(New) then
-            -- 保留原父组件和变换，放下时才真正解除挂接。
-            Hand.Carrying = true
-        else
+    if not IsNewHolder and not IsPrevHolder then
+        -- 其他玩家抢先拾取时，也要结束本地的临时挂接。
+        local Hand = self.HandEgg
+        if Hand and not Hand.bPuttingDown and UE.IsValid(Hand.Egg) and Hand.Egg:IsOccupied() then
             self:StopEggHoldAnim()
         end
+        return
     end
-    if not IsNewHolder and not IsPrevHolder then return end
     self.bCarryingEgg = IsNewHolder
     if self.EggHoldAnim then
         self:StopEggHoldAnim()
@@ -349,16 +347,18 @@ local function LogEggAttachment(Stage, Model, Parent, Socket, Result)
 end
 
 -- 只移动模型，蛋的根组件仍留在服务端同步的位置。
-function UGCPlayerPawn:AttachEggToHand(Egg, Carrying)
+function UGCPlayerPawn:AttachEggToHand(Egg, bPuttingDown)
     if UGCGameSystem.IsServer() then return end
     if not UE.IsValid(Egg) or not UE.IsValid(Egg.StaticMesh) then
         ugcprint("[EggAttach] 跳过挂接：蛋或 StaticMesh 无效")
         return
     end
-    if not UE.IsValid(self.Mesh) then return end
-    if self.HandEgg then
-        if not Carrying then return end
-        self:RestoreHandEgg()
+    if not UE.IsValid(self.Mesh) or self.HandEgg then return end
+    if bPuttingDown then
+        local HolderKey = tonumber(Egg.HolderKey) or 0
+        if HolderKey <= 0 or UGCGameSystem.GetPlayerPawnByPlayerKey(HolderKey) ~= self then return end
+    elseif Egg:IsOccupied() then
+        return
     end
     local Model = Egg.StaticMesh
     local Parent = Model:GetAttachParent()
@@ -376,7 +376,7 @@ function UGCPlayerPawn:AttachEggToHand(Egg, Carrying)
     LogEggAttachment("挂接", Model, self.Mesh, EggHandSocket, Attached)
     if Attached then
         Egg.HandPawn = self
-        self.HandEgg = {Egg = Egg, Carrying = Carrying, Model = Model, Parent = Parent, Socket = Socket, Transform = Transform,
+        self.HandEgg = {Egg = Egg, bPuttingDown = bPuttingDown, Model = Model, Parent = Parent, Socket = Socket, Transform = Transform,
             AbsoluteRotation = Absolute == true or Absolute == 1}
         SetEggAbsoluteRotation(Model, true)
         Model:K2_SetWorldRotation(UGCMathUtility.MakeRotator(0, 0, 0), false, nil, true)
@@ -391,7 +391,7 @@ function UGCPlayerPawn:ClearEggHoldVisual()
         UGCTimerUtility.RemoveLuaTimer(self.RemoteEggTimer)
         self.RemoteEggTimer = nil
     end
-    if self.HandEgg and not self.HandEgg.Carrying then self:RestoreHandEgg() end
+    if self.HandEgg then self:RestoreHandEgg() end
 end
 
 function UGCPlayerPawn:RestoreHandEgg()
@@ -439,7 +439,10 @@ function UGCPlayerPawn:StartEggHoldAnim(Key, Egg)
     self.CarryAnimOn = false
     self.Mesh:PlayAnimation(Anim, false)
     self.Mesh:SetPlayRate(1)
-    if Key == "EggPickUp" and Egg then self:AttachEggToHand(Egg) end
+    -- 仅在拾取和放下动画期间让模型跟手，结束或取消后恢复到蛋的根组件。
+    if Egg and (Key == "EggPickUp" or Key == "EggPutDown") then
+        self:AttachEggToHand(Egg, Key == "EggPutDown")
+    end
     -- 远端停止消息可能丢失，动画结束时自行还原。
     if self ~= UGCGameSystem.GetLocalPlayerPawn() then
         self.RemoteEggTimer = UGCTimerUtility.CreateLuaTimer(Duration, function()
