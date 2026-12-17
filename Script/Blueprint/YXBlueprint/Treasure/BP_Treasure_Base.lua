@@ -2,12 +2,12 @@
 ---@field StaticMesh UStaticMeshComponent
 ---@field DefaultSceneRoot USceneComponent
 --Edit Below--
--- 孵化产出的宝物：类固定就是本蓝图，外观网格在生成时由外部（蛋表 TreasurePath）指定。
+-- 鉴定后生成的宝物：类固定就是本蓝图，外观网格在生成时由外部（宝物表 TreasurePath）指定。
 -- 换网格（SetStaticMesh）不参与网络复制，所以路径本身走复制属性 TreasureMeshPath：
 -- 服务端写入路径并在本端先换好，客户端在 OnRep_TreasureMeshPath 里各自换一次。
 local BP_Treasure_Base = {}
 
--- 归属玩家 Key（孵化主人，0 = 未知）：仅服务端写入，不参与复制
+-- 归属玩家 Key（鉴定者，0 = 未知）：仅服务端写入，不参与复制
 BP_Treasure_Base.OwnerKey = 0
 BP_Treasure_Base.CrowdID = 0
 BP_Treasure_Base.CoinsPerSecond = 0
@@ -15,11 +15,11 @@ BP_Treasure_Base.CoinsPerSecond = 0
 -- 外观网格路径（复制属性）
 BP_Treasure_Base.TreasureMeshPath = ""
 
--- 外观缩放（来自蛋表 Scale，XYZ 统一）：Actor 缩放不参与网络复制，
+-- 外观缩放（继承原始宝物的随机尺寸，XYZ 统一）：Actor 缩放不参与网络复制，
 -- 数值走复制属性，客户端在 OnRep_TreasureScale 里各自应用
 BP_Treasure_Base.TreasureScale = 1
 
--- 携带状态：产物只有两种去处——被玩家抱着、摆在展台上（不能随手放下）
+-- 携带状态：宝物只有两种去处——被玩家抱着、摆在展台上（不能随手放下）
 BP_Treasure_Base.STATE_FREE = 0
 BP_Treasure_Base.STATE_HELD = 1
 BP_Treasure_Base.STATE_PLACED = 2
@@ -87,13 +87,13 @@ function BP_Treasure_Base:GetAvailableServerRPCs()
 end
 
 -- ⭐ 外观：按外部传入的路径换静态网格 ⭐
--- 蛋表里的路径可能是三种写法，统一在这里规范化：
+-- 宝物表里的路径可能是三种写法，统一在这里规范化：
 --   1) '/Game/Arts_Timeliness/.../CG013_2th_chicken_01.CG013_2th_chicken_01'（编辑器复制出来的引用，带引号）
 --   2) /Game/...（和平精英目录资源，原样使用）
 --   3) Asset/Mesh/X/X.X（项目习惯的相对路径，补工程前缀）
 
--- 蛋表旧路径修正：宝物网格已从 Asset/Mesh/Ding 迁到 Asset/Art/Treasure/Ding（对象名大小写也不同），
--- 表里仍写旧路径时按映射改到现有资源；蛋表更新后可删掉这张表
+-- 宝物表旧路径修正：宝物网格已从 Asset/Mesh/Ding 迁到 Asset/Art/Treasure/Ding（对象名大小写也不同），
+-- 表里仍写旧路径时按映射改到现有资源；宝物表更新后可删掉这张表
 local LegacyAssetPathMap = {
     ["Asset/Mesh/Ding/DIng_2.Ding_2"] = "Asset/Art/Treasure/Ding/Ding_2.Ding_2",
     ["Asset/Mesh/Ding/Ding_original.Ding_original"] = "Asset/Art/Treasure/Ding/Ding_original.Ding_original",
@@ -197,7 +197,7 @@ function BP_Treasure_Base:OnRep_TreasureMeshPath()
     self:RefreshPresentation()
 end
 
--- ⭐ 外观缩放：按蛋表 Scale 做 XYZ 统一缩放 ⭐
+-- ⭐ 外观缩放：沿用原始宝物的 XYZ 统一缩放 ⭐
 
 --- 写入缩放值并立即在本端生效；没配或填了 0/负数按 1（缩放 0 会让宝物隐形、碰撞退化）
 --- 执行端：仅服务端
@@ -246,7 +246,7 @@ function BP_Treasure_Base:GetOwnerKey()
 end
 
 -- ⭐ 携带 / 陈列（状态由服务端推进，走复制属性同步）⭐
--- 产物不能随手放下：唯一的去处是展台（交互按钮「展示」）
+-- 宝物不能随手放下：唯一的去处是展台（交互按钮「展示」）
 
 function BP_Treasure_Base:IsHeld()
     return self.TreasureState == self.STATE_HELD
@@ -438,7 +438,7 @@ function BP_Treasure_Base:ReleaseCarryPose()
     end
 end
 
--- 孵化完成直接抱起，展台取回则必须与当前占用者一致。
+-- 鉴定完成直接抱起，展台取回则必须与当前占用者一致。
 function BP_Treasure_Base:PickUpByPawn(Pawn, Table)
     if not UGCGameSystem.IsServer() then return false end
     if not Pawn or not UGCObjectUtility.IsObjectValid(Pawn) or self:IsHeld() then return false end

@@ -235,9 +235,9 @@ function BP_NewPlayerGuide:FindTreasure(pawn,excluded)
     local best,dist
     for _,spawn in ipairs(self.Spawns) do
         if UE.IsValid(spawn) then
-            for _,egg in ipairs(spawn.SpawnedEggs or {}) do
-                if egg ~= excluded and UE.IsValid(egg) and egg:IsFree() and not egg:IsOccupied() then
-                    local p = egg:K2_GetActorLocation()
+            for _,originalEgg in ipairs(spawn.SpawnedOriginalEggs or {}) do
+                if originalEgg ~= excluded and UE.IsValid(originalEgg) and originalEgg:IsFree() and not originalEgg:IsOccupied() then
+                    local p = originalEgg:K2_GetActorLocation()
                     local d = (p.X-origin.X)^2+(p.Y-origin.Y)^2+(p.Z-origin.Z)^2
                     if not dist or d<dist then best,dist = p,d end
                 end
@@ -278,8 +278,8 @@ function BP_NewPlayerGuide:RefreshPlayer(s,excluded)
     if not UGCGameSystem.IsServer() then return end
     if not s.bReady or not UE.IsValid(s.ctrl) then return end
     local pawn = UGCGameSystem.GetPlayerPawnByPlayerController(s.ctrl)
-    local bHeld = UE.IsValid(s.egg) and s.egg:IsHeldByKey(s.key) and s.egg:IsHeld()
-    if not bHeld then s.egg = nil end
+    local bHeld = UE.IsValid(s.originalEgg) and s.originalEgg:IsHeldByKey(s.key) and s.originalEgg:IsHeld()
+    if not bHeld then s.originalEgg = nil end
     if not UE.IsValid(pawn) then self:Publish(s) return end
     if s.step == 0 and (s.bEntered or bHeld) then
         s.step = self.TreasureRoute:IsWorldGuideCompleted(pawn) and 2 or 1
@@ -313,7 +313,7 @@ end
 function BP_NewPlayerGuide:Finish(s,rope)
     if not UGCGameSystem.IsServer() then return end
     if not s or s.step ~= 2 or not s.backRun or not UE.IsValid(s.ctrl) or not UE.IsValid(s.ps) or not UE.IsValid(rope)
-        or not UE.IsValid(s.egg) or not s.egg:IsHeldByKey(s.key) or not s.egg:IsHeld()
+        or not UE.IsValid(s.originalEgg) or not s.originalEgg:IsHeldByKey(s.key) or not s.originalEgg:IsHeld()
         or not Rope.BelongsToTerrain(rope,self.TargetTerrain) then return end
     local pawn = UGCGameSystem.GetPlayerPawnByPlayerController(s.ctrl)
     if not self.ReturnRoute:CompleteWorldGuide(pawn,s.backRun) then return end
@@ -343,17 +343,17 @@ function BP_NewPlayerGuide:OnGuideEvent(kind,actor,key)
         if kind == "rope" and s and not s.serial then s.serial = serial end
         for _,other in pairs(self.Players) do
             if kind == "removed" and other.serial == serial then other.serial = nil end
-            if other.step == 2 and other.egg and (not other.serial or other == s) then self:RefreshPlayer(other) end
+            if other.step == 2 and other.originalEgg and (not other.serial or other == s) then self:RefreshPlayer(other) end
         end
-    elseif kind == "egg" or kind == "lost" then
+    elseif kind == "originalEgg" or kind == "lost" then
         -- EndPlay 时宝物可能已失效，销毁通知单独传入生成点。
-        local spawn = kind == "lost" and key or (UE.IsValid(actor) and actor.EggSpawnArea)
+        local spawn = kind == "lost" and key or (UE.IsValid(actor) and actor.OriginalEggSpawnArea)
         if not self:MatchesSpawn(spawn) then return end
-        if kind == "egg" and s and actor:IsHeldByKey(key) then s.egg = actor end
+        if kind == "originalEgg" and s and actor:IsHeldByKey(key) then s.originalEgg = actor end
         -- 同一个生成点可能有多名新手在找。被拿走或刷新时同步撤下旧目标。
         for _,other in pairs(self.Players) do
-            if other.step == 1 or other.egg == actor or other == s then
-                if kind == "lost" and other.egg == actor then other.egg = nil end
+            if other.step == 1 or other.originalEgg == actor or other == s then
+                if kind == "lost" and other.originalEgg == actor then other.originalEgg = nil end
                 self:RefreshPlayer(other,kind == "lost" and actor or nil)
             end
         end

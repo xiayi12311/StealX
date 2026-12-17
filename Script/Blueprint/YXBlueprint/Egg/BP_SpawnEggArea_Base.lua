@@ -3,163 +3,67 @@
 ---@field DefaultSceneRoot USceneComponent
 ---@field AreaID int32
 --Edit Below--
--- 蛋生成点位：按点位 AreaID 在蛋表里筛出同 AreaID 的行，按 DropWeight 加权随机挑一个蛋种，
--- 在点位位置生成对应的宠物蛋（BP_Egg_Base），并把蛋表的 TypeID 写进蛋的 EggTypeID。
--- 不在开局自动生成：只能由外部手动调用 SpawnEggByAreaID() 触发（GM 指令 SpawnEggArea，或玩法代码按需调用）。
--- 刷新语义：同一轮调用中先生成新的，再清掉本点位上一轮留下的蛋，反复调用不会越叠越多。
--- 放下规则：本点位生成的蛋，若在「AreaID 对应的区域」内被放下 → 传回原生成点；在区域外放下则留在原地。
 local BP_SpawnEggArea_Base = {}
+local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
+
+-- 原始宝物生成点位：按点位 AreaID 在宝物表里筛出同 AreaID 的行，按 DropWeight 加权随机抽取一种原始宝物，
+-- 在点位位置生成对应的原始宝物（BP_Egg_Base），并把宝物表的 TypeID 写进原始宝物的 EggTypeID。
+-- 不在开局自动生成：只能由外部手动调用 SpawnOriginalEggByAreaID() 触发（GM 指令 SpawnOriginalEggArea，或玩法代码按需调用）。
+-- 刷新语义：同一轮调用中先生成新的，再清掉本点位上一轮留下的原始宝物，反复调用不会越叠越多。
+-- 放下规则：本点位生成的原始宝物，若在「AreaID 对应的区域」内被放下 → 传回原生成点；在区域外放下则留在原地。
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
 
--- 蛋表路径（与 BP_Egg_Base 共用同一张表）
-BP_SpawnEggArea_Base.EggTablePath = 'Asset/Data/Table/YX_EggTable.YX_EggTable'
+-- 宝物表路径（与 BP_Egg_Base 共用同一张表）
+BP_SpawnEggArea_Base.TreasureTablePath = 'Asset/Data/Table/YX_TreasureTable.YX_TreasureTable'
 
--- 蛋蓝图类路径（运行时生成用；改蛋蓝图位置时同步改这里）
-BP_SpawnEggArea_Base.EggClassPath = 'Asset/Blueprint/YXBlueprint/Egg/BP_Egg_Base.BP_Egg_Base_C'
+-- 原始宝物蓝图类路径（运行时生成用；改原始宝物蓝图位置时同步改这里）
+BP_SpawnEggArea_Base.OriginalEggClassPath = 'Asset/Blueprint/YXBlueprint/Egg/BP_Egg_Base.BP_Egg_Base_C'
 
--- 区域蓝图类路径：判断蛋的落点是否在「AreaID 对应的区域」内
+-- 区域蓝图类路径：判断原始宝物的落点是否在「AreaID 对应的区域」内
 BP_SpawnEggArea_Base.AreaClassPath = 'Asset/Blueprint/YXBlueprint/Area/BP_Area_Base.BP_Area_Base_C'
 
 -- 生成位置相对点位原点的 Z 偏移：点位贴地摆放时保持 0；
--- 蛋模型原点不在底部（会陷地或悬空）时微调此值
+-- 原始宝物模型原点不在底部（会陷地或悬空）时微调此值
 BP_SpawnEggArea_Base.SpawnOffsetZ = 0
 
--- 蛋表的进程内缓存：一次批量生成里多个点位只读一次表
-BP_SpawnEggArea_Base.EggTableCache = nil
-BP_SpawnEggArea_Base.EggTableLoaded = false
-
--- ⭐ 表数据 ⭐
---- 蛋表（按行取用；注意字段 ID 在结构体里已改名为 TypeID，读的时候两种都兼容）
---- 表数据进程内只读，加载一次后缓存
---- 执行端：双端可用
----@return table|nil 蛋表数据，加载失败返回 nil
-function BP_SpawnEggArea_Base:GetEggTable()
-    if BP_SpawnEggArea_Base.EggTableLoaded then
-        return BP_SpawnEggArea_Base.EggTableCache
-    end
-
-    BP_SpawnEggArea_Base.EggTableLoaded = true
-    BP_SpawnEggArea_Base.EggTableCache = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(self.EggTablePath))
-    if BP_SpawnEggArea_Base.EggTableCache == nil then
-        ugcprint("[BP_SpawnEggArea_Base] 加载蛋表失败: " .. self.EggTablePath)
-    end
-
-    return BP_SpawnEggArea_Base.EggTableCache
-end
-
---- 取该点位 AreaID 对应的候选行：AreaID 相等且 DropWeight > 0
---- 执行端：仅服务端（生成链路内部调用）
----@return table|nil 候选行列表，无匹配返回 nil
-function BP_SpawnEggArea_Base:GetCandidateRows()
-    local AreaID = tonumber(self.AreaID) or 0
-    if AreaID <= 0 then
-        ugcprint("[BP_SpawnEggArea_Base] AreaID 未配置（=0），跳过生成")
-        return nil
-    end
-
-    local TableData = self:GetEggTable()
-    if TableData == nil then
-        return nil
-    end
-
-    local Candidates = {}
-    local AreaMatched, TotalRows = 0, 0
-    for _, Row in pairs(TableData) do
-        TotalRows = TotalRows + 1
-        if tonumber(Row.AreaID) == AreaID then
-            AreaMatched = AreaMatched + 1
-            if (tonumber(Row.DropWeight) or 0) > 0 then
-                table.insert(Candidates, Row)
-            end
-        end
-    end
-
-    if #Candidates == 0 then
-        -- 分开报：是表里根本没有这个 AreaID，还是行匹配上了但权重没填
-        if AreaMatched == 0 then
-            ugcprint("[BP_SpawnEggArea_Base] 蛋表(共 " .. TotalRows .. " 行)里没有 AreaID=" .. AreaID .. " 的行")
-        else
-            ugcprint("[BP_SpawnEggArea_Base] 蛋表里 AreaID=" .. AreaID .. " 有 " .. AreaMatched .. " 行，但 DropWeight 全为 0")
-        end
-        return nil
-    end
-
-    return Candidates
-end
-
---- 在候选行里按 DropWeight 加权随机挑一行（权重越大越容易出）
---- 执行端：仅服务端
----@param Candidates table 候选行列表（由 GetCandidateRows 提供）
----@return table 选中的蛋表行
-function BP_SpawnEggArea_Base:PickRowByWeight(Candidates)
-    local Total = 0
-    for _, Row in ipairs(Candidates) do
-        Total = Total + (tonumber(Row.DropWeight) or 0)
-    end
-
-    -- 权重全为 0 时（理论上已被过滤掉）兜底取第一行，避免一个蛋都不生成
-    if Total <= 0 then
-        return Candidates[1]
-    end
-
-    local R = UGCMathUtility.RandomFloat() * Total
-    local Acc = 0
-    for _, Row in ipairs(Candidates) do
-        Acc = Acc + (tonumber(Row.DropWeight) or 0)
-        if R < Acc then
-            return Row
-        end
-    end
-
-    return Candidates[#Candidates]
-end
-
---- 蛋蓝图类（缓存一次，避免每次生成都 LoadClass）
+--- 原始宝物蓝图类（缓存一次，避免每次生成都 LoadClass）
 --- 执行端：双端可用
 ---@return UClass|nil 加载失败返回 nil
-function BP_SpawnEggArea_Base:GetEggClass()
-    if self.EggClass ~= nil then
-        return self.EggClass
+function BP_SpawnEggArea_Base:GetOriginalEggClass()
+    if self.OriginalEggClass ~= nil then
+        return self.OriginalEggClass
     end
 
-    self.EggClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(self.EggClassPath))
-    if self.EggClass == nil then
-        ugcprint("[BP_SpawnEggArea_Base] 加载蛋类失败: " .. self.EggClassPath)
+    self.OriginalEggClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(self.OriginalEggClassPath))
+    if self.OriginalEggClass == nil then
+        ugcprint("[BP_SpawnEggArea_Base] 加载原始宝物类失败: " .. self.OriginalEggClassPath)
     end
 
-    return self.EggClass
-end
-
---- 行里的蛋种 ID：结构体字段已由 ID 改名为 TypeID，两个名字都读，谁有值用谁
---- 执行端：双端可用（静态函数）
----@param Row table 蛋表行
----@return number 蛋种 ID，读不到返回 0
-function BP_SpawnEggArea_Base.GetRowTypeID(Row)
-    return tonumber(Row.TypeID) or tonumber(Row.ID) or 0
+    return self.OriginalEggClass
 end
 
 -- ⭐ 刷新清理 ⭐
---- 清掉本点位上一轮生成的蛋，让「再生成一次」是刷新而不是叠加
---- 只销毁还在点位上的蛋（Free 状态）；已被玩家拾取 / 正在孵化的蛋不销毁——
---- 蛋的状态就是唯一真相，删掉会让玩家手里的蛋凭空消失。这类蛋顺带放弃跟踪
---- 只跟踪本源自己生成的蛋，关卡里手摆的蛋不受影响
+--- 清掉本点位上一轮生成的原始宝物，让「再生成一次」是刷新而不是叠加
+--- 只销毁还在点位上的原始宝物（Free 状态）；已被玩家拾取 / 正在鉴定的原始宝物不销毁——
+--- 原始宝物的状态就是唯一真相，删掉会让玩家手里的原始宝物凭空消失。这类原始宝物顺带放弃跟踪
+--- 只跟踪本源自己生成的原始宝物，关卡里手摆的原始宝物不受影响
 --- 执行端：仅服务端
----@return number 实际清理掉的蛋数量
-function BP_SpawnEggArea_Base:ClearSpawnedEggs()
-    local EggList = self.SpawnedEggs
-    self.SpawnedEggs = {}
-    if EggList == nil then
+---@return number 实际清理掉的原始宝物数量
+function BP_SpawnEggArea_Base:ClearSpawnedOriginalEggs()
+    local OriginalEggList = self.SpawnedOriginalEggs
+    self.SpawnedOriginalEggs = {}
+    if OriginalEggList == nil then
         return 0
     end
 
     local Cleared = 0
-    for _, Egg in ipairs(EggList) do
-        if UGCObjectUtility.IsObjectValid(Egg) then
-            if Egg:IsFree() then
-                UGCActorComponentUtility.DestroyActor(Egg)
+    for _, OriginalEgg in ipairs(OriginalEggList) do
+        if UGCObjectUtility.IsObjectValid(OriginalEgg) then
+            if OriginalEgg:IsFree() then
+                UGCActorComponentUtility.DestroyActor(OriginalEgg)
                 Cleared = Cleared + 1
             else
-                ugcprint("[BP_SpawnEggArea_Base] 上一轮的蛋已被拾取/孵化中，保留不清理，AreaID=" .. tostring(self.AreaID))
+                ugcprint("[BP_SpawnEggArea_Base] 上一轮的原始宝物已被拾取/鉴定中，保留不清理，AreaID=" .. tostring(self.AreaID))
             end
         end
     end
@@ -168,29 +72,27 @@ function BP_SpawnEggArea_Base:ClearSpawnedEggs()
 end
 
 -- ⭐ 生成（仅服务端）⭐
---- 按点位 AreaID 加权随机选一个蛋种，在点位位置生成一个蛋
---- 刷新语义：生成成功后清掉本点位上一轮留下的蛋（详见 ClearSpawnedEggs）
+--- 按点位 AreaID 加权随机选取一种原始宝物，在点位位置生成一件原始宝物
+--- 刷新语义：生成成功后清掉本点位上一轮留下的原始宝物（详见 ClearSpawnedOriginalEggs）
 --- 执行端：仅服务端
----@return BP_Egg_Base|nil 生成的蛋，失败返回 nil
-function BP_SpawnEggArea_Base:SpawnEggByAreaID()
+---@return BP_Egg_Base|nil 生成的原始宝物，失败返回 nil
+function BP_SpawnEggArea_Base:SpawnOriginalEggByAreaID()
     if not UGCGameSystem.IsServer() then
         return nil
     end
 
-    local Candidates = self:GetCandidateRows()
-    if Candidates == nil then
+    local AreaID = tonumber(self.AreaID) or 0
+    local Index = GameData.GetTreasureIndex(self.TreasureTablePath)
+    if not Index then return nil end
+    local Entry = GameData.PickTreasureEntry(Index.ByArea[AreaID])
+    if not Entry then
+        ugcprint("[BP_SpawnEggArea_Base] 无有效宝物或正刷新权重，AreaID=" .. tostring(AreaID))
         return nil
     end
+    local TypeID, Row = Entry.TypeID, Entry.Row
 
-    local Row = self:PickRowByWeight(Candidates)
-    local TypeID = BP_SpawnEggArea_Base.GetRowTypeID(Row)
-    if TypeID <= 0 then
-        ugcprint("[BP_SpawnEggArea_Base] 蛋表行的 TypeID/ID 无效，跳过生成，AreaID=" .. tostring(self.AreaID))
-        return nil
-    end
-
-    local EggClass = self:GetEggClass()
-    if EggClass == nil then
+    local OriginalEggClass = self:GetOriginalEggClass()
+    if OriginalEggClass == nil then
         return nil
     end
 
@@ -203,61 +105,61 @@ function BP_SpawnEggArea_Base:SpawnEggByAreaID()
 
     local SpawnLoc = Vector.New(Loc.X, Loc.Y, Loc.Z + (tonumber(self.SpawnOffsetZ) or 0))
     local SpawnRot = Rot or Rotator.New(0, 0, 0)
-    local Egg = UGCActorComponentUtility.SpawnActor(self, EggClass, SpawnLoc, SpawnRot, Vector.New(1, 1, 1), nil)
-    if Egg == nil then
-        ugcprint("[BP_SpawnEggArea_Base] 生成蛋失败，AreaID=" .. tostring(self.AreaID))
+    local OriginalEgg = UGCActorComponentUtility.SpawnActor(self, OriginalEggClass, SpawnLoc, SpawnRot, Vector.New(1, 1, 1), nil)
+    if OriginalEgg == nil then
+        ugcprint("[BP_SpawnEggArea_Base] 生成原始宝物失败，AreaID=" .. tostring(self.AreaID))
         return nil
     end
 
-    -- 刷新：新蛋已经生成成功，再清掉上一轮留下的蛋（旧列表里不含刚生成这个，不会误删）
-    self:ClearSpawnedEggs()
-    self.SpawnedEggs = { Egg }
+    -- 刷新：新原始宝物已经生成成功，再清掉上一轮留下的原始宝物（旧列表里不含刚生成这个，不会误删）
+    self:ClearSpawnedOriginalEggs()
+    self.SpawnedOriginalEggs = { OriginalEgg }
 
-    -- 蛋的 BeginPlay 早于这里，生成时 EggTypeID 还是 0，需要再初始化一次配置
-    Egg:InitEggType(TypeID)
+    -- 原始宝物的 BeginPlay 早于这里，生成时 EggTypeID 还是 0，需要再初始化一次配置
+    OriginalEgg:InitOriginalEggType(TypeID)
 
-    -- 记录出生信息（仅服务端，不需要同步）：放下时若在对应区域内，蛋会传回这个位置
-    Egg.EggSpawnArea = self
-    Egg.EggSpawnLocation = SpawnLoc
-    NewGuide.Notify("egg",Egg)
+    -- 记录出生信息（仅服务端，不需要同步）：放下时若在对应区域内，原始宝物会传回这个位置
+    OriginalEgg.OriginalEggSpawnArea = self
+    OriginalEgg.OriginalEggSpawnLocation = SpawnLoc
+    NewGuide.Notify("originalEgg",OriginalEgg)
 
-    ugcprint("[BP_SpawnEggArea_Base] 生成蛋：AreaID=" .. tostring(self.AreaID)
+    ugcprint("[BP_SpawnEggArea_Base] 生成原始宝物：AreaID=" .. tostring(self.AreaID)
         .. " TypeID=" .. tostring(TypeID) .. " Name=" .. tostring(Row.Name))
 
-    return Egg
+    return OriginalEgg
 end
 
 -- ⭐ 落点结算（对外接口，仅服务端）⭐
---- 蛋被放下后由 BP_Egg_Base:SettleDroppedEgg() 调过来：
+--- 原始宝物被放下后由 BP_Egg_Base:SettleDroppedOriginalEgg() 调过来：
 ---   落点在「AreaID 与本点位相同」的区域盒内 → 传回原生成点，返回 true；
----   区域外 / 点位没配 AreaID / 找不到对应区域 → 不动，返回 false（蛋留在原地）
+---   区域外 / 点位没配 AreaID / 找不到对应区域 → 不动，返回 false（原始宝物留在原地）
 --- 执行端：仅服务端
----@param Egg BP_Egg_Base 被放下的蛋
+---@param OriginalEgg BP_Egg_Base 被放下的原始宝物
 ---@return boolean 已传回生成点为 true
-function BP_SpawnEggArea_Base:ResolveDroppedEgg(Egg)
+function BP_SpawnEggArea_Base:ResolveDroppedOriginalEgg(OriginalEgg)
     if not UGCGameSystem.IsServer() then
         return false
     end
-    if Egg == nil or not UGCObjectUtility.IsObjectValid(Egg) then
+    if OriginalEgg == nil or not UGCObjectUtility.IsObjectValid(OriginalEgg) then
         return false
     end
 
-    local EggLoc = UGCActorComponentUtility.GetActorLocation(Egg)
-    if EggLoc == nil then
+    local OriginalEggLoc = UGCActorComponentUtility.GetActorLocation(OriginalEgg)
+    if OriginalEggLoc == nil then
         return false
     end
-    if not self:IsLocationInMyArea(EggLoc) then
+    if not self:IsLocationInMyArea(OriginalEggLoc) then
         return false
     end
 
     -- 生成时记录的坐标优先；极端情况（字段丢失）退回点位当前位置
-    local HomeLoc = Egg.EggSpawnLocation or UGCActorComponentUtility.GetActorLocation(self)
+    local HomeLoc = OriginalEgg.OriginalEggSpawnLocation or UGCActorComponentUtility.GetActorLocation(self)
     if HomeLoc == nil then
         return false
     end
 
-    UGCActorComponentUtility.SetActorLocation(Egg, HomeLoc)
-    ugcprint("[BP_SpawnEggArea_Base] 蛋在对应区域内被放下，已传回生成点 AreaID=" .. tostring(self.AreaID))
+    UGCActorComponentUtility.SetActorLocation(OriginalEgg, HomeLoc)
+    ugcprint("[BP_SpawnEggArea_Base] 原始宝物在对应区域内被放下，已传回生成点 AreaID=" .. tostring(self.AreaID))
 
     return true
 end

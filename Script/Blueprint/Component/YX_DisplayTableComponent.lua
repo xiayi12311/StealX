@@ -91,18 +91,11 @@ end
 
 --- 角色是否站在本展台的 Box 内（手工做盒判定：盒体可能旋转过，这里按未旋转近似，和跑步机同一套做法）
 --- 执行端：双端可用
----@param Pawn UGCPlayerPawn 待判定的角色
+---@param PawnLoc Vector 当次查询的角色位置
 ---@return boolean 在盒内为 true
-function YX_DisplayTableComponent:IsPawnInsideBox(Table, Pawn)
+function YX_DisplayTableComponent:IsPawnInsideBox(Table, PawnLoc)
     local Box = Table.Box
-    if Box == nil or Pawn == nil then
-        return false
-    end
-
-    local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
-    if PawnLoc == nil then
-        return false
-    end
+    if Box == nil or PawnLoc == nil then return false end
 
     local BoxLoc = nil
     if Box.K2_GetComponentLocation ~= nil then
@@ -150,7 +143,7 @@ function YX_DisplayTableComponent:FindNearbyDisplayTable()
 
     local Nearest, NearestDist = nil, nil
     for _, Table in ipairs(List) do
-        if UGCObjectUtility.IsObjectValid(Table) and self:IsPawnInsideBox(Table, Pawn) then
+        if UGCObjectUtility.IsObjectValid(Table) and self:IsPawnInsideBox(Table, PawnLoc) then
             local Dist = 0
             local TableLoc = UGCActorComponentUtility.GetActorLocation(Table)
             if TableLoc ~= nil then

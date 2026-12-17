@@ -63,7 +63,7 @@ function YXTerritoryComponent:GetMyTerritory()
     return nil
 end
 
--- 指定位置是否在本玩家的领地范围内（仅服务端用于孵化判定）
+-- 指定位置是否在本玩家的领地范围内（仅服务端用于鉴定判定）
 function YXTerritoryComponent:IsPositionInMyTerritory(Location)
     local Territory = self:GetMyTerritory()
     if Territory == nil then

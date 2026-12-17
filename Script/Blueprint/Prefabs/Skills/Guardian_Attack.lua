@@ -5,7 +5,7 @@ local Guardian_Attack = {}
 
 local Guardian = require("Script.Blueprint.Prefabs.Monsters.BP_Guardian_Base")
 
--- 行为冲量命中时让黑板 Target 手上的蛋掉落，落点遵循蛋自身逻辑；双端都会调用，只在服务端执行。
+-- 行为冲量命中时让黑板 Target 手上的原始宝物掉落，落点遵循原始宝物自身逻辑；双端都会调用，只在服务端执行。
 function Guardian_Attack:DropPawnEgg()
     if not UGCGameSystem.IsServer() then
         return
@@ -36,7 +36,7 @@ function Guardian_Attack:DropPawnEgg()
         return
     end
 
-    Controller.YXEggComponent:TryDropEgg()
+    Controller.YXEggComponent:TryDropOriginalEgg()
 end
 
 --[[

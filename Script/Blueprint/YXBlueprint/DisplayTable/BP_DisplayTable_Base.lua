@@ -6,7 +6,7 @@
 ---@type BP_DisplayTable_Base_C
 local BP_DisplayTable_Base = {}
 
--- 摆放点相对「台面顶部」的额外高度（cm）：产物陷进台面填正数、悬空填负数
+-- 摆放点相对「台面顶部」的额外高度（cm）：宝物陷进台面填正数、悬空填负数
 BP_DisplayTable_Base.DisplayOffsetZ = 0
  
 --[[
