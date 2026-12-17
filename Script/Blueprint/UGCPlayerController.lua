@@ -3,7 +3,7 @@
 ---@field YX_DisplayTableComponent YX_DisplayTableComponent_C
 ---@field YXWidgetMangerComponent YXWidgetMangerComponent_C
 ---@field YXTerritoryComponent YXTerritoryComponent_C
----@field YXEggComponent YXEggComponent_C
+---@field YXEggComponent YXOriginalTreasureComponent_C
 ---@field YXFloatTextComponent YXFloatTextComponent_C
 ---@field YXRunningMachineComponent YXRunningMachineComponent_C
 --Edit Below--
@@ -676,9 +676,9 @@ function UGCPlayerController:RegisterGMCommandEx(CommandName, Function)
 end
 
 -- ⭐ 原始宝物相关 GM 测试工具（仅服务端执行）⭐
--- 类路径与 YXEggComponent / BP_SpawnEggArea_Base 内的配置保持一致
-UGCPlayerController.OriginalEggAreaClassPath = 'Asset/Blueprint/YXBlueprint/Egg/BP_SpawnEggArea_Base.BP_SpawnEggArea_Base_C'
-UGCPlayerController.OriginalEggClassPath = 'Asset/Blueprint/YXBlueprint/Egg/BP_Egg_Base.BP_Egg_Base_C'
+-- 类路径与 YXOriginalTreasureComponent / BP_SpawnOriginalTreasureArea_Base 内的配置保持一致
+UGCPlayerController.OriginalTreasureAreaClassPath = 'Asset/Blueprint/YXBlueprint/OriginalTreasure/BP_SpawnOriginalTreasureArea_Base.BP_SpawnOriginalTreasureArea_Base_C'
+UGCPlayerController.OriginalTreasureClassPath = 'Asset/Blueprint/YXBlueprint/OriginalTreasure/BP_OriginalTreasure_Base.BP_OriginalTreasure_Base_C'
 UGCPlayerController.TreasureTablePath = 'Asset/Data/Table/YX_TreasureTable.YX_TreasureTable'
 
 -- 按类路径取场景内全部 Actor（类加载失败返回 nil）
@@ -697,7 +697,7 @@ end
 function UGCPlayerController:GM_SpawnOriginalEggAreas(AreaID)
     if not UGCGameSystem.IsServer() then return end
 
-    local Areas = GetAllActorsByClassPath(self.OriginalEggAreaClassPath)
+    local Areas = GetAllActorsByClassPath(self.OriginalTreasureAreaClassPath)
     if Areas == nil then return end
 
     local FilterAreaID = tonumber(AreaID)
@@ -719,7 +719,7 @@ end
 function UGCPlayerController:GM_ClearOriginalEggs()
     if not UGCGameSystem.IsServer() then return end
 
-    local OriginalEggs = GetAllActorsByClassPath(self.OriginalEggClassPath)
+    local OriginalEggs = GetAllActorsByClassPath(self.OriginalTreasureClassPath)
     if OriginalEggs == nil then return end
 
     local Count = 0

@@ -1,6 +1,6 @@
----@class YXEggComponent_C:ActorComponent
+---@class YXOriginalTreasureComponent_C:ActorComponent
 --Edit Below--
-local YXEggComponent = {}
+local YXOriginalTreasureComponent = {}
 
 -- 宝物鉴定系统组件（挂在 PlayerController 上）：负责拾取/放下/触发鉴定/完成鉴定/鉴定展演。
 -- 鉴定展演（完成鉴定的相机演出）是纯客户端表现：点按钮 → 相机移到原始宝物的 +Y 前方看向原始宝物 →
@@ -13,26 +13,26 @@ local YXEggComponent = {}
 local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
 
 -- 可调参数
-YXEggComponent.PickRange = 300          -- 拾取距离（以玩家为圆心）
+YXOriginalTreasureComponent.PickRange = 300          -- 拾取距离（以玩家为圆心）
 
 -- 原始宝物列表缓存有效期（秒）：交互 UI 与描边都会高频查询，合并成一次全场景检索
-YXEggComponent.OriginalEggListCacheInterval = 0.2
+YXOriginalTreasureComponent.OriginalEggListCacheInterval = 0.2
 
 -- 同一玩家两次原始宝物操作的最小间隔（秒）：C2S 均可被客户端刷，服务端按此节流
-YXEggComponent.ActionInterval = 0.2
+YXOriginalTreasureComponent.ActionInterval = 0.2
 
 -- 原始宝物蓝图类路径（运行时用于查找场景中的原始宝物；改原始宝物蓝图位置时同步改这里）
-YXEggComponent.OriginalEggClassPath = 'Asset/Blueprint/YXBlueprint/Egg/BP_Egg_Base.BP_Egg_Base_C'
+YXOriginalTreasureComponent.OriginalTreasureClassPath = 'Asset/Blueprint/YXBlueprint/OriginalTreasure/BP_OriginalTreasure_Base.BP_OriginalTreasure_Base_C'
 
 -- 最近可拾取原始宝物的白色描边（仅客户端）
-YXEggComponent.OutlineThickness = 3                          -- 描边粗细
-YXEggComponent.OutlineColor = {A = 1, B = 1, G = 1, R = 1}   -- 白色
-YXEggComponent.OutlineInterval = 0.2                         -- 检索最近原始宝物的间隔（秒）
+YXOriginalTreasureComponent.OutlineThickness = 3                          -- 描边粗细
+YXOriginalTreasureComponent.OutlineColor = {A = 1, B = 1, G = 1, R = 1}   -- 白色
+YXOriginalTreasureComponent.OutlineInterval = 0.2                         -- 检索最近原始宝物的间隔（秒）
 
 --- 引擎回调：客户端初始化描边状态并启动「最近可拾取原始宝物」的描边刷新定时器
 --- 执行端：双端可用（描边定时器仅在客户端创建）
-function YXEggComponent:ReceiveBeginPlay()
-    YXEggComponent.SuperClass.ReceiveBeginPlay(self)
+function YXOriginalTreasureComponent:ReceiveBeginPlay()
+    YXOriginalTreasureComponent.SuperClass.ReceiveBeginPlay(self)
     if not UGCGameSystem.IsServer() then
         self.OutlinedOriginalEgg = nil   -- 当前已描边的原始宝物（仅客户端）
         -- 循环定时器：定期刷新“最近可拾取原始宝物”的描边（不使用 Tick）
@@ -44,7 +44,7 @@ end
 
 --- 引擎回调：服务端释放持有的原始宝物，双端清理描边与定时器
 --- 执行端：双端可用
-function YXEggComponent:ReceiveEndPlay()
+function YXOriginalTreasureComponent:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
         -- 玩家离开/掉线/PC 销毁时释放持有的原始宝物，避免原始宝物被“幽灵持有”而无人可拾
         self:InterruptShowcase()
@@ -63,11 +63,11 @@ function YXEggComponent:ReceiveEndPlay()
     self.OriginalEggListCache = nil
     self:CleanupOutline()
     self:ClearOutline()
-    YXEggComponent.SuperClass.ReceiveEndPlay(self)
+    YXOriginalTreasureComponent.SuperClass.ReceiveEndPlay(self)
 end
 
 --- 展演与是否手持有原始宝物无关，死亡和离开都要先收回镜头。
-function YXEggComponent:InterruptShowcase()
+function YXOriginalTreasureComponent:InterruptShowcase()
     if not UGCGameSystem.IsServer() then return end
     local OriginalEgg = self.ActiveShowcaseOriginalEgg
     self.ActiveShowcaseOriginalEgg = nil
@@ -76,7 +76,7 @@ end
 
 --- 玩家离开时释放持有的原始宝物：角色仍可用则正常落地，已销毁则就地释放
 --- 执行端：仅服务端
-function YXEggComponent:ReleaseHeldOriginalEggOnLeave()
+function YXOriginalTreasureComponent:ReleaseHeldOriginalEggOnLeave()
     if not UGCGameSystem.IsServer() then return end
     local OriginalEgg = self:FindMyHeldOriginalEgg()
     if OriginalEgg == nil then
@@ -94,12 +94,12 @@ function YXEggComponent:ReleaseHeldOriginalEggOnLeave()
         OriginalEgg:ReleaseInPlace()     -- 角色已销毁：就地释放
     end
     
-    ugcprint("[YXEggComponent] 玩家离开，已释放持有的原始宝物")
+    ugcprint("[YXOriginalTreasureComponent] 玩家离开，已释放持有的原始宝物")
 end
 
 --- 停止描边刷新定时器
 --- 执行端：双端可用（定时器只在客户端创建，服务端调用为空操作）
-function YXEggComponent:CleanupOutline()
+function YXOriginalTreasureComponent:CleanupOutline()
     if self.OutlineTimerHandle ~= nil then
         UGCTimerUtility.RemoveLuaTimer(self.OutlineTimerHandle)
         self.OutlineTimerHandle = nil
@@ -110,14 +110,14 @@ end
 --- 取本组件所属的 PlayerController（即组件 Owner）
 --- 执行端：双端可用
 ---@return UGCPlayerController|nil Owner 不是 PC 时返回 nil
-function YXEggComponent:GetOwnerController()
+function YXOriginalTreasureComponent:GetOwnerController()
     return self:GetOwner()
 end
 
 --- 取本组件所属玩家的当前 Pawn
 --- 执行端：双端可用
 ---@return UGCPlayerPawn|nil 取不到返回 nil
-function YXEggComponent:GetOwnerPawn()
+function YXOriginalTreasureComponent:GetOwnerPawn()
     local Controller = self:GetOwnerController()
     if Controller == nil then
         return nil
@@ -131,7 +131,7 @@ end
 --- 玩家离开时 Pawn / PlayerState 可能已先销毁、取不到 Key，靠这个兜底才能找回要释放的原始宝物
 --- 执行端：双端可用
 ---@return number|nil PlayerKey，取不到返回 nil
-function YXEggComponent:GetOwnerPlayerKey()
+function YXOriginalTreasureComponent:GetOwnerPlayerKey()
     local Controller = self:GetOwnerController()
     if Controller ~= nil then
         local Key = UGCGameSystem.GetPlayerKeyByPlayerController(Controller)
@@ -148,8 +148,8 @@ end
 --- 本玩家当前持有的原始宝物：直接按原始宝物同步过来的 HolderKey 反查，组件不再缓存“手上有没有原始宝物”
 --- （缓存会和原始宝物状态各说各话，出现“卡在已持有”或“幽灵持有”）
 --- 执行端：双端可用
----@return BP_Egg_Base|nil 当前持有的原始宝物，没有返回 nil
-function YXEggComponent:FindMyHeldOriginalEgg()
+---@return BP_OriginalTreasure_Base|nil 当前持有的原始宝物，没有返回 nil
+function YXOriginalTreasureComponent:FindMyHeldOriginalEgg()
     if not UGCGameSystem.IsServer() then
         return self:GetOriginalEggTargets().Held
     end
@@ -172,8 +172,8 @@ end
 --- 查找被指定玩家持有的原始宝物
 --- 执行端：双端可用
 ---@param PlayerKey number 目标玩家的 PlayerKey
----@return BP_Egg_Base|nil 该玩家持有的原始宝物，没有返回 nil
-function YXEggComponent:FindHeldOriginalEggByKey(PlayerKey)
+---@return BP_OriginalTreasure_Base|nil 该玩家持有的原始宝物，没有返回 nil
+function YXOriginalTreasureComponent:FindHeldOriginalEggByKey(PlayerKey)
     if PlayerKey == nil then
         return nil
     end
@@ -196,7 +196,7 @@ end
 --- C2S 请求可被客户端刷包，服务端按 ActionInterval 限制同一玩家的操作频率
 --- 执行端：仅服务端
 ---@return boolean 通过节流（可以执行）为 true
-function YXEggComponent:PassActionInterval()
+function YXOriginalTreasureComponent:PassActionInterval()
     local Now = UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())
     if Now == nil then
         return true
@@ -214,43 +214,43 @@ end
 --- 原始宝物蓝图类（缓存一次，避免每次查询都 LoadClass）
 --- 执行端：双端可用
 ---@return UClass|nil 加载失败返回 nil
-function YXEggComponent:GetOriginalEggClass()
-    if self.OriginalEggClass ~= nil then
-        return self.OriginalEggClass
+function YXOriginalTreasureComponent:GetOriginalTreasureClass()
+    if self.OriginalTreasureClass ~= nil then
+        return self.OriginalTreasureClass
     end
 
-    self.OriginalEggClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(self.OriginalEggClassPath))
-    if self.OriginalEggClass == nil then
-        ugcprint("[YXEggComponent] 加载原始宝物类失败: " .. self.OriginalEggClassPath)
+    self.OriginalTreasureClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(self.OriginalTreasureClassPath))
+    if self.OriginalTreasureClass == nil then
+        ugcprint("[YXOriginalTreasureComponent] 加载原始宝物类失败: " .. self.OriginalTreasureClassPath)
     end
 
-    return self.OriginalEggClass
+    return self.OriginalTreasureClass
 end
 
 --- 直接向场景查询所有原始宝物 Actor（不再依赖原始宝物主动注册到 GameState）
 --- 带短缓存：交互 UI(0.1s) 与描边(0.2s) 高频调用，合并成一次全场景检索
 --- 执行端：双端可用
 ---@return table|nil 原始宝物 Actor 列表，类加载失败返回 nil
-function YXEggComponent:GetOriginalEggList()
+function YXOriginalTreasureComponent:GetOriginalEggList()
     local Now = UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())
     if Now ~= nil and self.OriginalEggListCache ~= nil
         and (Now - (tonumber(self.OriginalEggListCacheTime) or -1000)) < (tonumber(self.OriginalEggListCacheInterval) or 0.2) then
         return self.OriginalEggListCache
     end
 
-    local OriginalEggClass = self:GetOriginalEggClass()
-    if OriginalEggClass == nil then
+    local OriginalTreasureClass = self:GetOriginalTreasureClass()
+    if OriginalTreasureClass == nil then
         return nil
     end
 
-    local OriginalEggList = UGCActorComponentUtility.GetAllActorsOfClass(UGCGameSystem.GetGameState(), OriginalEggClass)
+    local OriginalEggList = UGCActorComponentUtility.GetAllActorsOfClass(UGCGameSystem.GetGameState(), OriginalTreasureClass)
     self.OriginalEggListCache = OriginalEggList
     self.OriginalEggListCacheTime = Now
     return OriginalEggList
 end
 
 --- 客户端同帧共享按钮、长按和描边结果。服务端每次操作重新判定，只计算所需类别的距离。
-function YXEggComponent:GetOriginalEggTargets(Kind)
+function YXOriginalTreasureComponent:GetOriginalEggTargets(Kind)
     local bServer = UGCGameSystem.IsServer()
     local Now
     if not bServer then
@@ -317,15 +317,15 @@ function YXEggComponent:GetOriginalEggTargets(Kind)
     return Targets
 end
 
-function YXEggComponent:FindNearestFreeOriginalEgg()
+function YXOriginalTreasureComponent:FindNearestFreeOriginalEgg()
     return self:GetOriginalEggTargets("Free").Free
 end
 
-function YXEggComponent:FindNearestHatchedOriginalEgg()
+function YXOriginalTreasureComponent:FindNearestHatchedOriginalEgg()
     return self:GetOriginalEggTargets("Hatched").Hatched
 end
 
-function YXEggComponent:FindNearestShowcaseOriginalEgg()
+function YXOriginalTreasureComponent:FindNearestShowcaseOriginalEgg()
     return self:GetOriginalEggTargets("Showcase").Showcase
 end
 
@@ -333,7 +333,7 @@ end
 --- 刷新「最近可拾取原始宝物」的白色描边：只对本地玩家生效，已持有原始宝物时清掉描边
 --- 描边只对本地玩家生效（客户端上存在所有玩家的 PC 副本，非本地的不处理）
 --- 执行端：仅客户端（主机上 DrawOutline 不生效，直接跳过）
-function YXEggComponent:UpdateNearestOriginalEggOutline()
+function YXOriginalTreasureComponent:UpdateNearestOriginalEggOutline()
     -- 描边是纯客户端表现（DrawOutline 生效范围仅客户端）：主机上画不出来，跳过检索
     if UGCGameSystem.IsServer() then
         return
@@ -365,7 +365,7 @@ end
 --- 本组件是否属于本机玩家（比较本地 PC 与本组件所属 PC）
 --- 执行端：仅客户端
 ---@return boolean 属于本机玩家为 true
-function YXEggComponent:IsLocalPlayerComponent()
+function YXOriginalTreasureComponent:IsLocalPlayerComponent()
     if UGCGameSystem.IsServer() then return false end
     local LocalController = UGCGameSystem.GetLocalPlayerController()
     if LocalController == nil then
@@ -384,7 +384,7 @@ end
 ---         / "Pick"（附近有可拾取原始宝物）/ "None"
 --- 展演优先于展台交互。附近有待领取的原始宝物时，完成鉴定优先于放下。
 ---@return string 交互状态枚举
-function YXEggComponent:GetInteractionState()
+function YXOriginalTreasureComponent:GetInteractionState()
     if UGCGameSystem.IsServer() or not self:IsLocalPlayerComponent() then
         return "None"
     end
@@ -430,7 +430,7 @@ end
 
 --- 取消当前描边（对已描边的原始宝物关掉描边并清空记录）
 --- 执行端：仅客户端
-function YXEggComponent:ClearOutline()
+function YXOriginalTreasureComponent:ClearOutline()
     local OriginalEgg = self.OutlinedOriginalEgg
     self.OutlinedOriginalEgg = nil
     if OriginalEgg ~= nil and UGCObjectUtility.IsObjectValid(OriginalEgg) then
@@ -442,7 +442,7 @@ end
 --- 玩家死亡时把携带中的原始宝物放到死亡位置（早于角色被销毁，由 UGCPlayerPawn:ChangeState 调用）
 --- 执行端：仅服务端
 ---@param DeathPawn UGCPlayerPawn 死亡的 Pawn（无效时原始宝物就地释放）
-function YXEggComponent:DropOriginalEggOnDeath(DeathPawn)
+function YXOriginalTreasureComponent:DropOriginalEggOnDeath(DeathPawn)
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -460,16 +460,16 @@ function YXEggComponent:DropOriginalEggOnDeath(DeathPawn)
     if DeathPawn == nil or not UGCObjectUtility.IsObjectValid(DeathPawn) then
         -- 此时没有可用 Pawn 落脚，就地释放让原始宝物回到 Free（否则原始宝物会跟着尸体一起没掉）
         OriginalEgg:ReleaseInPlace()
-        ugcprint("[YXEggComponent] 掉落时 Pawn 无效，原始宝物已就地释放")
+        ugcprint("[YXOriginalTreasureComponent] 掉落时 Pawn 无效，原始宝物已就地释放")
         return
     end
     -- 复用放下逻辑：按死亡位置落脚并回到 Free，任何玩家可再拾取
     OriginalEgg:DropByPawn(DeathPawn)
-    ugcprint("[YXEggComponent] 玩家死亡，原始宝物已掉落在死亡位置")
+    ugcprint("[YXOriginalTreasureComponent] 玩家死亡，原始宝物已掉落在死亡位置")
 end
 
 -- 成功返回 nil，失败返回供玩家查看的原因。
-function YXEggComponent:CarryBagTreasure(PC, Position, Entry, bReturn)
+function YXOriginalTreasureComponent:CarryBagTreasure(PC, Position, Entry, bReturn)
     if not UGCGameSystem.IsServer() then return end
     local Pawn = self:GetOwnerPawn()
     if not UE.IsValid(Pawn) or not Pawn:IsAlive()
@@ -499,7 +499,7 @@ function YXEggComponent:CarryBagTreasure(PC, Position, Entry, bReturn)
     if Held or PC.HeldOriginalTreasureSlot > 0 or Pawn:NeedsCarryPose() then
         return "请先放下手中的物品"
     end
-    local Class = self:GetOriginalEggClass()
+    local Class = self:GetOriginalTreasureClass()
     local Location = UGCActorComponentUtility.GetActorLocation(Pawn)
     if not Class or not Location then return "无法生成原始宝物" end
     local Egg = UGCActorComponentUtility.SpawnActor(UGCGameSystem.GetGameState(), Class, Location,
@@ -516,17 +516,17 @@ function YXEggComponent:CarryBagTreasure(PC, Position, Entry, bReturn)
 end
 
 -- ⭐ 拾取（仅服务端）：拾取附近最近的、未被持有的原始宝物 ⭐
-function YXEggComponent:TryPickOriginalEgg()
+function YXOriginalTreasureComponent:TryPickOriginalEgg()
     if not UGCGameSystem.IsServer() then
         return false
     end
     if not self:PassActionInterval() then
-        ugcprint("[YXEggComponent] 操作过于频繁，忽略本次拾取")
+        ugcprint("[YXOriginalTreasureComponent] 操作过于频繁，忽略本次拾取")
         return false
     end
     local Targets = self:GetOriginalEggTargets("Free")
     if Targets.Held then
-        ugcprint("[YXEggComponent] 已持有原始宝物，不能再次拾取")
+        ugcprint("[YXOriginalTreasureComponent] 已持有原始宝物，不能再次拾取")
         return false
     end
 
@@ -535,12 +535,12 @@ function YXEggComponent:TryPickOriginalEgg()
 
     local Nearest = Targets.Free
     if Nearest == nil then
-        ugcprint("[YXEggComponent] 附近没有可拾取的原始宝物")
+        ugcprint("[YXOriginalTreasureComponent] 附近没有可拾取的原始宝物")
         return false
     end
 
     if Nearest:PickUpByPawn(Pawn) then
-        ugcprint("[YXEggComponent] 拾取原始宝物成功")
+        ugcprint("[YXOriginalTreasureComponent] 拾取原始宝物成功")
         return true
     end
     return false
@@ -550,7 +550,7 @@ end
 --- 执行端：仅服务端
 ---@param Location Vector 待判定的世界坐标
 ---@return boolean 在自家领地内为 true
-function YXEggComponent:IsDropInMyTerritory(Location)
+function YXOriginalTreasureComponent:IsDropInMyTerritory(Location)
     local Controller = self:GetOwnerController()
     if Controller == nil or Controller.YXTerritoryComponent == nil then
         return false
@@ -561,7 +561,7 @@ end
 --- 本机玩家当前是否处于「自己的领地」范围内（交互按钮据此切换成“鉴定”）
 --- 执行端：仅客户端（主机 Listen Server 同样适用）
 ---@return boolean 在自家领地内为 true
-function YXEggComponent:IsLocalPlayerInOwnTerritory()
+function YXOriginalTreasureComponent:IsLocalPlayerInOwnTerritory()
     -- 同样不能按 IsServer() 早退：主机玩家也需要在自家领地内看到「鉴定」按钮
     local Controller = self:GetOwnerController()
     if Controller == nil or Controller.YXTerritoryComponent == nil then
@@ -585,7 +585,7 @@ end
 --- 判定与区域系统同源（BP_Area_Base 的注册表 + 盒体判定），不另存一份坐标
 --- 执行端：仅客户端（主机 Listen Server 同样适用）
 ---@return boolean 在大厅内为 true
-function YXEggComponent:IsLocalPlayerInLobby()
+function YXOriginalTreasureComponent:IsLocalPlayerInLobby()
     local Pawn = UGCGameSystem.GetLocalPlayerPawn()
     if Pawn == nil or not UGCObjectUtility.IsObjectValid(Pawn) then
         return false
@@ -603,18 +603,18 @@ end
 -- ⭐ 放下（仅服务端）：把当前携带的原始宝物放回地面（回到 Free，任何玩家可再拾取）⭐
 --- 把当前携带的原始宝物放回地面（回到 Free，任何玩家可再拾取）
 --- 执行端：仅服务端
-function YXEggComponent:TryDropOriginalEgg()
+function YXOriginalTreasureComponent:TryDropOriginalEgg()
     if not UGCGameSystem.IsServer() then
         return
     end
     if not self:PassActionInterval() then
-        ugcprint("[YXEggComponent] 操作过于频繁，忽略本次放下")
+        ugcprint("[YXOriginalTreasureComponent] 操作过于频繁，忽略本次放下")
         return
     end
 
     local OriginalEgg = self:FindMyHeldOriginalEgg()
     if OriginalEgg == nil then
-        ugcprint("[YXEggComponent] 当前没有携带原始宝物")
+        ugcprint("[YXOriginalTreasureComponent] 当前没有携带原始宝物")
         return
     end
     if OriginalEgg.BagSlot then return end
@@ -630,18 +630,18 @@ end
 -- ⭐ 在自家领地内鉴定（仅服务端，交互按钮「鉴定」触发）⭐
 --- 把当前携带的原始宝物放到脚下并开始鉴定；落点必须在玩家自己的领地范围内，否则拒绝（原始宝物仍拿在手上）
 --- 执行端：仅服务端（交互按钮「鉴定」触发）
-function YXEggComponent:TryIncubateOriginalEggInTerritory()
+function YXOriginalTreasureComponent:TryIncubateOriginalEggInTerritory()
     if not UGCGameSystem.IsServer() then
         return false
     end
     if not self:PassActionInterval() then
-        ugcprint("[YXEggComponent] 操作过于频繁，忽略本次鉴定")
+        ugcprint("[YXOriginalTreasureComponent] 操作过于频繁，忽略本次鉴定")
         return false
     end
 
     local OriginalEgg = self:FindMyHeldOriginalEgg()
     if OriginalEgg == nil then
-        ugcprint("[YXEggComponent] 当前没有携带原始宝物，无法鉴定")
+        ugcprint("[YXOriginalTreasureComponent] 当前没有携带原始宝物，无法鉴定")
         return false
     end
 
@@ -653,7 +653,7 @@ function YXEggComponent:TryIncubateOriginalEggInTerritory()
     -- 盒体判定只看水平足迹，用玩家位置与原始宝物的落点等价；不在自家领地内则不放、不鉴定
     local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
     if not self:IsDropInMyTerritory(PawnLoc) then
-        ugcprint("[YXEggComponent] 鉴定被拒绝：不在自己的领地内")
+        ugcprint("[YXOriginalTreasureComponent] 鉴定被拒绝：不在自己的领地内")
         return false
     end
 
@@ -667,18 +667,18 @@ end
 -- ⭐ 触发鉴定（仅服务端，GM 驱测用）⭐
 --- 把当前携带的原始宝物放到脚下并开始鉴定；此为 GM 测试手段，会绕过「必须在自家领地内」的限制
 --- 执行端：仅服务端
-function YXEggComponent:TryIncubateOriginalEgg()
+function YXOriginalTreasureComponent:TryIncubateOriginalEgg()
     if not UGCGameSystem.IsServer() then
         return
     end
     if not self:PassActionInterval() then
-        ugcprint("[YXEggComponent] 操作过于频繁，忽略本次触发鉴定")
+        ugcprint("[YXOriginalTreasureComponent] 操作过于频繁，忽略本次触发鉴定")
         return
     end
 
     local OriginalEgg = self:FindMyHeldOriginalEgg()
     if OriginalEgg == nil then
-        ugcprint("[YXEggComponent] 当前没有携带原始宝物，无法触发鉴定")
+        ugcprint("[YXOriginalTreasureComponent] 当前没有携带原始宝物，无法触发鉴定")
         return
     end
 
@@ -697,24 +697,24 @@ end
 --- 为本玩家最近的已鉴定原始宝物启动宝物鉴定演出
 --- 只有鉴定者能领：FindNearestHatchedOriginalEgg 已按 IncubateOwnerKey 过滤过
 --- 执行端：仅服务端
-function YXEggComponent:TryFinishHatchOriginalEgg()
+function YXOriginalTreasureComponent:TryFinishHatchOriginalEgg()
     if not UGCGameSystem.IsServer() then
         return
     end
     if not self:PassActionInterval() then
-        ugcprint("[YXEggComponent] 操作过于频繁，忽略本次完成鉴定")
+        ugcprint("[YXOriginalTreasureComponent] 操作过于频繁，忽略本次完成鉴定")
         return
     end
 
     if UE.IsValid(self.ActiveShowcaseOriginalEgg) then return end
     local OriginalEgg = self:FindNearestHatchedOriginalEgg()
     if OriginalEgg == nil then
-        ugcprint("[YXEggComponent] 附近没有本人可领取的原始宝物")
+        ugcprint("[YXOriginalTreasureComponent] 附近没有本人可领取的原始宝物")
         return
     end
 
     if OriginalEgg:CompleteAuthentication() then
-        ugcprint("[YXEggComponent] 已启动宝物鉴定演出")
+        ugcprint("[YXOriginalTreasureComponent] 已启动宝物鉴定演出")
     end
 end
 
@@ -726,9 +726,9 @@ end
 --   2) 原始宝物进入 Showcase 状态（宝物已出、原始宝物已隐藏）后显示「收入展馆」
 
 -- 「演出中」抑制窗口（秒）：点完完成鉴定后这么久内不再显示「完成鉴定」
-YXEggComponent.ShowcaseSuppressTime = 5
+YXOriginalTreasureComponent.ShowcaseSuppressTime = 5
 
-function YXEggComponent:StartHatchShowcase()
+function YXOriginalTreasureComponent:StartHatchShowcase()
     if UGCGameSystem.IsServer() then return end
     local OriginalEgg = self:FindNearestHatchedOriginalEgg()
     if OriginalEgg == nil then
@@ -744,7 +744,7 @@ end
 --- 原始宝物变成展演状态 / 被销毁 / 超时都会自动解除
 --- 执行端：仅客户端
 ---@return boolean 需要藏掉「完成鉴定」按钮为 true
-function YXEggComponent:HasPendingShowcase()
+function YXOriginalTreasureComponent:HasPendingShowcase()
     local OriginalEgg = self.PendingShowcaseOriginalEgg
     if OriginalEgg == nil then
         return false
@@ -771,7 +771,7 @@ end
 
 --- 点「收入展馆」：请求服务端把视角切回玩家，并在切回结束后销毁原始宝物
 --- 执行端：仅客户端
-function YXEggComponent:StopHatchShowcase()
+function YXOriginalTreasureComponent:StopHatchShowcase()
     if UGCGameSystem.IsServer() then return end
     self.PendingShowcaseOriginalEgg = nil
     self.PendingShowcaseUntil = nil
@@ -787,12 +787,12 @@ end
 -- ⭐ 收入展馆（仅服务端，交互按钮「收入展馆」触发）⭐
 --- 优先交付当前展演的宝物，异常中断后可就近重试。
 --- 执行端：仅服务端
-function YXEggComponent:TryEndHatchShowcase()
+function YXOriginalTreasureComponent:TryEndHatchShowcase()
     if not UGCGameSystem.IsServer() then
         return
     end
     if not self:PassActionInterval() then
-        ugcprint("[YXEggComponent] 操作过于频繁，忽略本次收入展馆")
+        ugcprint("[YXOriginalTreasureComponent] 操作过于频繁，忽略本次收入展馆")
         return
     end
 
@@ -800,7 +800,7 @@ function YXEggComponent:TryEndHatchShowcase()
     if UE.IsValid(OriginalEgg) then
         -- 已锁定的展演只接受原主人的收尾请求，不改领附近另一件原始宝物。
         if tonumber(OriginalEgg.IncubateOwnerKey) ~= self:GetOwnerPlayerKey() or not OriginalEgg:IsShowcase() then
-            ugcprint("[YXEggComponent] 拒绝收入展馆，当前展演归属或状态不符")
+            ugcprint("[YXOriginalTreasureComponent] 拒绝收入展馆，当前展演归属或状态不符")
             return
         end
         local Pawn = self:GetOwnerPawn()
@@ -809,20 +809,20 @@ function YXEggComponent:TryEndHatchShowcase()
         local Range = tonumber(self.PickRange) or 300
         if not Origin or not Loc or (Origin.X - Loc.X)^2 + (Origin.Y - Loc.Y)^2 + (Origin.Z - Loc.Z)^2 > Range * Range then
             self:InterruptShowcase()
-            ugcprint("[YXEggComponent] 玩家已离开展演范围，恢复操作并保留宝物")
+            ugcprint("[YXOriginalTreasureComponent] 玩家已离开展演范围，恢复操作并保留宝物")
             return
         end
     else
         OriginalEgg = self:FindNearestShowcaseOriginalEgg()
     end
     if OriginalEgg == nil then
-        ugcprint("[YXEggComponent] 附近没有处于展演的原始宝物，无法收入展馆")
+        ugcprint("[YXOriginalTreasureComponent] 附近没有处于展演的原始宝物，无法收入展馆")
         return
     end
 
     if OriginalEgg:EndShowcase() then
-        ugcprint("[YXEggComponent] 宝物交付成功")
+        ugcprint("[YXOriginalTreasureComponent] 宝物交付成功")
     end
 end
 
-return YXEggComponent
+return YXOriginalTreasureComponent

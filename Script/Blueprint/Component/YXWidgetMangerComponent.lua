@@ -22,7 +22,7 @@ function YXWidgetMangerComponent:ReceiveBeginPlay()
             },
             TreasureBag = {
                 ClassPath = UGCGameSystem.GetUGCResourcesFullPath("Asset/UI/BPWidget_TreasureBag.BPWidget_TreasureBag_C"),
-                ZOrder = 11900,
+                ZOrder = 10000,
                 Tag = "bNotAutoCreate",
             },
             GuardianChaseWarning = {

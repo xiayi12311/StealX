@@ -86,7 +86,6 @@ function BPWidget_TreasureBag:Destruct()
     self.Button_Treasure.OnClicked:Remove(self.ShowTreasure, self)
     self.Button_Close.OnClicked:Remove(self.CloseBag, self)
     self.Button_Cancel.OnClicked:Remove(self.HideDetail, self)
-    self.Button_Dismiss.OnClicked:Remove(self.HideDetail, self)
     self.Button_Carry.OnClicked:Remove(self.CarrySelected, self)
     self.Button_Return.OnClicked:Remove(self.ReturnHeld, self)
 end

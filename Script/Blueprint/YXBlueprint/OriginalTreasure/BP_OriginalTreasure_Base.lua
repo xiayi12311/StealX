@@ -1,4 +1,4 @@
----@class BP_Egg_Base_C:AActor
+---@class BP_OriginalTreasure_Base_C:AActor
 ---@field Camera UCameraComponent
 ---@field ShakeAnim UActorSequenceComponent
 ---@field Widget UWidgetComponent
@@ -6,7 +6,7 @@
 ---@field DefaultSceneRoot USceneComponent
 ---@field EggTypeID int32
 --Edit Below--
-local BP_Egg_Base = {}
+local BP_OriginalTreasure_Base = {}
 
 -- 服务端管理原始宝物的状态、尺寸和鉴定时间，客户端通过复制属性更新外观和进度。
 --
@@ -21,91 +21,91 @@ local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
 
 -- 原始宝物状态常量
-BP_Egg_Base.STATE_FREE = 0
-BP_Egg_Base.STATE_HELD = 1
-BP_Egg_Base.STATE_INCUBATING = 2
+BP_OriginalTreasure_Base.STATE_FREE = 0
+BP_OriginalTreasure_Base.STATE_HELD = 1
+BP_OriginalTreasure_Base.STATE_INCUBATING = 2
 -- 鉴定计时结束，等待鉴定者点「完成鉴定」领取：不可拾取、不可再鉴定
-BP_Egg_Base.STATE_HATCHED = 3
+BP_OriginalTreasure_Base.STATE_HATCHED = 3
 -- 展演中：宝物已生成、原始宝物已隐藏，等玩家点「收入展馆」把视角归位后再销毁
-BP_Egg_Base.STATE_SHOWCASE = 4
+BP_OriginalTreasure_Base.STATE_SHOWCASE = 4
 
 -- 宝物表和尺寸表路径
-BP_Egg_Base.TreasureTablePath = 'Asset/Data/Table/YX_TreasureTable.YX_TreasureTable'
-BP_Egg_Base.TreasureSizeTablePath = 'Asset/Data/Table/YX_TreasureSizeTable.YX_TreasureSizeTable'
+BP_OriginalTreasure_Base.TreasureTablePath = 'Asset/Data/Table/YX_TreasureTable.YX_TreasureTable'
+BP_OriginalTreasure_Base.TreasureSizeTablePath = 'Asset/Data/Table/YX_TreasureSizeTable.YX_TreasureSizeTable'
 
 -- 宝物的类（固定这一个）：外观网格不在代码里配，由宝物表 TreasurePath 按原始宝物类型指定
 -- 改宝物蓝图位置时同步改这里
-BP_Egg_Base.TreasureClassPath = 'Asset/Blueprint/YXBlueprint/Treasure/BP_Treasure_Base.BP_Treasure_Base_C'
+BP_OriginalTreasure_Base.TreasureClassPath = 'Asset/Blueprint/YXBlueprint/Treasure/BP_Treasure_Base.BP_Treasure_Base_C'
 
 -- 宝物朝向（Yaw，度）：固定朝世界 +Y，不跟原始宝物的朝向走
 -- 蓝图的前方是 +X，Yaw = 90 时 +X 正好指到世界 +Y
 -- 若宝物网格自身的正面不是 +X（而是 +Y 之类），把这里改成 0 / 180 校正
-BP_Egg_Base.TreasureYaw = 90
+BP_OriginalTreasure_Base.TreasureYaw = 90
 
 -- 鉴定时的围观教授（BP_Professer_Base）相关配置
 -- 教授蓝图类路径（改蓝图位置时同步改这里）
-BP_Egg_Base.ProfesserClassPath = 'Asset/Blueprint/YXBlueprint/Audience/BP_Professer_Base.BP_Professer_Base_C'
+BP_OriginalTreasure_Base.ProfesserClassPath = 'Asset/Blueprint/YXBlueprint/Audience/BP_Professer_Base.BP_Professer_Base_C'
 -- 鉴定开始时在原始宝物周围环绕生成的教授数量（<=0 表示不生成）
-BP_Egg_Base.ProfesserCount = 1
+BP_OriginalTreasure_Base.ProfesserCount = 1
 -- 环绕基准半径（cm）：原始宝物缩放为 1 时教授与原始宝物的水平距离
 -- 实际半径 = 基准半径 × sqrt(原始宝物当前 Actor 缩放)
 -- 用开方而不是线性：原始宝物放大时教授只拉开一半幅度，大原始宝物也不会显得离得太远
-BP_Egg_Base.ProfesserRadius = 150
+BP_OriginalTreasure_Base.ProfesserRadius = 150
 -- 起始角是否随机：为 true 时整个环绕随机转一个角度（每次鉴定时教授站位不同），
 -- 多个教授之间仍保持等角分布、不会互相重叠；为 false 时固定从原始宝物的 +X 侧开始
-BP_Egg_Base.ProfesserRandomAngle = true
+BP_OriginalTreasure_Base.ProfesserRandomAngle = true
 -- 教授的 XYZ 统一缩放
-BP_Egg_Base.ProfesserScale = 1
+BP_OriginalTreasure_Base.ProfesserScale = 1
 -- 朝向：BP_Professer_Base 模型的正面是蓝图的 **+Y 轴**，
 -- 所以让教授面向原始宝物 = 让 Actor 的 +Y 指向原始宝物（Yaw = 环绕角 + 90）
 -- 朝向修正（度）：模型正面不是蓝图 +Y 时微调；0 = 正好面向原始宝物
-BP_Egg_Base.ProfesserYawOffset = 0
+BP_OriginalTreasure_Base.ProfesserYawOffset = 0
 
 -- 放下时原始宝物相对“角色脚下地面”的额外抬高：0 = 原始宝物原点贴地；
 -- 若原始宝物模型的网格原点不在底部（放地上会陷进地面或仍略悬空），微调此值即可
-BP_Egg_Base.DropGroundOffsetZ = 0
-BP_Egg_Base.CarryOffsetZ = 100
+BP_OriginalTreasure_Base.DropGroundOffsetZ = 0
+BP_OriginalTreasure_Base.CarryOffsetZ = 100
 
 -- 复制属性（服务端与客户端都需要初始值）
-BP_Egg_Base.OriginalEggState = BP_Egg_Base.STATE_FREE
+BP_OriginalTreasure_Base.OriginalEggState = BP_OriginalTreasure_Base.STATE_FREE
 -- 鉴定总时长（秒）：服务器开始鉴定时写入，客户端据此本地倒计时并打印到屏幕
-BP_Egg_Base.IncubateTime = 0
+BP_OriginalTreasure_Base.IncubateTime = 0
 
 -- 持有该原始宝物的玩家 Key（0 = 无人持有）；同步给客户端，用于判断“我是否已持有原始宝物”
-BP_Egg_Base.HolderKey = 0
+BP_OriginalTreasure_Base.HolderKey = 0
 -- 持有者变更通知走全局消息广播（见 NotifyHolderKeyChanged）
 
 -- 鉴定者（领地主人）的玩家 Key（0 = 未知）：服务端用于给鉴定后生成的宝物记录归属，
 -- 同步给客户端后交互按钮据此判断「我是不是这件原始宝物的鉴定者」（只有主人能完成鉴定）
-BP_Egg_Base.IncubateOwnerKey = 0
+BP_OriginalTreasure_Base.IncubateOwnerKey = 0
 
 -- 生成这件原始宝物的点位 Actor（仅服务端；关卡里手摆的原始宝物为 nil）：放下时据此判断是否传回生成点
-BP_Egg_Base.OriginalEggSpawnArea = nil
+BP_OriginalTreasure_Base.OriginalEggSpawnArea = nil
 
 -- 生成时的世界坐标（仅服务端）：在对应区域内放下时，原始宝物回到这个位置
-BP_Egg_Base.OriginalEggSpawnLocation = nil
+BP_OriginalTreasure_Base.OriginalEggSpawnLocation = nil
 
 -- 客户端本地倒计时（秒），仅客户端标牌显示用，不参与同步
-BP_Egg_Base.ClientIncubateRemain = nil
+BP_OriginalTreasure_Base.ClientIncubateRemain = nil
 
 -- 鉴定进度标牌当前是否可见（仅客户端；用于幂等，避免每帧重复设置组件可见性）
-BP_Egg_Base.bProgressWidgetVisible = nil
+BP_OriginalTreasure_Base.bProgressWidgetVisible = nil
 
 -- 原始宝物的静态网格路径（来自宝物表 MeshPath）：换网格本身不参与网络复制，
 -- 所以路径走复制属性，服务端写入后客户端在 OnRep_OriginalEggMeshPath 里各自设置一次
-BP_Egg_Base.OriginalEggMeshPath = ""
+BP_OriginalTreasure_Base.OriginalEggMeshPath = ""
 
 -- 原始宝物的外观缩放（由服务端从尺寸表抽取，XYZ 统一）：Actor 缩放同样不参与网络复制，
 -- 数值走复制属性，客户端在 OnRep_OriginalEggScale 里各自应用
-BP_Egg_Base.OriginalEggScale = 1
+BP_OriginalTreasure_Base.OriginalEggScale = 1
 
 -- 网格缓存：路径 -> UStaticMesh，同一路径只 LoadObject 一次
-BP_Egg_Base.MeshCache = {}
+BP_OriginalTreasure_Base.MeshCache = {}
 
 --- 引擎回调：服务端读宝物表配置并置为 Free 状态；客户端补一次网格与缩放（初始复制不一定触发 OnRep）
 --- 执行端：双端可用
-function BP_Egg_Base:ReceiveBeginPlay()
-    BP_Egg_Base.SuperClass.ReceiveBeginPlay(self)
+function BP_OriginalTreasure_Base:ReceiveBeginPlay()
+    BP_OriginalTreasure_Base.SuperClass.ReceiveBeginPlay(self)
     if UGCGameSystem.IsServer() then
         self.Config = nil
         -- EggTypeID 为 0 说明是运行时生成（点位生成后才写入类型），等 InitOriginalEggType 再读配置
@@ -129,7 +129,7 @@ function BP_Egg_Base:ReceiveBeginPlay()
 end
 
 --- 仅鉴定中的本地标牌需要 Tick。退出时立即隐藏，不等待下一帧。
-function BP_Egg_Base:UpdateProgressTick()
+function BP_OriginalTreasure_Base:UpdateProgressTick()
     local bActive = self:IsIncubating()
     if UGCGameSystem.IsServer() and not self:GetHostController() then
         UGCActorComponentUtility.SetActorTickEnabled(self, false)
@@ -146,8 +146,8 @@ function BP_Egg_Base:UpdateProgressTick()
 end
 
 --- 累计实际帧间隔，每 0.1 秒左右更新一次距离、文本和进度。
-function BP_Egg_Base:ReceiveTick(DeltaTime)
-    BP_Egg_Base.SuperClass.ReceiveTick(self, DeltaTime)
+function BP_OriginalTreasure_Base:ReceiveTick(DeltaTime)
+    BP_OriginalTreasure_Base.SuperClass.ReceiveTick(self, DeltaTime)
     self.ProgressElapsed = (self.ProgressElapsed or 0) + DeltaTime
     if self.ProgressElapsed >= 0.1 then
         self:TickIncubateWidget(self.ProgressElapsed)
@@ -157,7 +157,7 @@ end
 
 --- 销毁前停止鉴定和展演，清理持有状态及围观教授。
 --- 执行端：双端可用
-function BP_Egg_Base:ReceiveEndPlay()
+function BP_OriginalTreasure_Base:ReceiveEndPlay()
     self:StopIncubateTimer()
     if UGCGameSystem.IsServer() then
         self:ReleaseBagSlot()
@@ -174,20 +174,20 @@ function BP_Egg_Base:ReceiveEndPlay()
     if UGCGameSystem.IsServer() and self.OriginalEggSpawnArea then NewGuide.Notify("lost",self,self.OriginalEggSpawnArea) end
     -- 原始宝物在鉴定途中被销毁（清场 / 重开 / 玩家离开）：围观教授必须一并清掉，不能残留在场上
     self:ClearIncubateProfessers()
-    BP_Egg_Base.SuperClass.ReceiveEndPlay(self)
+    BP_OriginalTreasure_Base.SuperClass.ReceiveEndPlay(self)
 end
 
 --- 声明需要网络复制的属性（服务端写、客户端收）
 --- 执行端：双端可用（引擎在类注册时调用）
 ---@return string 复制属性名列表
-function BP_Egg_Base:GetReplicatedProperties()
+function BP_OriginalTreasure_Base:GetReplicatedProperties()
     return "OriginalEggState", "IncubateTime", "HolderKey", "OriginalEggMeshPath", "OriginalEggScale", "IncubateOwnerKey", "ShakeSeq", "bShowcaseActive"
 end
 
 -- ⭐ 表数据 ⭐
 --- 新生成时随机尺寸，背包取出时恢复存档尺寸。
 --- 执行端：仅服务端
-function BP_Egg_Base:LoadConfig(SavedScale, TypeID)
+function BP_OriginalTreasure_Base:LoadConfig(SavedScale, TypeID)
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -197,7 +197,7 @@ function BP_Egg_Base:LoadConfig(SavedScale, TypeID)
     TypeID = tonumber(TypeID or self.EggTypeID)
     local Config = Index.ByType[TypeID]
     if not Config then
-        ugcprint("[BP_Egg_Base] 宝物表中未找到 EggTypeID=" .. tostring(TypeID))
+        ugcprint("[BP_OriginalTreasure_Base] 宝物表中未找到 EggTypeID=" .. tostring(TypeID))
         return false
     end
 
@@ -211,7 +211,7 @@ function BP_Egg_Base:LoadConfig(SavedScale, TypeID)
 end
 
 --- 服务端按浮点权重选尺寸档，再在该档的两个端点间均匀取值。
-function BP_Egg_Base:RollTreasureScale()
+function BP_OriginalTreasure_Base:RollTreasureScale()
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -219,7 +219,7 @@ function BP_Egg_Base:RollTreasureScale()
     local Pool = GameData.GetTreasureSizePool(self.TreasureSizeTablePath)
     local Range = GameData.PickTreasureEntry(Pool)
     if not Range then
-        ugcprint("[BP_Egg_Base] 尺寸表无有效档位，使用缩放 1，表路径=" .. self.TreasureSizeTablePath)
+        ugcprint("[BP_OriginalTreasure_Base] 尺寸表无有效档位，使用缩放 1，表路径=" .. self.TreasureSizeTablePath)
         return 1
     end
     return Range.Min + (Range.Max - Range.Min) * UGCMathUtility.RandomFloat()
@@ -229,7 +229,7 @@ end
 --- 原始宝物的 BeginPlay 早于外部对 EggTypeID 的赋值，光靠 BeginPlay 里的 LoadConfig 读不到配置
 --- 执行端：仅服务端
 ---@param EggTypeID number 原始宝物类型 ID（宝物表的 TypeID / ID）
-function BP_Egg_Base:InitOriginalEggType(EggTypeID, SavedScale)
+function BP_OriginalTreasure_Base:InitOriginalEggType(EggTypeID, SavedScale)
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -249,7 +249,7 @@ end
 --- 仅在服务端写入同步属性前规范化一次。
 ---@param Path string|nil 表里填的原始路径
 ---@return string|nil 规范化后的完整路径，空/无效返回 nil
-function BP_Egg_Base.NormalizeAssetPath(Path)
+function BP_OriginalTreasure_Base.NormalizeAssetPath(Path)
     if not UGCGameSystem.IsServer() then return nil end
     if Path == nil then
         return nil
@@ -279,12 +279,12 @@ end
 --- 执行端：仅服务端
 ---@param MeshPath string|nil 宝物表 MeshPath
 ---@return boolean 换网格成功为 true
-function BP_Egg_Base:SetOriginalEggMeshPath(MeshPath)
+function BP_OriginalTreasure_Base:SetOriginalEggMeshPath(MeshPath)
     if not UGCGameSystem.IsServer() then
         return false
     end
 
-    local Path = BP_Egg_Base.NormalizeAssetPath(MeshPath)
+    local Path = BP_OriginalTreasure_Base.NormalizeAssetPath(MeshPath)
     if Path == nil then
         return false
     end
@@ -297,20 +297,20 @@ end
 --- 换网格（服务端/客户端都会调用）：同一路径只加载一次，换完做枢轴校正
 --- 执行端：双端可用
 ---@return boolean 换网格成功为 true
-function BP_Egg_Base:ApplyOriginalEggMesh(Path)
+function BP_OriginalTreasure_Base:ApplyOriginalEggMesh(Path)
     Path = Path or self.OriginalEggMeshPath
     if self.StaticMesh == nil or not Path or Path == "" then
         return false
     end
 
-    local Mesh = BP_Egg_Base.MeshCache[Path]
+    local Mesh = BP_OriginalTreasure_Base.MeshCache[Path]
     if Mesh == nil then
         Mesh = UGCObjectUtility.LoadObject(Path)
         if not UGCObjectUtility.IsObjectValid(Mesh) then
-            ugcprint("[BP_Egg_Base] 加载原始宝物网格失败: " .. Path)
+            ugcprint("[BP_OriginalTreasure_Base] 加载原始宝物网格失败: " .. Path)
             return false
         end
-        BP_Egg_Base.MeshCache[Path] = Mesh
+        BP_OriginalTreasure_Base.MeshCache[Path] = Mesh
     end
 
     self.StaticMesh:SetStaticMesh(Mesh)
@@ -322,14 +322,14 @@ end
 --- 执行端：双端可用
 ---@param Mesh UStaticMesh 已换上的静态网格
 ---@return boolean 校正成功为 true
-function BP_Egg_Base:AlignMeshToPivot(Mesh)
+function BP_OriginalTreasure_Base:AlignMeshToPivot(Mesh)
     if self.StaticMesh == nil then
         return false
     end
 
     local Box = Mesh:GetBoundingBox()
     if Box == nil or Box.Min == nil or Box.Max == nil then
-        ugcprint("[BP_Egg_Base] 取不到网格包围盒，跳过枢轴校正")
+        ugcprint("[BP_OriginalTreasure_Base] 取不到网格包围盒，跳过枢轴校正")
         return false
     end
 
@@ -346,7 +346,7 @@ end
 
 --- 网格路径同步过来后换网格
 --- 执行端：仅客户端（复制属性回调）
-function BP_Egg_Base:OnRep_OriginalEggMeshPath()
+function BP_OriginalTreasure_Base:OnRep_OriginalEggMeshPath()
     if UGCGameSystem.IsServer() then return end
     self:ApplyOriginalEggMesh()
     self:ApplyOriginalEggScale()
@@ -359,7 +359,7 @@ end
 --- 执行端：仅服务端
 ---@param Scale number 尺寸表抽取的缩放值
 ---@return boolean 服务端设置成功时为 true
-function BP_Egg_Base:SetOriginalEggScale(Scale)
+function BP_OriginalTreasure_Base:SetOriginalEggScale(Scale)
     if not UGCGameSystem.IsServer() then
         return false
     end
@@ -379,14 +379,14 @@ end
 --- 用 Actor 缩放而不是网格组件的相对缩放：Actor 缩放会连带缩放网格的相对偏移，
 --- 这样 AlignMeshToPivot 的「底部对齐原点」在任意缩放下依然成立
 --- 执行端：双端可用
-function BP_Egg_Base:ApplyOriginalEggScale()
+function BP_OriginalTreasure_Base:ApplyOriginalEggScale()
     local Scale = self.OriginalEggScale
     self:SetActorScale3D(Vector.New(Scale, Scale, Scale))
 end
 
 --- 缩放值同步过来后应用
 --- 执行端：仅客户端（复制属性回调）
-function BP_Egg_Base:OnRep_OriginalEggScale()
+function BP_OriginalTreasure_Base:OnRep_OriginalEggScale()
     self:ApplyOriginalEggScale()
 end
 
@@ -394,7 +394,7 @@ end
 --- 切换原始宝物状态（Free / Held / Incubating），状态是同步属性，客户端会自动收到
 --- 执行端：仅服务端
 ---@param NewState number 目标状态（STATE_FREE / STATE_HELD / STATE_INCUBATING）
-function BP_Egg_Base:SetState(NewState)
+function BP_OriginalTreasure_Base:SetState(NewState)
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -407,21 +407,21 @@ end
 --- 原始宝物是否处于 Free 状态（在地上，任何玩家可拾取）
 --- 执行端：双端可用
 ---@return boolean 是 Free 为 true
-function BP_Egg_Base:IsFree()
+function BP_OriginalTreasure_Base:IsFree()
     return self.OriginalEggState == self.STATE_FREE
 end
 
 --- 原始宝物是否处于 Held 状态（被玩家持有）
 --- 执行端：双端可用
 ---@return boolean 是 Held 为 true
-function BP_Egg_Base:IsHeld()
+function BP_OriginalTreasure_Base:IsHeld()
     return self.OriginalEggState == self.STATE_HELD
 end
 
 --- 原始宝物是否处于 Incubating 状态（鉴定中，放下后不可取回）
 --- 执行端：双端可用
 ---@return boolean 鉴定中为 true
-function BP_Egg_Base:IsIncubating()
+function BP_OriginalTreasure_Base:IsIncubating()
     return self.OriginalEggState == self.STATE_INCUBATING
 end
 
@@ -429,32 +429,32 @@ end
 --- 该状态的原始宝物不会被拾取、不会被放下逻辑打回 Free，也不会再次进入鉴定
 --- 执行端：双端可用
 ---@return boolean 鉴定完成为 true
-function BP_Egg_Base:IsHatched()
+function BP_OriginalTreasure_Base:IsHatched()
     return self.OriginalEggState == self.STATE_HATCHED
 end
 
 --- 原始宝物是否处于 Showcase 状态（展演中：宝物已生成、原始宝物已隐藏，等玩家收进展馆）
 --- 执行端：双端可用
 ---@return boolean 展演中为 true
-function BP_Egg_Base:IsShowcase()
+function BP_OriginalTreasure_Base:IsShowcase()
     return self.OriginalEggState == self.STATE_SHOWCASE
 end
 
 -- ⭐ 属性同步回调 ⭐
-function BP_Egg_Base:OnRep_OriginalEggState()
+function BP_OriginalTreasure_Base:OnRep_OriginalEggState()
     if UGCGameSystem.IsServer() then return end
     self:UpdateProgressTick()
 end
 
 --- 客户端交互组件按同步的归属筛选可鉴定、可收取的宝物。
-function BP_Egg_Base:OnRep_IncubateOwnerKey()
+function BP_OriginalTreasure_Base:OnRep_IncubateOwnerKey()
     if UGCGameSystem.IsServer() then return end
     UGCGenericMessageSystem.BroadcastUserDefinedGlobalMessage("YX.OriginalEgg.IncubateOwnerKeyChanged", self.IncubateOwnerKey, self)
 end
 
 --- 鉴定总时长同步到客户端，作为本地倒计时的起点。
 --- 执行端：仅客户端（复制属性回调）
-function BP_Egg_Base:OnRep_IncubateTime()
+function BP_OriginalTreasure_Base:OnRep_IncubateTime()
     if UGCGameSystem.IsServer() then return end
     self.ClientIncubateRemain = nil
     if self:IsIncubating() then
@@ -465,7 +465,7 @@ end
 
 --- 持有者变更回调（客户端）：只广播全局消息，使用方按自己的 Key 判断是否与自己有关
 --- 执行端：仅客户端（复制属性回调）
-function BP_Egg_Base:OnRep_HolderKey()
+function BP_OriginalTreasure_Base:OnRep_HolderKey()
     if UGCGameSystem.IsServer() then return end
     local New = tonumber(self.HolderKey) or 0
     local Prev = tonumber(self.LastHolderKey) or 0
@@ -476,7 +476,7 @@ end
 
 --- 摇晃播次同步过来：本端播一次演出（StartPlay 不参与网络复制，只能各端自己播）
 --- 执行端：仅客户端（复制属性回调）
-function BP_Egg_Base:OnRep_ShakeSeq()
+function BP_OriginalTreasure_Base:OnRep_ShakeSeq()
     self:PlayShakeAnim()
 end
 
@@ -484,7 +484,7 @@ end
 --- 执行端：双端可用
 ---@param PlayerKey number 玩家 PlayerKey
 ---@return boolean 被该玩家持有为 true
-function BP_Egg_Base:IsHeldByKey(PlayerKey)
+function BP_OriginalTreasure_Base:IsHeldByKey(PlayerKey)
     local Holder = tonumber(self.HolderKey) or 0
 
     return Holder ~= 0 and Holder == tonumber(PlayerKey)
@@ -493,15 +493,15 @@ end
 --- 是否已被某玩家占用（有持有者）；用于拾取判定的加固
 --- 执行端：双端可用
 ---@return boolean 有持有者为 true
-function BP_Egg_Base:IsOccupied()
+function BP_OriginalTreasure_Base:IsOccupied()
     return (tonumber(self.HolderKey) or 0) ~= 0
 end
 
 -- 屏幕空间标牌只在鉴定中显示，按角色距离（厘米）限制可见范围。
-BP_Egg_Base.WidgetShowDistance = 500
+BP_OriginalTreasure_Base.WidgetShowDistance = 500
 
 --- 服务端仅在主机上存在本地控制器。角色重生后仍按控制器重新取 Pawn。
-function BP_Egg_Base:GetHostController()
+function BP_OriginalTreasure_Base:GetHostController()
     if not UGCGameSystem.IsServer() then return nil end
     if UE.IsValid(self.HostController) then
         return self.HostController
@@ -515,7 +515,7 @@ function BP_Egg_Base:GetHostController()
 end
 
 --- 按角色和原始宝物的距离判断，第三人称拉远相机不影响标牌。
-function BP_Egg_Base:IsLocalPawnNearOriginalEgg(HostController)
+function BP_OriginalTreasure_Base:IsLocalPawnNearOriginalEgg(HostController)
     local Pawn
     if UGCGameSystem.IsServer() then
         if not UE.IsValid(HostController) then return false end
@@ -544,7 +544,7 @@ end
 --- 显示/隐藏鉴定进度标牌（幂等：状态没变不重复设置）
 --- 仅由本地标牌更新流程调用。
 ---@param bVisible boolean true = 显示标牌
-function BP_Egg_Base:SetProgressWidgetVisible(bVisible)
+function BP_OriginalTreasure_Base:SetProgressWidgetVisible(bVisible)
     if self.bProgressWidgetVisible == bVisible or not UE.IsValid(self.Widget) then
         return
     end
@@ -557,7 +557,7 @@ end
 --- 供客户端和主机的本地标牌使用。
 ---@param Remain number 剩余秒数
 ---@param Total number 鉴定总时长（秒）
-function BP_Egg_Base:RefreshProgressWidget(Remain, Total)
+function BP_OriginalTreasure_Base:RefreshProgressWidget(Remain, Total)
     if not UE.IsValid(self.Widget) then
         return
     end
@@ -572,7 +572,7 @@ function BP_Egg_Base:RefreshProgressWidget(Remain, Total)
 end
 
 --- 离开可见范围时仍推进倒计时，重新靠近时显示剩余时间。
-function BP_Egg_Base:TickIncubateWidget(DeltaTime)
+function BP_OriginalTreasure_Base:TickIncubateWidget(DeltaTime)
     local HostController
     if UGCGameSystem.IsServer() then
         HostController = self:GetHostController()
@@ -603,12 +603,12 @@ function BP_Egg_Base:TickIncubateWidget(DeltaTime)
     self:RefreshProgressWidget(self.ClientIncubateRemain, Total)
 end
 
-function BP_Egg_Base:NotifyHolderKeyChanged(NewHolderKey, PreviousHolderKey)
+function BP_OriginalTreasure_Base:NotifyHolderKeyChanged(NewHolderKey, PreviousHolderKey)
     UGCGenericMessageSystem.BroadcastUserDefinedGlobalMessage("YX.OriginalEgg.HolderKeyChanged", NewHolderKey, PreviousHolderKey)
 end
 -- ⭐ 拾取/放下（仅服务端） ⭐
 -- 在写入实际持有者后，通知涉及的两个玩家重新读取宝物持有状态。
-function BP_Egg_Base:SetHolderKey(NewHolderKey)
+function BP_OriginalTreasure_Base:SetHolderKey(NewHolderKey)
     if not UGCGameSystem.IsServer() then return end
     local PreviousHolderKey = tonumber(self.HolderKey) or 0
     if PreviousHolderKey == NewHolderKey then return end
@@ -628,7 +628,7 @@ end
 --- 执行端：仅服务端
 ---@param Pawn UGCPlayerPawn 拾取者
 ---@return boolean 拾取成功为 true
-function BP_Egg_Base:PickUpByPawn(Pawn)
+function BP_OriginalTreasure_Base:PickUpByPawn(Pawn)
     if not UGCGameSystem.IsServer() then
         return false
     end
@@ -645,7 +645,7 @@ function BP_Egg_Base:PickUpByPawn(Pawn)
     -- 否则会留下「状态是 Held、HolderKey 还是 0」的死原始宝物——谁都拾不起来
     local HolderKey = tonumber(UGCGameSystem.GetPlayerKeyByPlayerPawn(Pawn)) or 0
     if HolderKey == 0 then
-        ugcprint("[BP_Egg_Base] 拾取失败：取不到拾取者的 PlayerKey")
+        ugcprint("[BP_OriginalTreasure_Base] 拾取失败：取不到拾取者的 PlayerKey")
         return false
     end
 
@@ -658,7 +658,7 @@ function BP_Egg_Base:PickUpByPawn(Pawn)
     UGCActorComponentUtility.AttachToActor(self, Pawn, Keep, Keep, Keep, "")
     if self:GetAttachParentActor() ~= Pawn then
         UGCActorComponentUtility.SetActorLocation(self, OldPos)
-        ugcprint("[BP_Egg_Base] 抱起失败，未附着到角色 PlayerKey=" .. tostring(HolderKey))
+        ugcprint("[BP_OriginalTreasure_Base] 抱起失败，未附着到角色 PlayerKey=" .. tostring(HolderKey))
         return false
     end
 
@@ -670,7 +670,7 @@ function BP_Egg_Base:PickUpByPawn(Pawn)
     return true
 end
 
-function BP_Egg_Base:ReleaseBagSlot()
+function BP_OriginalTreasure_Base:ReleaseBagSlot()
     if not UGCGameSystem.IsServer() then return end
     local PC = self.BagController
     if UE.IsValid(PC) and PC.HeldOriginalTreasureSlot == self.BagSlot then
@@ -681,7 +681,7 @@ function BP_Egg_Base:ReleaseBagSlot()
 end
 
 -- 背包手持物只在场景中临时展示，不允许落地成为可被他人拾取的物品。
-function BP_Egg_Base:ReturnToBag()
+function BP_OriginalTreasure_Base:ReturnToBag()
     if not UGCGameSystem.IsServer() or not self.BagSlot then return end
     self.bStoredInBag = true
     self:ReleaseBagSlot()
@@ -693,14 +693,14 @@ end
 --- 执行端：仅服务端
 ---@param Pawn UGCPlayerPawn 放下者（无效时只脱离携带，不改位置）
 ---@param bSkipSettle boolean|nil 为 true 时不结算落点（鉴定流程用，原始宝物留在玩家脚下）
-function BP_Egg_Base:DropByPawn(Pawn, bSkipSettle)
+function BP_OriginalTreasure_Base:DropByPawn(Pawn, bSkipSettle)
     if not UGCGameSystem.IsServer() then
         return
     end
 
     -- 放下操作不能将正在鉴定的原始宝物重置为可拾取状态。
     if self:IsIncubating() then
-        ugcprint("[BP_Egg_Base] 鉴定中的原始宝物不能放下")
+        ugcprint("[BP_OriginalTreasure_Base] 鉴定中的原始宝物不能放下")
         return
     end
 
@@ -747,7 +747,7 @@ end
 --- 普通放下 / 死亡掉落都会自动走到这里；其他玩法需要重算时也可直接调
 --- 执行端：仅服务端
 ---@return boolean 已传回生成点为 true
-function BP_Egg_Base:SettleDroppedOriginalEgg()
+function BP_OriginalTreasure_Base:SettleDroppedOriginalEgg()
     if not UGCGameSystem.IsServer() then
         return false
     end
@@ -764,7 +764,7 @@ end
 --- 用于持有者异常离开（掉线/PC 销毁）且没有可用 Pawn 落脚的情形，避免原始宝物被“幽灵持有”而无人可拾
 --- 落点同样按区域结算，按脱离附着时的当前坐标判（没有 Pawn 可落脚，不贴地面）
 --- 执行端：仅服务端
-function BP_Egg_Base:ReleaseInPlace()
+function BP_OriginalTreasure_Base:ReleaseInPlace()
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -794,14 +794,14 @@ end
 --- 教授蓝图类（缓存一次，避免每次 LoadClass）
 --- 执行端：仅服务端
 ---@return UClass|nil 加载失败返回 nil
-function BP_Egg_Base:GetProfesserClass()
+function BP_OriginalTreasure_Base:GetProfesserClass()
     if self.ProfesserClass ~= nil then
         return self.ProfesserClass
     end
 
     self.ProfesserClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(self.ProfesserClassPath))
     if self.ProfesserClass == nil then
-        ugcprint("[BP_Egg_Base] 加载教授类失败: " .. tostring(self.ProfesserClassPath))
+        ugcprint("[BP_OriginalTreasure_Base] 加载教授类失败: " .. tostring(self.ProfesserClassPath))
     end
 
     return self.ProfesserClass
@@ -809,7 +809,7 @@ end
 
 --- 清掉这件原始宝物已生成的围观教授（鉴定完成、原始宝物被销毁时调用，幂等）
 --- 执行端：仅服务端
-function BP_Egg_Base:ClearIncubateProfessers()
+function BP_OriginalTreasure_Base:ClearIncubateProfessers()
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -832,7 +832,7 @@ end
 --- 起始角随机（ProfesserRandomAngle）：每次鉴定时教授站位不同，多个教授之间仍等角不重叠
 --- 重复调用会先清掉上一轮的教授，不会越叠越多
 --- 执行端：仅服务端
-function BP_Egg_Base:SpawnIncubateProfessers()
+function BP_OriginalTreasure_Base:SpawnIncubateProfessers()
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -851,7 +851,7 @@ function BP_Egg_Base:SpawnIncubateProfessers()
 
     local OriginalEggLoc = UGCActorComponentUtility.GetActorLocation(self)
     if OriginalEggLoc == nil then
-        ugcprint("[BP_Egg_Base] 取不到原始宝物的位置，跳过生成围观教授")
+        ugcprint("[BP_OriginalTreasure_Base] 取不到原始宝物的位置，跳过生成围观教授")
         return
     end
 
@@ -896,7 +896,7 @@ function BP_Egg_Base:SpawnIncubateProfessers()
 
     self.SpawnedProfessers = Spawned
     if #Spawned < Count then
-        ugcprint(string.format("[BP_Egg_Base] 围观教授生成不足 %d/%d", #Spawned, Count))
+        ugcprint(string.format("[BP_OriginalTreasure_Base] 围观教授生成不足 %d/%d", #Spawned, Count))
     end
 end
 
@@ -905,7 +905,7 @@ end
 --- 到时后进入等待玩家完成鉴定的状态。
 --- 执行端：仅服务端
 ---@param OwnerKey number 鉴定者（领地主人）的玩家 Key，用于给宝物记录归属
-function BP_Egg_Base:StartIncubate(OwnerKey)
+function BP_OriginalTreasure_Base:StartIncubate(OwnerKey)
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -919,7 +919,7 @@ function BP_Egg_Base:StartIncubate(OwnerKey)
     local IncubateTime = self:CalcIncubateTime()
     self.IncubateTime = IncubateTime
     self:SetState(self.STATE_INCUBATING)
-    ugcprint("[BP_Egg_Base] 开始鉴定，鉴定时间=" .. tostring(IncubateTime) .. " 秒，OwnerKey=" .. tostring(self.IncubateOwnerKey))
+    ugcprint("[BP_OriginalTreasure_Base] 开始鉴定，鉴定时间=" .. tostring(IncubateTime) .. " 秒，OwnerKey=" .. tostring(self.IncubateOwnerKey))
     self:StopIncubateTimer()
     if IncubateTime == 0 then
         self:FinishIncubate()
@@ -939,7 +939,7 @@ end
 
 --- 停止鉴定计时器（原始宝物销毁、或重复开始鉴定前调用）
 --- 执行端：双端可用（计时器只在服务端创建，客户端调用为空操作）
-function BP_Egg_Base:StopIncubateTimer()
+function BP_OriginalTreasure_Base:StopIncubateTimer()
     if self.IncubateTimerHandle ~= nil then
         UGCTimerUtility.RemoveLuaTimer(self.IncubateTimerHandle)
         self.IncubateTimerHandle = nil
@@ -949,14 +949,14 @@ end
 --- 按生成时的尺寸修正宝物表 AuthenticateTime，最多为基础时间的 20 倍。
 --- 执行端：仅服务端
 ---@return number 鉴定总时长（秒）
-function BP_Egg_Base:CalcIncubateTime()
+function BP_OriginalTreasure_Base:CalcIncubateTime()
     if not UGCGameSystem.IsServer() then
         return
     end
 
     local BaseTime = self.Config and tonumber(self.Config.AuthenticateTime)
     if not BaseTime or BaseTime < 0 then
-        ugcprint("[BP_Egg_Base] AuthenticateTime 无效，基础时间按 10 秒计算，EggTypeID=" .. tostring(self.EggTypeID))
+        ugcprint("[BP_OriginalTreasure_Base] AuthenticateTime 无效，基础时间按 10 秒计算，EggTypeID=" .. tostring(self.EggTypeID))
         BaseTime = 10
     end
 
@@ -973,7 +973,7 @@ end
 --- 鉴定到点：停计时器、清掉围观教授，并把原始宝物转成「鉴定完成」状态
 --- 原始宝物不在这里销毁、宝物也不在这里生成：等鉴定者靠近点「完成鉴定」（见 CompleteAuthentication）再兑现
 --- 执行端：仅服务端
-function BP_Egg_Base:FinishIncubate()
+function BP_OriginalTreasure_Base:FinishIncubate()
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -982,7 +982,7 @@ function BP_Egg_Base:FinishIncubate()
     if not UGCObjectUtility.IsObjectValid(self) then
         self:StopIncubateTimer()
         self:ClearIncubateProfessers()
-        ugcprint("[BP_Egg_Base] 鉴定结束时原始宝物已失效，跳过完成处理")
+        ugcprint("[BP_OriginalTreasure_Base] 鉴定结束时原始宝物已失效，跳过完成处理")
         return
     end
 
@@ -990,21 +990,21 @@ function BP_Egg_Base:FinishIncubate()
     -- 围观教授在鉴定完成时立即消失（原始宝物留在原地等主人来领）
     self:ClearIncubateProfessers()
     self:SetState(self.STATE_HATCHED)
-    ugcprint("[BP_Egg_Base] 鉴定计时结束，等待玩家确认 EggTypeID=" .. tostring(self.EggTypeID)
+    ugcprint("[BP_OriginalTreasure_Base] 鉴定计时结束，等待玩家确认 EggTypeID=" .. tostring(self.EggTypeID)
         .. " OwnerKey=" .. tostring(self.IncubateOwnerKey))
 end
 
 --- 宝物的类（缓存一次，避免每次生成都 LoadClass）
 --- 执行端：仅服务端
 ---@return UClass|nil 加载失败返回 nil
-function BP_Egg_Base:GetTreasureClass()
+function BP_OriginalTreasure_Base:GetTreasureClass()
     if self.TreasureClass ~= nil then
         return self.TreasureClass
     end
 
     self.TreasureClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(self.TreasureClassPath))
     if self.TreasureClass == nil then
-        ugcprint("[BP_Egg_Base] 加载宝物类失败: " .. tostring(self.TreasureClassPath))
+        ugcprint("[BP_OriginalTreasure_Base] 加载宝物类失败: " .. tostring(self.TreasureClassPath))
     end
 
     return self.TreasureClass
@@ -1014,13 +1014,13 @@ end
 --- 网格换不上不影响生成：宝物蓝图自带默认网格，先保证原始宝物能被兑现
 --- 执行端：仅服务端
 ---@return AActor|nil 生成的宝物，失败返回 nil
-function BP_Egg_Base:SpawnTreasure()
+function BP_OriginalTreasure_Base:SpawnTreasure()
     if not UGCGameSystem.IsServer() then
         return
     end
 
     if self.Config == nil then
-        ugcprint("[BP_Egg_Base] 没有原始宝物配置，无法生成宝物 EggTypeID=" .. tostring(self.EggTypeID))
+        ugcprint("[BP_OriginalTreasure_Base] 没有原始宝物配置，无法生成宝物 EggTypeID=" .. tostring(self.EggTypeID))
         return nil
     end
 
@@ -1040,7 +1040,7 @@ function BP_Egg_Base:SpawnTreasure()
 
     local Treasure = UGCActorComponentUtility.SpawnActor(UGCGameSystem.GetGameState(), TreasureClass, Loc, SpawnRot, Vector.New(Scale, Scale, Scale), nil)
     if Treasure == nil then
-        ugcprint("[BP_Egg_Base] 生成宝物失败 EggTypeID=" .. tostring(self.EggTypeID))
+        ugcprint("[BP_OriginalTreasure_Base] 生成宝物失败 EggTypeID=" .. tostring(self.EggTypeID))
         return nil
     end
 
@@ -1058,7 +1058,7 @@ function BP_Egg_Base:SpawnTreasure()
     local TreasurePath = self.Config.TreasurePath
     if Treasure.SetTreasureMeshPath ~= nil then
         if TreasurePath == nil or tostring(TreasurePath) == "" then
-            ugcprint("[BP_Egg_Base] 宝物表 TreasurePath 未配置，宝物保持蓝图默认网格 EggTypeID=" .. tostring(self.EggTypeID))
+            ugcprint("[BP_OriginalTreasure_Base] 宝物表 TreasurePath 未配置，宝物保持蓝图默认网格 EggTypeID=" .. tostring(self.EggTypeID))
         else
             Treasure:SetTreasureMeshPath(TreasurePath)
         end
@@ -1073,27 +1073,27 @@ end
 -- ⭐ 完成鉴定演出（ActorSequence 组件 ShakeAnim）⭐
 -- 摇晃时长（秒）：按 ShakeAnim 里序列的实际长度填（代码读不到序列长度），
 -- 到点后才销毁原始宝物并展示宝物；填 0 表示不等待、当帧直接出宝物
-BP_Egg_Base.HatchShakeDuration = 1.2
+BP_OriginalTreasure_Base.HatchShakeDuration = 1.2
 
 -- 摇晃播次（复制属性）：服务端自增，客户端在 OnRep_ShakeSeq 里各自 StartPlay 一次
-BP_Egg_Base.ShakeSeq = 0
+BP_OriginalTreasure_Base.ShakeSeq = 0
 
 -- 完成鉴定进行中（仅服务端）：演出期间挡住重复点击，避免连点生成两个宝物
-BP_Egg_Base.bShowcaseActive = false
+BP_OriginalTreasure_Base.bShowcaseActive = false
 
-function BP_Egg_Base:OnRep_bShowcaseActive()
+function BP_OriginalTreasure_Base:OnRep_bShowcaseActive()
     if UGCGameSystem.IsServer() then return end
     UGCGenericMessageSystem.BroadcastUserDefinedGlobalMessage("YX.OriginalEgg.ShowcaseChanged", self.bShowcaseActive, self)
 end
 
 -- 展演相机：把鉴定者视角切到原始宝物上自带的 Camera 组件（原始宝物 Actor 作为 ViewTarget），线性切换时长（秒）
-BP_Egg_Base.ShowcaseBlendTime = 0.6
+BP_OriginalTreasure_Base.ShowcaseBlendTime = 0.6
 
 --- 在本端播放摇晃演出（ShakeAnim 组件的 StartPlay）
 --- 每端各播一次：服务端在自增播次时直接调，客户端在 OnRep_ShakeSeq 里调
 --- 执行端：双端可用
 ---@return boolean 已触发播放为 true
-function BP_Egg_Base:PlayShakeAnim()
+function BP_OriginalTreasure_Base:PlayShakeAnim()
     local Comp = self.ShakeAnim
     if Comp == nil or not UE.IsValid(Comp) then
         return false
@@ -1101,7 +1101,7 @@ function BP_Egg_Base:PlayShakeAnim()
 
     -- 播放接口是 StartPlay：拿不到就跳过演出，不能因此中断完成鉴定流程
     if Comp.StartPlay == nil then
-        ugcprint("[BP_Egg_Base] ShakeAnim 上没有 StartPlay，跳过摇晃演出")
+        ugcprint("[BP_OriginalTreasure_Base] ShakeAnim 上没有 StartPlay，跳过摇晃演出")
         return false
     end
 
@@ -1111,7 +1111,7 @@ end
 
 --- 停止完成鉴定的演出计时器（原始宝物销毁 / 演出途中被清场时调用）
 --- 执行端：双端可用（计时器只在服务端创建，客户端调用为空操作）
-function BP_Egg_Base:StopHatchTimer()
+function BP_OriginalTreasure_Base:StopHatchTimer()
     if self.HatchTimer ~= nil then
         UGCTimerUtility.RemoveLuaTimer(self.HatchTimer)
         self.HatchTimer = nil
@@ -1123,7 +1123,7 @@ end
 --- 只有鉴定者会走到这里（交互按钮的可见性与服务端入口都按 IncubateOwnerKey 过滤）
 --- 执行端：仅服务端
 ---@return boolean 已开始完成鉴定流程为 true
-function BP_Egg_Base:CompleteAuthentication()
+function BP_OriginalTreasure_Base:CompleteAuthentication()
     if not UGCGameSystem.IsServer() then
         return false
     end
@@ -1133,7 +1133,7 @@ function BP_Egg_Base:CompleteAuthentication()
     end
 
     if not self:IsHatched() then
-        ugcprint("[BP_Egg_Base] 原始宝物鉴定计时尚未结束 OriginalEggState=" .. tostring(self.OriginalEggState))
+        ugcprint("[BP_OriginalTreasure_Base] 原始宝物鉴定计时尚未结束 OriginalEggState=" .. tostring(self.OriginalEggState))
         return false
     end
 
@@ -1167,7 +1167,7 @@ end
 --- 时长 <= 0 表示不等待，当帧直接收尾
 --- 执行端：仅服务端
 ---@param Duration number 摇晃时长（秒）
-function BP_Egg_Base:BeginHatchShake(Duration)
+function BP_OriginalTreasure_Base:BeginHatchShake(Duration)
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -1193,7 +1193,7 @@ end
 
 --- 演出结束：生成宝物、隐藏原始宝物并进入展演状态（生成失败则还原视角保留原始宝物）
 --- 执行端：仅服务端
-function BP_Egg_Base:FinishAuthenticationSequence()
+function BP_OriginalTreasure_Base:FinishAuthenticationSequence()
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -1211,7 +1211,7 @@ function BP_Egg_Base:FinishAuthenticationSequence()
 
     -- 先确认宝物能生成：生成失败就把视角与操作还回去，原始宝物留着可以重试
     if self:SpawnTreasure() == nil then
-        ugcprint("[BP_Egg_Base] 生成宝物失败，原始宝物保留等待重试 EggTypeID=" .. tostring(self.EggTypeID))
+        ugcprint("[BP_OriginalTreasure_Base] 生成宝物失败，原始宝物保留等待重试 EggTypeID=" .. tostring(self.EggTypeID))
         self:ResetShowcase()
         return
     end
@@ -1222,13 +1222,13 @@ function BP_Egg_Base:FinishAuthenticationSequence()
 end
 
 --- 服务端记录实际切镜头的角色和控制器，死亡或离开时不依赖按 Key 重新查找。
-function BP_Egg_Base:StartShowcaseView()
+function BP_OriginalTreasure_Base:StartShowcaseView()
     if not UGCGameSystem.IsServer() then return false end
     local Key = tonumber(self.IncubateOwnerKey) or 0
     local PC = UGCGameSystem.GetPlayerControllerByPlayerKey(Key)
     local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(Key)
     if not UE.IsValid(PC) or not UE.IsValid(Pawn) or PC:IsGameplayPawnDead(Pawn) then
-        ugcprint("[BP_Egg_Base] 展演角色不可用 OwnerKey=" .. tostring(Key))
+        ugcprint("[BP_OriginalTreasure_Base] 展演角色不可用 OwnerKey=" .. tostring(Key))
         return false
     end
     local OriginalEggs = PC.YXEggComponent
@@ -1243,7 +1243,7 @@ function BP_Egg_Base:StartShowcaseView()
     return true
 end
 
-function BP_Egg_Base:SetOwnerControlLock(bLock)
+function BP_OriginalTreasure_Base:SetOwnerControlLock(bLock)
     if not UGCGameSystem.IsServer() then return end
     local PC = self.ShowcaseController
     local GameState = UGCGameSystem.GetGameState()
@@ -1253,7 +1253,7 @@ function BP_Egg_Base:SetOwnerControlLock(bLock)
 end
 
 --- 正常结束和异常中断共用。只释放本次展演持有的视角和输入锁。
-function BP_Egg_Base:ResetShowcase()
+function BP_OriginalTreasure_Base:ResetShowcase()
     if not UGCGameSystem.IsServer() then return end
     self:StopHatchTimer()
     self:StopShowcaseTimer()
@@ -1275,7 +1275,7 @@ function BP_Egg_Base:ResetShowcase()
 end
 
 --- 正常回镜结束或玩家中途离开时，只有已交付的原始宝物可以销毁。
-function BP_Egg_Base:FinishShowcase()
+function BP_OriginalTreasure_Base:FinishShowcase()
     if not UGCGameSystem.IsServer() then return end
     self:ResetShowcase()
     if self.bTreasureDelivered then
@@ -1283,7 +1283,7 @@ function BP_Egg_Base:FinishShowcase()
     end
 end
 
-function BP_Egg_Base:GiveTreasureToOwner()
+function BP_OriginalTreasure_Base:GiveTreasureToOwner()
     if not UGCGameSystem.IsServer() then
         return false
     end
@@ -1307,7 +1307,7 @@ end
 
 --- 停止收尾计时器（视角归位后销毁原始宝物用）
 --- 执行端：双端可用（计时器只在服务端创建）
-function BP_Egg_Base:StopShowcaseTimer()
+function BP_OriginalTreasure_Base:StopShowcaseTimer()
     if self.ShowcaseTimer ~= nil then
         UGCTimerUtility.RemoveLuaTimer(self.ShowcaseTimer)
         self.ShowcaseTimer = nil
@@ -1315,7 +1315,7 @@ function BP_Egg_Base:StopShowcaseTimer()
 end
 
 --- 仅在宝物成功附着后进入回镜阶段。失败先解锁，保留展品供主人靠近重试。
-function BP_Egg_Base:EndShowcase()
+function BP_OriginalTreasure_Base:EndShowcase()
     if not UGCGameSystem.IsServer() then return false end
     if not UE.IsValid(self) or not self:IsShowcase() or self.bTreasureDelivered then return false end
 
@@ -1327,7 +1327,7 @@ function BP_Egg_Base:EndShowcase()
             UGCActorComponentUtility.SetActorVisible(self, true)
             self:SetState(self.STATE_HATCHED)
         end
-        ugcprint("[BP_Egg_Base] 宝物交付失败，保留原始宝物等待重试 OwnerKey=" .. tostring(self.IncubateOwnerKey))
+        ugcprint("[BP_OriginalTreasure_Base] 宝物交付失败，保留原始宝物等待重试 OwnerKey=" .. tostring(self.IncubateOwnerKey))
         return false
     end
 
@@ -1348,4 +1348,4 @@ function BP_Egg_Base:EndShowcase()
     return true
 end
 
-return BP_Egg_Base
+return BP_OriginalTreasure_Base

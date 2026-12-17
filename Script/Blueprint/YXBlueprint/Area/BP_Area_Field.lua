@@ -163,11 +163,11 @@ function BP_Area_Field:OnOriginalEggHoldCheck()
     for i = 1, #OriginalEggList do
         local OriginalEgg = OriginalEggList[i]
         local HolderKey = tonumber(OriginalEgg.HolderKey) or 0
-        local OriginalEggPath = UGCObjectUtility.GetObjectPathName(OriginalEgg)
-        NextCache[OriginalEggPath] = HolderKey
+        local OriginalTreasurePath = UGCObjectUtility.GetObjectPathName(OriginalEgg)
+        NextCache[OriginalTreasurePath] = HolderKey
         -- 首轮只建缓存，忽略首轮已被持有的原始宝物
         if HolderCache ~= nil and HolderKey > 0
-            and (tonumber(HolderCache[OriginalEggPath]) or 0) == 0 and NewStolenKey == 0 then
+            and (tonumber(HolderCache[OriginalTreasurePath]) or 0) == 0 and NewStolenKey == 0 then
             local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(HolderKey)
             if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
                 NewStolenPawn, NewStolenKey = Pawn, HolderKey
