@@ -1,6 +1,8 @@
 ---@class UGCGameState_C:BP_UGCGameState_C
 ---@field YX_RPCComponent YX_RPCComponent_C
 ---@field SpecialBlockingVolume TSoftObjectPtr<ABlockingVolume>
+---@field NumberUnitTable UDataTable
+---@field NumberDecimalPlaces int32
 --Edit Below--
 local UGCGameState = {}
 local Delegate = require("common.Delegate")
@@ -11,6 +13,22 @@ UGCGameSystem.UGCRequire('Script.Common.UGCGameData')
 UGCGameSystem.UGCRequire('Script.Common.YX_CrowdManager')
 UGCGameSystem.UGCRequire('Script.Common.BigNumber')
 UGCGameSystem.UGCRequire('Script.Common.PerformanceMonitor')
+
+-- 数字显示配置由本局 GameState 持有，只缓存 Lua 值。蓝图或表尚未就绪时留给后续刷新重试。
+function UGCGameState:GetNumberDisplayConfig()
+    if self.NumberDisplayConfig then return self.NumberDisplayConfig end
+    local UnitTable = self.NumberUnitTable
+    if not UE.IsValid(UnitTable) then return end
+    local Rows = UGCGameSystem.GetDataTableData(UnitTable)
+    if not Rows or not next(Rows) then return end
+    local Units = BigNumber.BuildUnits(Rows)
+    if not Units then return end
+    self.NumberDisplayConfig = {
+        Units = Units,
+        DecimalPlaces = self.NumberDecimalPlaces,
+    }
+    return self.NumberDisplayConfig
+end
 
 function UGCGameState:ReceiveBeginPlay()
     local parent = UGCGameState.SuperClass

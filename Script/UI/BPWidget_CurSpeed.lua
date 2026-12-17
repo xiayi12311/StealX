@@ -12,14 +12,17 @@ local RefreshInterval = 0.2
 local SpeedScaleAttrName = "UGCGeneralMoveSpeedScale"
 -- 飘字增量的小数位：面板速度增量可能是小数，直接 tostring 会露出精度尾巴
 local DisplayDecimals = 2
--- 面板速度的显示：整数四舍五入（量级跨度 400 ~ 200 亿，小数没有意义）
-local function FormatPanelSpeed(Value)
-    local Num = tonumber(Value) or 0
-    return tostring(math.floor(Num + 0.5))
+-- 仅本控件使用。整数保留复制的原始数字，含小数的面板速度沿用原有四舍五入规则。
+function BPWidget_CurSpeed.FormatPanelSpeed(Value)
+    local Digits = BigNumber.Normalize(Value)
+    if not Digits then
+        Digits = string.format("%.0f", math.floor((tonumber(Value) or 0) + 0.5))
+    end
+    return BigNumber.Compact(Digits)
 end
 function BPWidget_CurSpeed:Construct()
     self.LastSpeedText = nil
-    self.LastStrengthValue = nil
+    self.LastStrengthText = nil
     self.LastScaleText = nil
     self.LastAccelText = nil
     self:BindSpeedDelegate()
@@ -98,9 +101,12 @@ end
 
 -- 仅本控件使用。轮询兼容 PlayerState 晚到及 Listen Server。
 function BPWidget_CurSpeed:RefreshStrength(Value)
-    if not UE.IsValid(self.TextBlock_CurStrength) or self.LastStrengthValue == Value then return end
-    self.LastStrengthValue = Value
-    self.TextBlock_CurStrength:SetText(BigNumber.Compact(Value))
+    if not UE.IsValid(self.TextBlock_CurStrength) then return end
+    local Text = BigNumber.Compact(Value)
+    if self.LastStrengthText ~= Text then
+        self.LastStrengthText = Text
+        self.TextBlock_CurStrength:SetText(Text)
+    end
 end
 
 -- 刷新显示：数值没变时不重复 SetText
@@ -114,7 +120,7 @@ function BPWidget_CurSpeed:RefreshSpeed()
     self:RefreshStrength(PlayerState.PlayerStrength)
     -- TextBlock_CurSpeed 显示面板速度：服务端已写进 PlayerPanelSpeed（复制属性），这里取整显示
     -- 不用 "%.0f"：它是银行家舍入（100.5→100、102.5→102），显示反直觉；这里显式四舍五入
-    local PanelText = FormatPanelSpeed(PlayerState.PlayerPanelSpeed)
+    local PanelText = BPWidget_CurSpeed.FormatPanelSpeed(PlayerState.PlayerPanelSpeed)
     if PanelText ~= self.LastSpeedText then
         self.LastSpeedText = PanelText
         self.TextBlock_CurSpeed:SetText(PanelText)
@@ -176,7 +182,7 @@ function BPWidget_CurSpeed:OnRunningStep(Amount, bStrength)
     else
         local Delta = tonumber(Amount) or 0
         if Delta >= 1 then
-            DeltaText = FormatPanelSpeed(Delta)
+            DeltaText = BPWidget_CurSpeed.FormatPanelSpeed(Delta)
         else
             DeltaText = string.format("%." .. DisplayDecimals .. "f", Delta)
         end
