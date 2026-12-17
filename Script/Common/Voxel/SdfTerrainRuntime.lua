@@ -29,12 +29,7 @@ local defaultBrushRadiusCm = 70
 local frameEstimateStepMs = 2.5
 local defaultVertexDamage = 1
 
--- 临时测试档位，按最低力量从高到低排列。
-local strengthDigTiers = {
-    {minimum = "20", damageMultiplier = 3, brushMultiplier = 1.5},
-    {minimum = "10", damageMultiplier = 2, brushMultiplier = 1.25},
-    {minimum = "0", damageMultiplier = 1, brushMultiplier = 1},
-}
+local defaultStrengthDig = {damageMultiplier = 1, brushMultiplier = 1}
 local syncPacketLimit = 800
 local syncBodyLimit = syncPacketLimit - 64
 
@@ -548,16 +543,46 @@ function Runtime.ResolveWeaponDigSettings(weapon, abilityLevel)
     return {vertexDamage=damage or defaultVertexDamage, brushMultiplier=multiplier or 1}
 end
 
+-- 仅供本模块使用。按门槛降序整理，重复门槛优先取行名靠前的有效行。
+function Runtime.ReadStrengthDigTiers(dataTable)
+    if not UGCGameSystem.IsServer() then return end
+    if not UE.IsValid(dataTable) then return end
+    local rows = UGCGameSystem.GetDataTableData(dataTable)
+    if not rows then return end
+    local tiers = {}
+    for name, row in pairs(rows) do
+        local minimum = BigNumber.ParseConfig(row.MinStrength)
+        local damage = Grid.PositiveInt(row.DamageMultiplier)
+        local brush = Runtime.ValidBrushMultiplier(row.BrushMultiplier)
+        if minimum and damage and brush then
+            tiers[#tiers + 1] = {name = tostring(name), minimum = minimum,
+                damageMultiplier = damage, brushMultiplier = brush}
+        end
+    end
+    if #tiers == 0 then return end
+    table.sort(tiers, function(a, b)
+        if a.minimum == b.minimum then return a.name < b.name end
+        return BigNumber.IsAtLeast(a.minimum, b.minimum)
+    end)
+    return tiers
+end
+
 function Runtime.ResolveStrengthDigSettings(attacker)
     if not UGCGameSystem.IsServer() then return end
-
     local playerState = UGCGameSystem.GetPlayerStateByPlayerPawn(attacker)
-    if UE.IsValid(playerState) and playerState.bStrengthLoaded then
-        for _, settings in ipairs(strengthDigTiers) do
+    if not UE.IsValid(playerState) or not playerState.bStrengthLoaded then return defaultStrengthDig end
+    local game = UGCGameSystem.GetGameState()
+    if not UE.IsValid(game) then return defaultStrengthDig end
+    -- 同局所有地形共用一份纯 Lua 档位。表尚未就绪时下次命中重试。
+    if not game.SdfStrengthDigTiers then
+        game.SdfStrengthDigTiers = Runtime.ReadStrengthDigTiers(game.SdfStrengthTable)
+    end
+    if game.SdfStrengthDigTiers then
+        for _, settings in ipairs(game.SdfStrengthDigTiers) do
             if BigNumber.IsAtLeast(playerState.PlayerStrength, settings.minimum) then return settings end
         end
     end
-    return strengthDigTiers[#strengthDigTiers]
+    return defaultStrengthDig
 end
 
 -- 已入队的操作沿用命中时的保护区快照，空表也有效。仅服务端直接调用时补取当前范围。

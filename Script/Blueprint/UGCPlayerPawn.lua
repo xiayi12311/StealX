@@ -1,4 +1,6 @@
 ---@class UGCPlayerPawn_C:BP_UGCPlayerPawn_C
+---@field YXRopeClimbingComponent YXRopeClimbingComponent_C
+---@field YXDumbbellTrainingComponent YXDumbbellTrainingComponent_C
 ---@field StealBlendSpace UBlendSpace
 ---@field ExtraAnimList ULuaMapHelper<FString, UAnimSequence>
 --Edit Below--
@@ -142,6 +144,14 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
 end
 
 function UGCPlayerPawn:ReceiveEndPlay()
+    -- 持宝时跑步动画不创建刷新定时器，远端角色销毁也要按旧 Pawn 清理本地拖尾。
+    if not UGCGameSystem.IsServer() then
+        local PC = UGCGameSystem.GetLocalPlayerController()
+        local Runner = UE.IsValid(PC) and PC.YXRunningMachineComponent or nil
+        if UE.IsValid(Runner) and Runner:IsPawnRunning(self) then
+            Runner:ApplyRunningAnim(self, false)
+        end
+    end
     if self.OriginalEggHoldAnim then self:ClearOriginalEggHoldVisual() end
     if self.HandOriginalEgg then self:RestoreHandOriginalEgg() end
     UGCPlayerPawn.SuperClass.ReceiveEndPlay(self)
@@ -149,7 +159,7 @@ function UGCPlayerPawn:ReceiveEndPlay()
 end
 
 function UGCPlayerPawn:GetAvailableServerRPCs()
-    return "RPC_RequestWorldGuideGoal", "RPC_PickupTrainingBar", "RPC_PutDownTrainingBar"
+    return "RPC_RequestWorldGuideGoal", "RPC_PutDownTrainingBar"
 end
 
 -- C2S 只允许结束本角色正在进行的这次训练。
@@ -157,13 +167,6 @@ function UGCPlayerPawn:RPC_PutDownTrainingBar(Serial)
     if not UGCGameSystem.IsServer() then return end
     local Component = self.YXDumbbellTrainingComponent
     if UE.IsValid(Component) then Component:RequestStopTraining(Serial) end
-end
-
--- C2S 由组件复核道具归属、距离与角色状态。
-function UGCPlayerPawn:RPC_PickupTrainingBar()
-    if not UGCGameSystem.IsServer() then return end
-    local Component = self.YXDumbbellTrainingComponent
-    if UE.IsValid(Component) then Component:TryStartTraining() end
 end
 
 -- C2S 仅上报关卡路线和到达轮次。身份取自 RPC 所属 Pawn，目标和距离由专服复核。

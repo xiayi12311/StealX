@@ -7,8 +7,10 @@ end
 
 function BP_Dumbbell:ReceiveBeginPlay()
     BP_Dumbbell.SuperClass.ReceiveBeginPlay(self)
+    self:SetActorEnableCollision(false)
     if UGCGameSystem.IsServer() then return end
-    self.GroundTransform = self.BarModel:GetRelativeTransform()
+    -- 收到持有者并成功挂接前隐藏，避免模型闪现在出生位置。
+    if UE.IsValid(self.BarModel) then self.BarModel:SetVisibility(false, false) end
     self.TrainingChanged = UGCDelegateUtility.CreateLuaDelegate()
     self:RefreshTraining()
     self.TrainingChanged:Add(self.RefreshTraining, self)
@@ -17,19 +19,6 @@ end
 function BP_Dumbbell:OnRep_TrainingData()
     if UGCGameSystem.IsServer() then return end
     if self.TrainingChanged then self.TrainingChanged:Broadcast() end
-end
-
--- 仅供本模块使用。只移动模型，根节点和拾取范围保留在关卡摆放位置。
-function BP_Dumbbell:RestoreModel()
-    if UGCGameSystem.IsServer() then return end
-    local Model = self.BarModel
-    if not UE.IsValid(Model) or not UE.IsValid(self.RootComponent) or not self.GroundTransform then return end
-    if Model:GetAttachParent() ~= self.RootComponent then
-        local Keep = EAttachmentRule.KeepRelative
-        Model:K2_AttachToComponent(self.RootComponent, "", Keep, Keep, Keep, false)
-    end
-    Model:K2_SetRelativeTransform(self.GroundTransform, false, nil, true)
-    Model:SetVisibility(true, false)
 end
 
 -- 仅供本模块使用。同步可能先于持有者的 Pawn 到达，角色就绪后再挂接。
@@ -59,10 +48,10 @@ function BP_Dumbbell:ClearTrainingVisual()
     end
     if UE.IsValid(self.HolderComponent) then self.HolderComponent:ReleaseVisual(self) end
     self.HolderComponent, self.HolderData = nil, nil
-    self:RestoreModel()
+    if UE.IsValid(self.BarModel) then self.BarModel:SetVisibility(false, false) end
 end
 
--- 仅供本模块使用。放下只更新最后一轮，不重启动画或重复挂接。
+-- 仅供本模块使用。收起只更新最后一轮，不重启动画或重复挂接。
 function BP_Dumbbell:RefreshTraining()
     if UGCGameSystem.IsServer() then return end
     local Key, Serial, Start, Rate, Last = string.match(self.TrainingData or "", "^(%d+),(%d+),([%d%.]+),([%d%.]+),(%-?%d+)$")
@@ -84,8 +73,9 @@ end
 
 function BP_Dumbbell:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
-        if UE.IsValid(self.TrainingComponent) then self.TrainingComponent:FinishTraining() end
+        local Training = self.TrainingComponent
         self.TrainingComponent = nil
+        if UE.IsValid(Training) then Training:FinishTraining() end
     else
         if self.TrainingChanged then self.TrainingChanged:Remove(self.RefreshTraining, self) end
         self.TrainingChanged = nil

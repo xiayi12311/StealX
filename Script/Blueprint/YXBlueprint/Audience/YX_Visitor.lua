@@ -1,0 +1,195 @@
+---@class YX_Visitor_C:Test_SpecialCharacter_C
+---@field VisitorBubble UWidgetComponent
+---@field WalkAnimation UAnimSequence
+---@field VisitAnimations ULuaArrayHelper<UAnimSequence>
+--Edit Below--
+---@field MasterMesh USkeletalMeshComponent
+local YX_Visitor = {}
+
+local Base = require("Script.Blueprint.YXBlueprint.SpecialCharacter.Test_SpecialCharacter")
+YX_Visitor = setmetatable({}, {__index = Base})
+YX_Visitor.__index = Base
+
+local VisitLines = {
+    ["普通"] = {
+        "这玩意儿也有人收藏？",
+        "看着挺有年代感。",
+        "这不是我家同款吗？",
+        "应该值不了几个钱吧。",
+        "这也能算古董？",
+        "还挺有意思的。",
+    },
+    ["稀有"] = {
+        "这个品相不错啊！",
+        "感觉有点年头了。",
+        "这东西我在博物馆见过。",
+        "老板眼光不错！",
+        "这回应该能赚不少。",
+        "快拍下来，我要发朋友圈！",
+    },
+    ["珍贵"] = {
+        "这件藏品有点东西！",
+        "这得值不少钱吧？",
+        "这品相简直绝了！",
+        "我愿意出高价收购！",
+        "快来看，这里出好东西了！",
+        "这次真是开眼界了！",
+    },
+    ["传世"] = {
+        "这可是传世级别的宝物！",
+        "这种东西可遇不可求啊！",
+        "这得请专家来掌眼！",
+        "我愿意出重金收藏！",
+        "今天算是没白来！",
+        "快通知其他收藏家！",
+    },
+    ["国宝"] = {
+        "天呐！这竟然是真的！",
+        "这东西居然能在这里出现！",
+        "博物馆都不一定有！",
+        "这价值恐怕难以估量！",
+        "赶紧拍照留念！",
+        "这绝对是镇馆之宝！",
+    },
+    ["神话"] = {
+        "这辈子居然能亲眼看到！",
+        "这简直是传说中的宝物！",
+        "快来人！出神物了！",
+        "我是不是在做梦？",
+        "这次真的见证历史了！",
+        "这样的宝物居然被他挖到了！",
+    },
+    ["隐藏"] = {
+        "全场都沸腾了！",
+        "这是什么逆天运气？",
+        "这东西居然真的存在！",
+        "我得赶紧通知整个收藏圈！",
+        "今天的主角就是他！",
+        "这已经不是钱能衡量的了！",
+        "让我再看一眼！",
+        "这次真的开了眼！",
+    },
+}
+
+local BubbleDistance = 3000
+local BubbleChance = 0.5
+local BubbleTextWidth = 257
+local AllVisitLines = {}
+-- 各档句数不同，合并后按句等概率抽取。
+for _, Lines in pairs(VisitLines) do
+    for _, Line in ipairs(Lines) do
+        AllVisitLines[#AllVisitLines + 1] = Line
+    end
+end
+
+-- 排除表由调用方按展物筛好：本人上一句和同一展物游客当前气泡里的台词都不能重复。
+local function CollectShowingLines(CrowdMembers)
+    local Showing = {}
+    for _, Entry in ipairs(CrowdMembers or {}) do
+        local Visitor = Entry and Entry.Visitor
+        if UGCObjectUtility.IsObjectValid(Visitor) and Visitor.CurrentLine then
+            Showing[Visitor.CurrentLine] = true
+        end
+    end
+    return Showing
+end
+
+function YX_Visitor:GetRandomVisitLine(Excluded)
+    if UGCGameSystem.IsServer() then return end
+    local Candidates = {}
+    for _, Line in ipairs(AllVisitLines) do
+        if Line ~= self.LastLine and not (Excluded and Excluded[Line]) then
+            Candidates[#Candidates + 1] = Line
+        end
+    end
+    return VectorHelper.GetRandomValueByTable(Candidates)
+end
+
+local function InBubbleRange(Visitor)
+    if UGCGameSystem.IsServer() then return end
+    local Pawn = UGCGameSystem.GetLocalPlayerPawn()
+    if not UGCObjectUtility.IsObjectValid(Pawn) then return false end
+    local Origin = UGCActorComponentUtility.GetActorLocation(Pawn)
+    local Target = UGCActorComponentUtility.GetActorLocation(Visitor)
+    return Origin and Target and VectorHelper.GetDistance3D(Origin, Target) <= BubbleDistance
+end
+
+function YX_Visitor:StopVisitBubble()
+    if UGCGameSystem.IsServer() then return end
+    if UGCObjectUtility.IsObjectValid(self.ActiveBubble) then
+        self.ActiveBubble:HideBubble()
+    end
+    self.ActiveBubble, self.BubbleEndTime = nil, nil
+    self.CurrentLine = nil
+end
+
+function YX_Visitor:TryVisitBubble(Now, CrowdMembers)
+    if UGCGameSystem.IsServer() then return end
+    if math.random() >= BubbleChance or not InBubbleRange(self) then return end
+    if not UGCObjectUtility.IsObjectValid(self.VisitorBubble) then return end
+    local Bubble = self.VisitorBubble:GetUserWidgetObject()
+    if not UGCObjectUtility.IsObjectValid(Bubble) or not Bubble.ShowBubble then return end
+    local Line = self:GetRandomVisitLine(CollectShowingLines(CrowdMembers))
+    if not Line then return end
+    if UGCObjectUtility.IsObjectValid(Bubble.TextBlock_Bubble) then
+        Bubble.TextBlock_Bubble:SetWrapTextAt(BubbleTextWidth)
+    end
+    local Duration = Bubble:ShowBubble(Line)
+    if Duration then
+        self.ActiveBubble = Bubble
+        self.CurrentLine, self.LastLine = Line, Line
+        self.BubbleEndTime = Now + Duration
+    end
+end
+
+function YX_Visitor:UpdateVisitBubble(Now)
+    if UGCGameSystem.IsServer() then return end
+    if self.BubbleEndTime and (Now >= self.BubbleEndTime or not InBubbleRange(self)) then
+        self:StopVisitBubble()
+    end
+end
+
+function YX_Visitor:SetPooled(Pooled)
+    if UGCGameSystem.IsServer() then return end
+    if Pooled then
+        self:StopVisitBubble()
+        self:SetActorHiddenInGame(true)
+        self.PoolMeshes = {}
+        for _, Mesh in ipairs(self.CrowdSkeletalMeshes) do
+            if UGCObjectUtility.IsObjectValid(Mesh) and Mesh:IsComponentTickEnabled() then
+                self.PoolMeshes[#self.PoolMeshes + 1] = Mesh
+                Mesh:SetComponentTickEnabled(false)
+            end
+        end
+    else
+        for _, Mesh in ipairs(self.PoolMeshes) do
+            if UGCObjectUtility.IsObjectValid(Mesh) then Mesh:SetComponentTickEnabled(true) end
+        end
+        self.PoolMeshes = nil
+        if not self.CrowdSlots then self:SetActorHiddenInGame(false) end
+    end
+end
+
+function YX_Visitor:StartWalking()
+    if UGCGameSystem.IsServer() then return end
+    self:StopVisitBubble()
+    if UGCObjectUtility.IsObjectValid(self.MasterMesh) and UGCObjectUtility.IsObjectValid(self.WalkAnimation) then
+        self.MasterMesh:PlayAnimation(self.WalkAnimation, true)
+    end
+end
+
+function YX_Visitor:StartVisiting()
+    if UGCGameSystem.IsServer() then return end
+    if not UGCObjectUtility.IsObjectValid(self.MasterMesh) then return end
+    local Choices = {}
+    for Index = 1, self.VisitAnimations:Num() do
+        local Animation = self.VisitAnimations:Get(Index)
+        if UGCObjectUtility.IsObjectValid(Animation) then
+            Choices[#Choices + 1] = Animation
+        end
+    end
+    local Animation = VectorHelper.GetRandomValueByTable(Choices)
+    if Animation then self.MasterMesh:PlayAnimation(Animation, true) end
+end
+
+return YX_Visitor

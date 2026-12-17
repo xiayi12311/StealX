@@ -276,6 +276,34 @@ end
 function YXRunningMachineComponent:GetRunAnimRate(Pawn)
     return CalcRunAnimRate(Pawn)
 end
+
+-- 仅供本组件使用。拖尾跟随跑步状态，换成举铃或搬运动画时保留同一条色带。
+function YXRunningMachineComponent:UpdateRunningTrail(Pawn, bRunning)
+    if UGCGameSystem.IsServer() then return end
+    local Mesh = bRunning and GetPawnBodyMesh(Pawn) or nil
+    local Template, Socket, Scale = self.RunningTrailEffect, self.RunningTrailSocket, self.RunningTrailScale
+    local bShow = Mesh ~= nil and UE.IsValid(Template) and Scale and Scale > 0
+        and Socket and Socket ~= "" and Mesh:DoesSocketExist(Socket)
+    local Trails = self.RunningTrails
+    local Emitter = Trails and Trails[Pawn]
+    if UE.IsValid(Emitter) then
+        if bShow and Emitter:GetAttachParent() == Mesh then return end
+        -- 下机时隐藏残留色带，防止角色移出跑步机时连出一条长线。
+        Emitter:SetVisibility(false, false)
+        Emitter:K2_DeactivateSystem()
+    end
+    if Trails then Trails[Pawn] = nil end
+    if not bShow then return end
+
+    local Offset = Vector.New(0, self.RunningTrailOffsetY, 0)
+    local Trail = UGCGameSystem.SpawnEmitterAttached(Template, Mesh, Socket, Offset, Rotator.New(0, 0, 0),
+        Vector.New(Scale, Scale, Scale), (EAttachLocation and EAttachLocation.KeepRelativeOffset) or 0, true)
+    if UE.IsValid(Trail) then
+        self.RunningTrails = Trails or {}
+        self.RunningTrails[Pawn] = Trail
+    end
+end
+
 --- 在本端播放/停止某角色的原地跑表现（幂等：重复调用不会重播，主机与广播重复触发也安全）
 --- PlayAnimation 会把 Mesh 切到单节点动画模式（动画蓝图停摆），停止时切回动画蓝图
 --- 执行端：双端可用（主机玩家由服务端直接调用，远程客户端由 MC_RunningAnim 调用）
@@ -286,6 +314,7 @@ function YXRunningMachineComponent:ApplyRunningAnim(Pawn, bRunning)
     if Pawn ~= nil then
         State = YXRunningMachineComponent.RunAnimStates[Pawn]
         YXRunningMachineComponent.RunningPawns[Pawn] = bRunning and true or nil
+        self:UpdateRunningTrail(Pawn, bRunning)
     end
     -- 带着原始宝物跑：只清掉自己的状态与定时器，不碰 Mesh（否则会把搬运的混合空间切回动画蓝图）
     if YXRunningMachineComponent.IsCarryingOriginalEgg(Pawn) then
@@ -299,23 +328,32 @@ function YXRunningMachineComponent:ApplyRunningAnim(Pawn, bRunning)
         return
     end
     if bRunning then
-        -- 已经在播：幂等早退，避免重复 PlayAnimation 把步伐重置回第一帧
-        if State ~= nil then
-            return
-        end
-
         local Mesh = GetPawnBodyMesh(Pawn)
-        if Mesh == nil then return end
+        if not Mesh then return end
+        local Training = Pawn.YXDumbbellTrainingComponent
+        local Combined = UE.IsValid(Training) and Training:GetRunningAnimation() or nil
+        local Sprint = Pawn.ExtraAnimList and Pawn.ExtraAnimList:Get("StandSprint")
+        local Asset = UE.IsValid(Combined) and Combined or Sprint
+        if not UE.IsValid(Asset) or (State and State.Asset == Asset) then return end
 
-        local Asset = Pawn.ExtraAnimList and Pawn.ExtraAnimList:Get("StandSprint")
-        if Asset == nil then
+        -- 两段跑步的步态周期相同。换片时保留脚步相位，重复快照不重置进度或重开定时器。
+        local Position = State and Mesh:GetPosition() or 0
+        if Asset == Combined then
+            local CurlPosition = Training:EnterRunningPose()
+            if not State and CurlPosition then Position = CurlPosition end
+        end
+        Mesh:PlayAnimation(Asset, true)
+        if Position > 0 then
+            local Length = Asset:GetPlayLength()
+            if Length > 0 then Mesh:SetPosition(Position % Length, false) end
+        end
+        Mesh:SetPlayRate(CalcRunAnimRate(Pawn))
+        if State then
+            State.Asset = Asset
             return
         end
 
-        Mesh:PlayAnimation(Asset, true)
-        Mesh:SetPlayRate(CalcRunAnimRate(Pawn))
-
-        State = {}
+        State = { Asset = Asset }
         YXRunningMachineComponent.RunAnimStates[Pawn] = State
 
         -- 倍率每步都在涨：低频跟随刷新播放速率
@@ -329,6 +367,7 @@ function YXRunningMachineComponent:ApplyRunningAnim(Pawn, bRunning)
                 YXRunningMachineComponent.RunAnimStates[Pawn] = nil
                 if not UGCObjectUtility.IsObjectValid(Pawn) then
                     YXRunningMachineComponent.RunningPawns[Pawn] = nil
+                    self:UpdateRunningTrail(Pawn, false)
                 end
                 return
             end
@@ -355,6 +394,8 @@ function YXRunningMachineComponent:ApplyRunningAnim(Pawn, bRunning)
 
     local Mesh = GetPawnBodyMesh(Pawn)
     if Mesh ~= nil then
+        local Training = Pawn.YXDumbbellTrainingComponent
+        if UE.IsValid(Training) then Training:LeaveRunningPose(Mesh:GetPosition()) end
         Mesh:SetAnimationMode((EAnimationMode and EAnimationMode.AnimationBlueprint) or 0)
     end
 end
@@ -452,6 +493,10 @@ end
 --- 清掉本端所有原地跑表现与速率定时器（组件销毁 / 结束对局时兜底，避免残留定时器）
 --- 执行端：双端可用
 function YXRunningMachineComponent:StopAllRunningAnims()
+    if self.RunningTrails then
+        for Pawn in pairs(self.RunningTrails) do self:UpdateRunningTrail(Pawn, false) end
+        self.RunningTrails = nil
+    end
     for Pawn, State in pairs(YXRunningMachineComponent.RunAnimStates) do
         if State.Timer ~= nil then
             UGCTimerUtility.RemoveLuaTimer(State.Timer)
@@ -838,8 +883,6 @@ function YXRunningMachineComponent:TryStartRunning()
     end
 
     local Pawn = self:GetOwnerPawn()
-    local Dumbbell = UE.IsValid(Pawn) and Pawn.YXDumbbellTrainingComponent or nil
-    if UE.IsValid(Dumbbell) and Dumbbell:IsTraining() then return false end
     if not self:IsPawnUsable(Pawn) then
         ugcprint("[YXRunningMachineComponent] 开始跑步被拒绝：Pawn 不存在或已死亡")
         return false
@@ -1368,6 +1411,7 @@ end
 --- 执行端：仅服务端
 ---@param bRunning boolean 是否正在跑步
 function YXRunningMachineComponent:NotifyRunningState(bRunning)
+    if not UGCGameSystem.IsServer() then return end
     local PC = self:GetOwner()
     if PC == nil then
         return
@@ -1380,6 +1424,10 @@ function YXRunningMachineComponent:NotifyRunningState(bRunning)
     if PlayerState ~= nil and UGCObjectUtility.IsObjectValid(PlayerState) then
         PlayerState:SetRunningMachineState(bRunning)
     end
+
+    local Pawn = self:GetOwnerPawn()
+    local Training = UE.IsValid(Pawn) and Pawn.YXDumbbellTrainingComponent or nil
+    if UE.IsValid(Training) then Training:UpdateWalkLimit(bRunning) end
 
     -- 原地跑表现：广播给所有客户端（主机本机由组件内部直接播），各端把该角色切到奔跑动画
     self:NotifyRunningAnim(PC, bRunning)

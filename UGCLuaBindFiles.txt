@@ -17,6 +17,7 @@ Script/Blueprint/Component/YXWidgetMangerComponent.lua
 Script/Blueprint/MainWidget.lua
 Script/Blueprint/Prefabs/Items/aktest.lua
 Script/Blueprint/Prefabs/Items/Coin.lua
+Script/Blueprint/Prefabs/Items/DumbbellItem.lua
 Script/Blueprint/Prefabs/MeleeWeapons/SdfCrowbar.lua
 Script/Blueprint/Prefabs/Monsters/BP_GenericMonster_Base.lua
 Script/Blueprint/Prefabs/Monsters/BP_Guardian_Base.lua
@@ -41,6 +42,8 @@ Script/Blueprint/YXBlueprint/Area/BP_Area_Lobby.lua
 Script/Blueprint/YXBlueprint/Audience/BP_Crowd_Base.lua
 Script/Blueprint/YXBlueprint/Audience/BP_Professer_Base.lua
 Script/Blueprint/YXBlueprint/Audience/BP_SingleProfessor_Base.lua
+Script/Blueprint/YXBlueprint/Audience/YX_Visitor.lua
+Script/Blueprint/YXBlueprint/Audience/YX_VisitorManager.lua
 Script/Blueprint/YXBlueprint/DisplayTable/BP_DisplayTable_Base.lua
 Script/Blueprint/YXBlueprint/DisplayTable/DisplayTest.lua
 Script/Blueprint/YXBlueprint/DumbbellTraining/BP_Dumbbell.lua
