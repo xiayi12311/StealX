@@ -439,8 +439,18 @@ function UGCPlayerState:LoadStrength()
         ugcprint("[OLA] type=error module=Strength side=server event=load reason=invalid_archive_value")
         return
     end
+    local Level = tonumber(self:GetDataByKey("DumbbellLevel", 1))
+    self.DumbbellLevel = Level and Level >= 1 and Level <= 12 and Level % 1 == 0 and math.floor(Level) or 1
     self.PlayerStrength = Value
     self.bStrengthLoaded = true
+end
+
+-- 蓝图填写额外百分数，三个来源独立换算后相加，结算仍以 10000 为一倍。
+function UGCPlayerState:GetDumbbellRateBP()
+    if not UGCGameSystem.IsServer() then return end
+    return 10000 + (BigNumber.PercentToBP(self.StrengthBonusPercent) or 0)
+        + (BigNumber.PercentToBP(self.PurchasedTrainingBonusPercent) or 0)
+        + (BigNumber.PercentToBP(self.EventStrengthBonusPercent) or 0)
 end
 
 function UGCPlayerState:AddStrength(Amount)

@@ -446,6 +446,7 @@ end
 -- ==================== 背包 V2 初始物品 ====================
 -- 背包组件由 GamePart 在玩家进场时动态创建，早于它发物品必然取不到组件
 function UGCPlayerController:OnBackpackGamePartLoaded(_, GamePartName, PlayerController)
+    if not UGCGameSystem.IsServer() then return end
     ugcprint("[YXBackpack] GamePart 就绪 GamePartName=" .. tostring(GamePartName) .. " PC=" .. tostring(PlayerController))
     if GamePartName ~= "BackpackV2" then return end
     if PlayerController == nil then return end
@@ -472,7 +473,22 @@ function UGCPlayerController:YXRemoveItem(ItemID, Count)
     return UGCBackpackSystemV2.RemoveItemV2(self, ItemID, Count)
 end
 
+-- 仅供本模块使用。背包读档后按实物数量补发，重连和重复通知不会多送。
+function UGCPlayerController:EnsureDumbbell()
+    if not UGCGameSystem.IsServer() then return end
+    if not UGCBackpackSystemV2.CheckInitPersistCompleted(self) then return end
+    local ItemID = 8310003
+    local Count = UGCBackpackSystemV2.GetItemCountV2(self, ItemID)
+    if Count ~= 0 then return end
+    local Added = UGCBackpackSystemV2.AddItemV2(self, ItemID, 1, 0)
+    if Added ~= 1 then
+        ugcprint("[OLA] type=error module=TrainingBar side=server event=grant reason=backpack_add_failed")
+    end
+end
+
 function UGCPlayerController:AddStarterBackpackItem()
+    if not UGCGameSystem.IsServer() then return end
+    self:EnsureDumbbell()
     if self.bStarterItemGranted then return end
     self.bStarterItemGranted = true
     local Added = UGCBackpackSystemV2.AddItemV2(self, 8310001, 1)

@@ -17,6 +17,7 @@ Script/Blueprint/Component/YXWidgetMangerComponent.lua
 Script/Blueprint/MainWidget.lua
 Script/Blueprint/Prefabs/Items/aktest.lua
 Script/Blueprint/Prefabs/Items/Coin.lua
+Script/Blueprint/Prefabs/Items/DumbbellItem.lua
 Script/Blueprint/Prefabs/MeleeWeapons/SdfCrowbar.lua
 Script/Blueprint/Prefabs/Monsters/BP_GenericMonster_Base.lua
 Script/Blueprint/Prefabs/Monsters/BP_Guardian_Base.lua

@@ -6,7 +6,7 @@ local VoxelRuntime = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainRun
 local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 local Landing = UGCGameSystem.UGCRequire("Script.Common.Rope.RopeLanding")
 local arrivalCheckInterval = 0.1
-local baseClimbSpeed = 600
+local descentSpeed = 600
 local ropeFallGraceSpeed = 300
 local ropeRiseMargin = 2
 local ropeRiseTolerance = 0.5
@@ -269,8 +269,8 @@ function YXRopeClimbingComponent:BeginSdfRopeArrival(serial,pawn,landing,terrain
     if not UGCGameSystem.IsServer() then return end
     -- 切换到飞行模式前取一次移动上限，双端在本轮上绳期间使用相同的厘米每秒值。
     local movement = pawn:GetCharacterMovementComponent()
-    local maxSpeed = UE.IsValid(movement) and movement:GetMaxSpeed() or 0
-    local riseSpeed = baseClimbSpeed + math.max(0,maxSpeed)
+    local riseSpeed = UE.IsValid(movement) and movement:GetMaxSpeed()
+    if not (riseSpeed and riseSpeed > 0 and riseSpeed < math.huge) then return end
     local attempt = self.RopeController:NextRopeAttempt()
     local start = pawn:K2_GetActorLocation()
     local arrival = {serial=serial,attempt=attempt,
@@ -590,7 +590,7 @@ function YXRopeClimbingComponent:UpdateClimbing(dt,controller)
         rise.plannedZ = location.Z
         rise.lastDirection = rise.direction
     end
-    local speed = rise.direction > 0 and rise.riseSpeed or baseClimbSpeed
+    local speed = rise.direction > 0 and rise.riseSpeed or descentSpeed
     local z = rise.plannedZ + rise.direction*speed*deltaSeconds
     if rise.direction > 0 then z = math.min(z,rise.targetZ) end
     local distance = z-location.Z

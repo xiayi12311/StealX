@@ -31,6 +31,7 @@ BPWidget_IteractionButtons.RefreshInterval = 0.1
 BPWidget_IteractionButtons.ProgressInterval = 0.05
 function BPWidget_IteractionButtons:Construct()
 	self:LuaInit()
+	self.Button_StowDumbbell.OnClicked:Add(self.OnStowDumbbell, self)
 	if self.Button_SdfRope then self.Button_SdfRope:SetVisibility(ESlateVisibility.Collapsed) end
 	self:RefreshState()
 	if not self.RefreshTimer then
@@ -42,6 +43,7 @@ end
 -- function BPWidget_IteractionButtons:Tick(MyGeometry, InDeltaTime)
 -- end
 function BPWidget_IteractionButtons:Destruct()
+	self.Button_StowDumbbell.OnClicked:Remove(self.OnStowDumbbell, self)
 	self:BindStrengthTrainingDelegate(nil)
 	self:StopTimers()
 end
@@ -116,31 +118,9 @@ function BPWidget_IteractionButtons:Button_Take_OnClicked()
 	local GameState = UGCGameSystem.GetGameState()
 	GameState.YX_RPCComponent:SendToServerWithKey("C2S_TakeFromTable")
 end
--- 复用训练交互位，按当前模式发送对应请求。
+-- 跑步机与原力量训练点共用离开按钮。举铃有独立的收起入口。
 function BPWidget_IteractionButtons:Button_StopRunning_OnClicked()
-	local Mode, Controller, Pawn = self:GetTrainingButtonMode()
-	if Mode == "bar_stopping" then return end
-	if Mode == "bar_active" then
-		local Component = Pawn.YXDumbbellTrainingComponent
-		if not UE.IsValid(Component) then return end
-		local Serial = Component:BeginPutDown()
-		if not Serial then return end
-		self.Button_StopRunning:SetVisibility(ESlateVisibility.Collapsed)
-		if UGCGameSystem.IsServer() then
-			Pawn:RPC_PutDownTrainingBar(Serial)
-		else
-			UnrealNetwork.CallUnrealRPC(Controller, Pawn, "RPC_PutDownTrainingBar", Serial)
-		end
-		return
-	end
-	if Mode == "bar_ready" then
-		if UGCGameSystem.IsServer() then
-			Pawn:RPC_PickupTrainingBar()
-		else
-			UnrealNetwork.CallUnrealRPC(Controller, Pawn, "RPC_PickupTrainingBar")
-		end
-		return
-	end
+	local Mode, Controller = self:GetTrainingButtonMode()
 	if Mode == "strength_ready" or Mode == "strength_active" then
 		local bStart = Mode == "strength_ready"
 		if UGCGameSystem.IsServer() then
@@ -158,6 +138,21 @@ function BPWidget_IteractionButtons:Button_StopRunning_OnClicked()
 	GameState.YX_RPCComponent:SendToServerWithKey("C2S_StopRunning")
 end
 -- [Editor Generated Lua] function define End;
+
+function BPWidget_IteractionButtons:OnStowDumbbell()
+	local _, Controller, Pawn, _, BarMode = self:GetTrainingButtonMode()
+	if BarMode ~= "bar_active" then return end
+	local Component = Pawn.YXDumbbellTrainingComponent
+	local Serial = Component:BeginPutDown()
+	if not Serial then return end
+	self.Button_StowDumbbell:SetVisibility(ESlateVisibility.Collapsed)
+	if UGCGameSystem.IsServer() then
+		Pawn:RPC_PutDownTrainingBar(Serial)
+	else
+		UnrealNetwork.CallUnrealRPC(Controller, Pawn, "RPC_PutDownTrainingBar", Serial)
+	end
+end
+
 function BPWidget_IteractionButtons.NotifyOriginalEggHold(Key)
 	if UGCGameSystem.IsServer() then return end
 	local GameState = UGCGameSystem.GetGameState()
@@ -229,7 +224,7 @@ function BPWidget_IteractionButtons:GetInteractionController()
 		if UE.IsValid(controller) then return controller end
 	end
 end
--- 仅供本控件使用。训练点和哑铃复用现有的交互按钮位。
+-- 仅供本控件使用。跑步和举铃独立返回，收尾时仍可离开跑步机。
 function BPWidget_IteractionButtons:GetTrainingButtonMode()
 	local Controller = self:GetInteractionController()
 	if not UE.IsValid(Controller) then return end
@@ -238,16 +233,18 @@ function BPWidget_IteractionButtons:GetTrainingButtonMode()
 
 	local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(Controller)
 	local Dumbbell = UE.IsValid(Pawn) and Pawn.YXDumbbellTrainingComponent or nil
-	local Mode = UE.IsValid(Dumbbell) and Dumbbell:GetInteractionMode() or nil
-	if Mode then return Mode, Controller, Pawn, State.StrengthTrainingChangedDelegate end
+	local BarMode = UE.IsValid(Dumbbell) and Dumbbell:GetInteractionMode() or nil
+	local Mode
 	if State.bRunningMachine then
 		Mode = "running"
+	elseif BarMode then
+		return nil, Controller, Pawn, State.StrengthTrainingChangedDelegate, BarMode
 	elseif State.StrengthTrainingState == "active" then
 		Mode = "strength_active"
 	elseif State.StrengthTrainingState == "ready" and type(State.PlayerStrength) == "string" and State.PlayerStrength ~= "" then
 		Mode = "strength_ready"
 	end
-	return Mode, Controller, Pawn, State.StrengthTrainingChangedDelegate
+	return Mode, Controller, Pawn, State.StrengthTrainingChangedDelegate, BarMode
 end
 -- 仅本控件使用。轮询时也检查委托是否晚到或已随 PlayerState 更换。
 function BPWidget_IteractionButtons:BindStrengthTrainingDelegate(Delegate)
@@ -262,20 +259,20 @@ function BPWidget_IteractionButtons:RefreshState()
 	if UGCGameSystem.IsServer() then return end
 	local State = self:GetInteractionState()
 	local bShowcase = State == "PutIn" or State == "ShowcasePending"
-	local TrainingMode, _, _, TrainingDelegate = self:GetTrainingButtonMode()
+	local TrainingMode, _, _, TrainingDelegate, BarMode = self:GetTrainingButtonMode()
+	self.Button_StowDumbbell:SetVisibility(not bShowcase and BarMode == "bar_active" and ESlateVisibility.Visible or ESlateVisibility.Collapsed)
 	if self.Button_StopRunning then
 		local Visibility = not bShowcase and TrainingMode and ESlateVisibility.Visible or ESlateVisibility.Collapsed
-		if TrainingMode == "bar_stopping" then Visibility = ESlateVisibility.Collapsed end
 		self.Button_StopRunning:SetVisibility(Visibility)
 		if UE.IsValid(self.TextBlock_3) and self.LastTrainingMode ~= TrainingMode then
-			local Label = ({ bar_ready = "捡起", bar_active = "放下", strength_ready = "训练" })[TrainingMode] or "离开"
+			local Label = TrainingMode == "strength_ready" and "训练" or "离开"
 			self.TextBlock_3:SetText(Label)
 			self.LastTrainingMode = TrainingMode
 		end
 	end
 	self:BindStrengthTrainingDelegate(TrainingDelegate)
 	if not bShowcase and (TrainingMode == "running" or TrainingMode == "strength_active"
-		or TrainingMode == "bar_active" or TrainingMode == "bar_stopping") then
+		or BarMode) then
 		if self.HoldState then self:CancelOriginalEggHold() end
 		self.WidgetSwitcher_PickDrop:SetVisibility(ESlateVisibility.Collapsed)
 		return

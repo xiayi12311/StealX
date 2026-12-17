@@ -11,11 +11,14 @@ function BigNumber.Normalize(Value)
     return Digits == "" and "0" or Digits
 end
 
--- 只在读配置时展开科学计数法。尾数始终按字符串移位，不能整除时拒绝该值。
-function BigNumber.ParseConfig(Value)
+-- 仅供本文件使用。科学计数法和百分数共用十进制移位，结果必须能精确表示为整数。
+function BigNumber.ParseScaledConfig(Value, Places)
     if type(Value) ~= "string" then return end
     local Mantissa, Exponent = Value:match("^([0-9.]+)[eE]([+-]?[0-9]+)$")
-    if not Mantissa then return BigNumber.Normalize(Value) end
+    if not Mantissa then
+        if Places == 0 then return BigNumber.Normalize(Value) end
+        Mantissa, Exponent = Value, "0"
+    end
     local Whole, Fraction = Mantissa:match("^([0-9]+)%.([0-9]+)$")
     if not Whole then
         Whole, Fraction = Mantissa:match("^[0-9]+$"), ""
@@ -23,11 +26,15 @@ function BigNumber.ParseConfig(Value)
     if not Whole or #Whole + #Fraction > MaxDigits or #Exponent > 3 then return end
     local Digits = BigNumber.Normalize(Whole .. Fraction)
     if Digits == "0" then return Digits end
-    local Shift = tonumber(Exponent) - #Fraction
+    local Shift = tonumber(Exponent) + Places - #Fraction
     if #Digits + Shift > MaxDigits or #Digits + Shift < 1 then return end
     if Shift >= 0 then return Digits .. string.rep("0", Shift) end
     if Digits:sub(Shift):find("[^0]") then return end
     return Digits:sub(1, Shift - 1)
+end
+
+function BigNumber.ParseConfig(Value)
+    return BigNumber.ParseScaledConfig(Value, 0)
 end
 
 -- 非负整数先比位数，等长时按数字字符串比较。非法输入返回 nil。
@@ -99,6 +106,14 @@ end
 function BigNumber.MultiplyInt(Value, Factor)
     local Product = BigNumber.ProductDigits(Value, Factor, 0)
     if Product and #Product <= MaxDigits then return Product end
+end
+
+-- 百分数转为万分数，34.56 表示 34.56%，即 3456 个万分点。
+function BigNumber.PercentToBP(Value)
+    if type(Value) == "number" then Value = tostring(Value) end
+    local Digits = BigNumber.ParseScaledConfig(Value, 2)
+    local Rate = Digits and tonumber(Digits)
+    if Rate and Rate <= MaxFactor then return Rate end
 end
 
 -- Rate 为总倍率的万分数，10000 表示一倍。调用方把返回的余量带入下次结算。
