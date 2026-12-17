@@ -32,9 +32,9 @@ function YX_TreasureComponent:GetTreasureList()
     return List
 end
 
---- 本玩家正抱着的产物
+--- 本玩家正抱着的宝物
 --- 执行端：双端可用
----@return AActor|nil 抱着的产物，没有返回 nil
+---@return AActor|nil 抱着的宝物，没有返回 nil
 function YX_TreasureComponent:FindMyHeldTreasure()
     local PC = self:GetOwner()
     local MyKey = PC and UGCGameSystem.GetPlayerKeyByPlayerController(PC)
@@ -57,7 +57,7 @@ function YX_TreasureComponent:FindMyHeldTreasure()
 end
 
 
--- 有手持宝物时即便不能展示也不继续显示蛋交互。空手且无展品时交回蛋组件判断。
+-- 有手持宝物时即便不能展示也不继续显示原始宝物交互。空手且无展品时交回原始宝物组件判断。
 function YX_TreasureComponent:GetDisplayInteraction()
     local PC = self:GetOwner()
     local Displays = PC and PC.YX_DisplayTableComponent
@@ -72,7 +72,7 @@ function YX_TreasureComponent:GetDisplayInteraction()
     return nil
 end
 
--- 保留蛋和宝物操作共用的服务端冷却。
+-- 保留原始宝物和宝物操作共用的服务端冷却。
 local function BeginAction(Component)
     if not UGCGameSystem.IsServer() then return nil end
     local PC = Component:GetOwner()
@@ -91,7 +91,7 @@ function YX_TreasureComponent:TryDisplayTreasure()
     if not Table or Displays:GetDisplayedTreasure(Table) then return end
     local Top = Displays:GetDisplayLocation(Table)
     if Treasure:PlaceOnTable(Table, Top) then
-        ugcprint("[YX_TreasureComponent] 已把产物摆到展台")
+        ugcprint("[YX_TreasureComponent] 已把宝物摆到展台")
     end
 end
 
@@ -104,7 +104,7 @@ function YX_TreasureComponent:TryTakeFromTable()
     if not Treasure then return end
     local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self:GetOwner())
     if Pawn and Treasure:PickUpByPawn(Pawn, Table) then
-        ugcprint("[YX_TreasureComponent] 已从展台拿起产物")
+        ugcprint("[YX_TreasureComponent] 已从展台拿起宝物")
     end
 end
 

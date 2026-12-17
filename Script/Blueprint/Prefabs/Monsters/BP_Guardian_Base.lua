@@ -305,12 +305,12 @@ function BP_Guardian_Base:UpdateReturningHome()
     self.bReturningHome = false
 end
 
--- 仅服务端：玩家新偷蛋时打断回位并立即追击。
-function BP_Guardian_Base:OnEggStolen(Pawn)
+-- 仅服务端：玩家新偷取的原始宝物时打断回位并立即追击。
+function BP_Guardian_Base:OnOriginalEggStolen(Pawn)
     if not UGCGameSystem.IsServer() then return end
     if self:IsSdfRopeDead() then return end
     if self.bReturningHome then
-        self:AbortSdfReturnRope("new_egg")
+        self:AbortSdfReturnRope("new_original_egg")
     end
     self:SetChaseTarget(Pawn)
 end
@@ -320,7 +320,7 @@ function BP_Guardian_Base:IsReturningHome()
     return self.bReturningHome == true
 end
 
--- 仅服务端：没有持蛋目标需要回位、且身在地表时，锁定最近的绳准备下降。
+-- 仅服务端：没有携带原始宝物的目标需要回位、且身在地表时，锁定最近的绳准备下降。
 function BP_Guardian_Base:BeginSdfReturnRope()
     local now = KismetSystemLibrary.GetGameTimeInSeconds(self)
     if now < (self.SdfRopeDescendBlockedUntil or 0) then return false end
@@ -463,7 +463,7 @@ function BP_Guardian_Base:UpdateSdfRopeScan()
         self:UpdateSdfReturnRope()
         return
     end
-    -- 没有持蛋目标需要回位、且身在地表：先沿绳下降回洞底。
+    -- 没有携带原始宝物的目标需要回位、且身在地表：先沿绳下降回洞底。
     if not self.bReturningHome and self.bReturnHomeFlag and self:BeginSdfReturnRope() then
         return
     end
@@ -576,7 +576,7 @@ function BP_Guardian_Base:CompleteSdfRopeRise(rise)
             landing.Z + BP_Guardian_Base.ropeLandingExtraZ))
     end
     self:ResetSdfRopeBlackboard()
-    -- 落地后不清目标：蛋还在玩家手上就继续追，没有持蛋目标时才由扫描启动回位。
+    -- 落地后不清目标：原始宝物还在玩家手上就继续追，没有携带原始宝物的目标时才由扫描启动回位。
     self:RefreshSpecialVolumeIgnore()
     if not landing then RopeLog("上升落点失败 result=" .. tostring(reason)) end
 end

@@ -33,6 +33,9 @@ end
 --]]
 
 function YX_RPCComponent:ReceiveEndPlay()
+    if not UGCGameSystem.IsServer() and self.bShowcaseLocked then
+        self:S2C_SetControlLock(false, "Showcase")
+    end
     self:StopActionGuard()
     YX_RPCComponent.SuperClass.ReceiveEndPlay(self)
 end
@@ -151,103 +154,103 @@ function YX_RPCComponent:C2S_Example(InString, InSenderKey)
 end
 
 -- C2S：仅转发长按表现，持有关系仍由拾取和鉴定请求决定。
-function YX_RPCComponent:C2S_EggHoldAnim(Key, InSenderKey)
+function YX_RPCComponent:C2S_OriginalEggHoldAnim(Key, InSenderKey)
     if not UGCGameSystem.IsServer() then return end
     if Key ~= "EggPickUp" and Key ~= "EggPutDown" and Key ~= "Stop" then return end
     if not self:GetSenderPC(InSenderKey) then return end
-    self:MulticastUnreliable(self, "S2C_EggHoldAnim", Key, InSenderKey)
+    self:MulticastUnreliable(self, "S2C_OriginalEggHoldAnim", Key, InSenderKey)
 end
 
 -- S2C：本机已在按下时播放，仅处理其他玩家。
-function YX_RPCComponent:S2C_EggHoldAnim(Key, PlayerKey)
+function YX_RPCComponent:S2C_OriginalEggHoldAnim(Key, PlayerKey)
     if UGCGameSystem.IsServer() then return end
     if PlayerKey == UGCGameSystem.GetLocalPlayerKey() then return end
     local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(PlayerKey)
     if not UE.IsValid(Pawn) then return end
     if Key == "Stop" then
-        Pawn:StopEggHoldAnim()
+        Pawn:StopOriginalEggHoldAnim()
         return
     end
-    local Egg
+    local OriginalEgg
     if Key == "EggPutDown" then
         local PC = UGCGameSystem.GetLocalPlayerController()
         if UE.IsValid(PC) and UE.IsValid(PC.YXEggComponent) then
-            Egg = PC.YXEggComponent:FindHeldEggByKey(PlayerKey)
+            OriginalEgg = PC.YXEggComponent:FindHeldOriginalEggByKey(PlayerKey)
         end
     end
-    Pawn:StartEggHoldAnim(Key, Egg)
+    Pawn:StartOriginalEggHoldAnim(Key, OriginalEgg)
 end
 
-function YX_RPCComponent:RequestEggHoldAction(Pawn, State)
+function YX_RPCComponent:RequestOriginalEggHoldAction(Pawn, State)
     if UGCGameSystem.IsServer() then return end
-    self.EggHoldSequence = (self.EggHoldSequence or 0) + 1
-    if Pawn.EggHoldAnim then
-        Pawn.EggHoldRequest = self.EggHoldSequence
+    self.OriginalEggHoldSequence = (self.OriginalEggHoldSequence or 0) + 1
+    if Pawn.OriginalEggHoldAnim then
+        Pawn.OriginalEggHoldRequest = self.OriginalEggHoldSequence
     end
-    local RPC = State == "Pick" and "C2S_PickEgg" or "C2S_IncubateEgg"
-    self:SendToServerWithKey(RPC, self.EggHoldSequence)
+    local RPC = State == "Pick" and "C2S_PickOriginalEgg" or "C2S_IncubateOriginalEgg"
+    self:SendToServerWithKey(RPC, self.OriginalEggHoldSequence)
 end
 
 -- C2S：成功由 HolderKey 确认，失败没有属性变化，需要单独回执。
-function YX_RPCComponent:C2S_PickEgg(Request, InSenderKey)
+function YX_RPCComponent:C2S_PickOriginalEgg(Request, InSenderKey)
     if not UGCGameSystem.IsServer() then return end
     local PC = self:GetSenderPC(InSenderKey)
     if PC == nil then return end
     if PC.YXEggComponent == nil then
-        NetLog("C2S_PickEgg 发送者 PC 上没有 YXEggComponent")
-    elseif PC.YXEggComponent:TryPickEgg() then
+        NetLog("C2S_PickOriginalEgg 发送者 PC 上没有 YXEggComponent")
+    elseif PC.YXEggComponent:TryPickOriginalEgg() then
         return
     end
-    self:SendToClient(PC, "S2C_EggHoldFailed", Request)
+    self:SendToClient(PC, "S2C_OriginalEggHoldFailed", Request)
 end
 
 -- S2C：迟到的失败回执不能打断下一次长按。
-function YX_RPCComponent:S2C_EggHoldFailed(Request)
+function YX_RPCComponent:S2C_OriginalEggHoldFailed(Request)
     if UGCGameSystem.IsServer() then return end
     local Pawn = UGCGameSystem.GetLocalPlayerPawn()
-    if not UE.IsValid(Pawn) or not Request or Pawn.EggHoldRequest ~= Request then return end
-    ugcprint("[EggAttach] 操作失败，恢复动作 " .. tostring(Request))
-    Pawn:StopEggHoldAnim()
+    if not UE.IsValid(Pawn) or not Request or Pawn.OriginalEggHoldRequest ~= Request then return end
+    ugcprint("[OriginalEggAttach] 操作失败，恢复动作 " .. tostring(Request))
+    Pawn:StopOriginalEggHoldAnim()
 end
 
--- C2S：请求放下持有的蛋（服务端执行）
-function YX_RPCComponent:C2S_DropEgg(InSenderKey)
+-- C2S：请求放下持有的原始宝物（服务端执行）
+function YX_RPCComponent:C2S_DropOriginalEgg(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
     if PC == nil then return end
     if PC.YXEggComponent == nil then
-        NetLog("C2S_DropEgg 发送者 PC 上没有 YXEggComponent")
+        NetLog("C2S_DropOriginalEgg 发送者 PC 上没有 YXEggComponent")
         return
     end
-    PC.YXEggComponent:TryDropEgg()
+    PC.YXEggComponent:TryDropOriginalEgg()
 end
 
--- C2S：请求在自家领地内孵化（服务端执行）
-function YX_RPCComponent:C2S_IncubateEgg(Request, InSenderKey)
+-- C2S：请求在自家领地内鉴定（服务端执行）
+function YX_RPCComponent:C2S_IncubateOriginalEgg(Request, InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
     if PC == nil then return end
     if PC.YXEggComponent == nil then
-        NetLog("C2S_IncubateEgg 发送者 PC 上没有 YXEggComponent")
-    elseif PC.YXEggComponent:TryIncubateEggInTerritory() then
+        NetLog("C2S_IncubateOriginalEgg 发送者 PC 上没有 YXEggComponent")
+    elseif PC.YXEggComponent:TryIncubateOriginalEggInTerritory() then
         return
     end
-    self:SendToClient(PC, "S2C_EggHoldFailed", Request)
+    self:SendToClient(PC, "S2C_OriginalEggHoldFailed", Request)
 end
 
--- C2S：请求完成鉴定（把已孵化完成的蛋兑现成宠物，服务端执行）
-function YX_RPCComponent:C2S_FinishHatchEgg(InSenderKey)
+-- C2S：请求完成鉴定（把鉴定计时结束的原始宝物兑现成宝物，服务端执行）
+function YX_RPCComponent:C2S_FinishHatchOriginalEgg(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
     if PC == nil then return end
     if PC.YXEggComponent == nil then
-        NetLog("C2S_FinishHatchEgg 发送者 PC 上没有 YXEggComponent")
+        NetLog("C2S_FinishHatchOriginalEgg 发送者 PC 上没有 YXEggComponent")
         return
     end
-    PC.YXEggComponent:TryFinishHatchEgg()
+    PC.YXEggComponent:TryFinishHatchOriginalEgg()
 end
 
--- C2S：请求收入展馆（把视角切回角色并在切换结束后销毁展演蛋，服务端执行）
+-- C2S：请求收入展馆（把视角切回角色并在切换结束后销毁展演原始宝物，服务端执行）
 function YX_RPCComponent:C2S_EndHatchShowcase(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
@@ -259,7 +262,7 @@ function YX_RPCComponent:C2S_EndHatchShowcase(InSenderKey)
     PC.YXEggComponent:TryEndHatchShowcase()
 end
 
--- C2S：请求把抱着的产物摆到脚下的展台（服务端执行）
+-- C2S：请求把抱着的宝物摆到脚下的展台（服务端执行）
 function YX_RPCComponent:C2S_DisplayTreasure(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
@@ -271,7 +274,7 @@ function YX_RPCComponent:C2S_DisplayTreasure(InSenderKey)
     PC.YX_TreasureComponent:TryDisplayTreasure()
 end
 
--- C2S：请求从脚下的展台拿起产物（服务端执行）
+-- C2S：请求从脚下的展台拿起宝物（服务端执行）
 function YX_RPCComponent:C2S_TakeFromTable(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
@@ -399,13 +402,20 @@ end
 
 -- S2C：锁定/解锁本机玩家的控制（移动输入 + 本地动作压制，跑步机吸附后锁定）
 -- SetIgnoreMoveInput 只对本端生效，服务端锁不住客户端的输入，必须由客户端自己锁
-function YX_RPCComponent:S2C_SetControlLock(bLock)
+function YX_RPCComponent:S2C_SetControlLock(bLock, Source)
     if UGCGameSystem.IsServer() then return end -- 仅客户端执行
     local PC = UGCGameSystem.GetLocalPlayerController()
-    if PC == nil then
-        return
+    if not UE.IsValid(PC) then return end
+    -- 展演、跑步机分别持有移动锁，最后一个来源退出时才恢复输入。
+    local bWasLocked = self.bShowcaseLocked or self.bTrainingLocked or false
+    if Source == "Showcase" then
+        self.bShowcaseLocked = bLock == true
+    else
+        self.bTrainingLocked = bLock == true
     end
-    if bLock then
+    local bLocked = self.bShowcaseLocked or self.bTrainingLocked or false
+    if bLocked == bWasLocked then return end
+    if bLocked then
         -- 锁输入只屏蔽操作，不会让已经跑起来的角色停下：先清零速度（惯性），
         -- 否则传送吸附完成后角色仍带着入射速度继续冲，表现为「吸附后偏出中心」。
         -- 玩家位置由客户端驱动，清速度必须在这个客户端做，服务端清会被移动预测覆盖
@@ -465,11 +475,11 @@ end
 function YX_RPCComponent:GetAvailableServerRPCs()
     return
     "C2S_Example",
-    "C2S_EggHoldAnim",
-    "C2S_PickEgg",
-    "C2S_DropEgg",
-    "C2S_IncubateEgg",
-    "C2S_FinishHatchEgg",
+    "C2S_OriginalEggHoldAnim",
+    "C2S_PickOriginalEgg",
+    "C2S_DropOriginalEgg",
+    "C2S_IncubateOriginalEgg",
+    "C2S_FinishHatchOriginalEgg",
     "C2S_EndHatchShowcase",
     "C2S_DisplayTreasure",
     "C2S_TakeFromTable",

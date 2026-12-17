@@ -155,14 +155,14 @@ function YXRopeClimbingComponent:TrackRopeGround(pawn)
     return bGrounded,bLanded,lastZ
 end
 
--- 仅供本组件使用。越过基础半径后，仍在持蛋扩展范围内时只允许折返靠近。
+-- 仅供本组件使用。越过基础半径后，仍在持有原始宝物扩展范围内时只允许折返靠近。
 function YXRopeClimbingComponent:FindRopeToAttach(pawn,bAirborne,groundZ)
     if UGCGameSystem.IsServer() then return end
     local excluded = self.RopeExcluded or {}
     self.RopeExcluded = excluded
     local exited
     for serial, entry in pairs(excluded) do
-        local distanceSq = Rope.DistanceIfReachable(entry.actor,pawn,pawn.bCarryingEgg)
+        local distanceSq = Rope.DistanceIfReachable(entry.actor,pawn,pawn.bCarryingOriginalEgg)
         if not distanceSq or (entry.lastDistanceSq and distanceSq < entry.lastDistanceSq) then
             if not distanceSq then
                 exited = exited or {}
@@ -235,7 +235,7 @@ function YXRopeClimbingComponent:HandleRopeInput(action,serial,attempt,direction
         self:ReportSdfRopeHold(serial,"rope_unavailable")
         return
     end
-    if not Rope.DistanceIfReachable(actor,pawn,pawn.bCarryingEgg,self.RopePath) then
+    if not Rope.DistanceIfReachable(actor,pawn,pawn.bCarryingOriginalEgg,self.RopePath) then
         self:ReportSdfRopeHold(serial,"out_of_range")
         return
     end

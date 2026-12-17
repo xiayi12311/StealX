@@ -6,7 +6,7 @@
 ---@field EggSpawns ULuaArrayHelper<BP_SpawnEggArea_Base_C>
 --Edit Below--
 -- 区域基类：只放各区域共用的能力——三维盒判定、进出重叠事件、读表、注册表与查询、进出提示。
--- 野外区域（门卫 + 蛋点位）在 BP_Area_Field.lua；大厅区域（只做位置判断）在 BP_Area_Lobby.lua。
+-- 野外区域（门卫 + 原始宝物点位）在 BP_Area_Field.lua；大厅区域（只做位置判断）在 BP_Area_Lobby.lua。
 -- 类型标记：AreaID = 0 表示大厅（YX_AreaTable 里 ID=0 那行），其余为野外区域。
 -- 判定：IsPointInside（X/Y/Z 三向，忽略盒子旋转），与 Box 重叠事件口径一致。
 -- 查询：类级方法统一用冒号调用；HasAnyArea 只算野外区域，是"玩家在关卡内"的唯一口径。
@@ -263,7 +263,7 @@ function BP_Area_Base:GetPlayerPawnClass()
 end
 
 -- 只在重叠对象是玩家角色时返回 PlayerKey
--- 先 IsA 判类型（地面蛋、掉落物、宠物、怪物在这里就被挡掉），再取 Key，最后校验 Key 有效性
+-- 先 IsA 判类型（地面原始宝物、掉落物、宝物、怪物在这里就被挡掉），再取 Key，最后校验 Key 有效性
 function BP_Area_Base:GetPlayerKeyFromActor(OtherActor)
     if OtherActor == nil then
         return nil
