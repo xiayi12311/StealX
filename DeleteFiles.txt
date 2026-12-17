@@ -1,0 +1,7 @@
+StealX/Asset/Art/Room/Crowd.uasset
+StealX/Asset/Data/Table/YX_CrowdTable.uasset
+StealX/Asset/Data/Struct/YX_CrowdRow.uasset
+StealX/Asset/Blueprint/YXBlueprint/Audience/BP_Crowd_Base.uasset
+StealX/Script/Common/YX_CrowdManager.lua
+StealX/Script/Art/Room/Crowd.lua
+StealX/Script/Blueprint/YXBlueprint/Audience/BP_Crowd_Base.lua

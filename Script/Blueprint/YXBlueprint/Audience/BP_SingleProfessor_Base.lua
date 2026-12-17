@@ -9,17 +9,6 @@
 ---@field HairSKMesh USkeletalMeshComponent
 ---@field MasterMesh USkeletalMeshComponent
 --Edit Below--
----@class Test_SpecialCharacter_C:YX_SpecialCharacterBase_C
----@field ShoesSTMesh UStaticMeshComponent
----@field ShoesSKMesh USkeletalMeshComponent
----@field LowerBodySTMesh UStaticMeshComponent
----@field LowerBodySKMesh USkeletalMeshComponent
----@field HeadSTMesh UStaticMeshComponent
----@field HeadSKMesh USkeletalMeshComponent
----@field HairSTMesh UStaticMeshComponent
----@field HairSKMesh USkeletalMeshComponent
----@field MasterMesh USkeletalMeshComponent
-
 local Base = require("Script.Blueprint.YXBlueprint.SpecialCharacter.YX_SpecialCharacterBase")
 local BP_SingleProfessor_Base = setmetatable({}, { __index = Base })
 BP_SingleProfessor_Base.__index = BP_SingleProfessor_Base

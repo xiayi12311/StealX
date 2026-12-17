@@ -34,10 +34,6 @@
 ---@field SpeedNeed float
 ---@field StrengthNeed float
 
----@class YX_CrowdRow
----@field  table<int32,FString>
----@field  FString
-
 ---@class YX_DumbbellStruct
 ---@field  int32
 ---@field  FString
@@ -107,7 +103,6 @@
 ---@field IndexCoinsReward int32
 ---@field DropWeight int32
 ---@field AreaID int32
----@field  int32
 ---@field MeshPath FString
 ---@field TreasurePath FString
 ---@field Image UTexture2D

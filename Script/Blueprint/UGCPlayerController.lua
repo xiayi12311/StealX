@@ -776,29 +776,6 @@ function UGCPlayerController:GM_DumpTreasureTable()
     ugcprint("[GM] 宝物表行数=" .. RowCount)
 end
 
-function UGCPlayerController:GM_SpawnCrowd()
-    if not UGCGameSystem.IsServer() then return end
-    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
-    if not UGCObjectUtility.IsObjectValid(Pawn) or not UGCObjectUtility.IsObjectValid(Pawn.CapsuleComponent) then
-        ugcprint("[GM] SpawnCrowd 失败，找不到玩家或胶囊组件")
-        return
-    end
-
-    local Forward = VectorHelper.ToLuaTable(Pawn:GetActorForwardVector())
-    Forward.Z = 0
-    local Location = VectorHelper.Add(Pawn:K2_GetActorLocation(), VectorHelper.MulNumber(VectorHelper.Normalize(Forward), 300))
-    Location.Z = Location.Z - Pawn.CapsuleComponent:GetScaledCapsuleHalfHeight()
-
-    local Lineup = {}
-    for Index = 1, 5 do
-        Lineup[Index] = "Test_SpecialCharacter"
-    end
-    -- 保持 Crowd 零旋转，人物朝向由各自的 Position 决定。
-    local Crowd = UGCGameSystem.UGCRequire("Script.Art.Room.Crowd")
-    local Actor = Crowd.SpawnCrowd(Location, VectorHelper.RotZero(), Lineup)
-    ugcprint("[GM] SpawnCrowd " .. (Actor and "成功 " or "失败 ") .. VectorHelper.ToString(Location))
-end
-
 -- GM：销毁绳索；带 AreaID 只清该区域盒内的绳，不带参数清全部
 function UGCPlayerController:GM_ClearRopes(AreaID)
     if not UGCGameSystem.IsServer() then return end
@@ -988,13 +965,6 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                 self:GM_DumpTreasureTable()
             else
                 UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "DumpTreasureTable", InData)
-            end
-        end,
-        ["SpawnCrowd"] = function(self, InData)
-            if UGCGameSystem.IsServer() then
-                self:GM_SpawnCrowd()
-            else
-                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "SpawnCrowd", InData)
             end
         end,
         -- 绳索清场测试：ClearRopes [AreaID]，不带参数清全部

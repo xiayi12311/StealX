@@ -1046,7 +1046,6 @@ function BP_OriginalTreasure_Base:SpawnTreasure()
 
     -- 记录宝物归属：鉴定者（领地主人）的玩家 Key
     Treasure.OwnerKey = tonumber(self.IncubateOwnerKey) or 0
-    Treasure.CrowdID = tonumber(self.Config.CrowdID) or 0
     Treasure.CoinsPerSecond = tonumber(self.Config.CoinsPerSecond) or 0
 
     -- 体型：Actor 缩放不参与网络复制，必须写进宝物的复制属性，客户端才能跟着变大变小

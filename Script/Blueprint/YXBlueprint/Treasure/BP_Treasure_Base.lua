@@ -9,7 +9,6 @@ local BP_Treasure_Base = {}
 
 -- 归属玩家 Key（鉴定者，0 = 未知）：仅服务端写入，不参与复制
 BP_Treasure_Base.OwnerKey = 0
-BP_Treasure_Base.CrowdID = 0
 BP_Treasure_Base.CoinsPerSecond = 0
 
 -- 外观网格路径（复制属性）
@@ -43,11 +42,6 @@ local IncomeTextHeight = 220
 local IncomeTextScale = 1.0
 local IncomeTextColor = { R = 1, G = 0.65, B = 0.02, A = 1 }
 BP_Treasure_Base.IncomeTextData = ""
-
--- Crowd 中心沿展物水平前向偏移的距离（厘米）
-local CrowdDistance = 300
--- 在 Crowd 中心垂直向下探地，起点和终点分别高于、低于展物原点的距离（厘米）
-local CrowdTraceUp, CrowdTraceDown = 2000, 5000
 
 local function StopIncomeText(Actor)
     if UGCGameSystem.IsServer() then return end
@@ -113,7 +107,6 @@ function BP_Treasure_Base:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
         self:ReleaseCarryPose()
         self:ReleaseDisplay()
-        self:RemoveCrowd(true)
     else
         if self.VisitTargetChanged then
             self.VisitTargetChanged:Broadcast(false, "")
@@ -361,54 +354,6 @@ function BP_Treasure_Base:StopIncome()
     SettleIncome(self, Income)
 end
 
-function BP_Treasure_Base:SpawnCrowd(Table)
-    if not UGCGameSystem.IsServer() then return end
-    if UGCObjectUtility.IsObjectValid(self.CrowdActor) then return end
-    local Lineup = UGCGameData.GetCrowdLineup(self.CrowdID)
-    if not Lineup then return end
-
-    local Loc = UGCActorComponentUtility.GetActorLocation(self)
-    local Rot = UGCActorComponentUtility.GetActorRotation(self)
-    if not Loc or not Rot then return end
-
-    local Angle = math.rad(Rot.Yaw)
-    local Position = {
-        X = Loc.X + CrowdDistance * math.cos(Angle),
-        Y = Loc.Y + CrowdDistance * math.sin(Angle),
-        Z = Loc.Z,
-    }
-    local Ignore = { Table }
-    for _, Pawn in pairs(UGCGameSystem.GetAllPlayerPawn() or {}) do
-        if UGCObjectUtility.IsObjectValid(Pawn) then
-            Ignore[#Ignore + 1] = Pawn
-        end
-    end
-    local Start = { X = Position.X, Y = Position.Y, Z = Loc.Z + CrowdTraceUp }
-    local Finish = { X = Position.X, Y = Position.Y, Z = Loc.Z - CrowdTraceDown }
-    local bHit, Hit = UGCSceneQueryUtility.QueryByLineSingle(self, Start, Finish,
-        ESceneQueryType.TraceTeleport, Ignore, true)
-    if bHit and Hit and not Hit.bStartPenetrating and Hit.ImpactPoint then
-        Position.Z = Hit.ImpactPoint.Z
-    end
-
-    local Facing = { Roll = 0, Pitch = 0, Yaw = Rot.Yaw + 90 }
-    local Crowd = UGCGameSystem.UGCRequire("Script.Art.Room.Crowd")
-    self.CrowdActor = Crowd.SpawnCrowd(Position, Facing, Lineup, true)
-end
-
-function BP_Treasure_Base:RemoveCrowd(bImmediate)
-    if not UGCGameSystem.IsServer() then return end
-    local Actor = self.CrowdActor
-    self.CrowdActor = nil
-    if not UGCObjectUtility.IsObjectValid(Actor) then return end
-
-    if bImmediate then
-        Actor:DestroyCrowd()
-    else
-        Actor:DissolveOut(true)
-    end
-end
-
 -- 复制属性可能分批到达。只刷新表现，客户端不改动服务器复制的世界坐标。
 function BP_Treasure_Base:RefreshPresentation()
     self:ApplyTreasureScale(self.TreasureScale)
@@ -544,7 +489,6 @@ function BP_Treasure_Base:PickUpByPawn(Pawn, Table)
     self.CarryPawn = Pawn
     Pawn:ChangeHeldTreasureCount(1)
     self:RefreshPresentation()
-    self:RemoveCrowd(false)
     return true
 end
 

@@ -1,5 +1,4 @@
 [LuaFiles]
-Script/Art/Room/Crowd.lua
 Script/Art/Room/professer.lua
 Script/Blueprint/Attributes/UGCAttributeGroup_Base.lua
 Script/Blueprint/Attributes/UGCAttributeGroup_Character.lua
@@ -39,11 +38,8 @@ Script/Blueprint/WorldGuide/BP_WorldGuideRoute.lua
 Script/Blueprint/YXBlueprint/Area/BP_Area_Base.lua
 Script/Blueprint/YXBlueprint/Area/BP_Area_Field.lua
 Script/Blueprint/YXBlueprint/Area/BP_Area_Lobby.lua
-Script/Blueprint/YXBlueprint/Audience/BP_Crowd_Base.lua
 Script/Blueprint/YXBlueprint/Audience/BP_Professer_Base.lua
 Script/Blueprint/YXBlueprint/Audience/BP_SingleProfessor_Base.lua
-Script/Blueprint/YXBlueprint/Audience/YX_Visitor.lua
-Script/Blueprint/YXBlueprint/Audience/YX_VisitorManager.lua
 Script/Blueprint/YXBlueprint/DisplayTable/BP_DisplayTable_Base.lua
 Script/Blueprint/YXBlueprint/DisplayTable/DisplayTest.lua
 Script/Blueprint/YXBlueprint/DumbbellTraining/BP_Dumbbell.lua
@@ -51,8 +47,10 @@ Script/Blueprint/YXBlueprint/OriginalTreasure/BP_OriginalTreasure_Base.lua
 Script/Blueprint/YXBlueprint/OriginalTreasure/BP_SpawnOriginalTreasureArea_Base.lua
 Script/Blueprint/YXBlueprint/RunningMachine/BP_RunningMachine_Base.lua
 Script/Blueprint/YXBlueprint/SpecialCharacter/BP_SpecialCharacter.lua
-Script/Blueprint/YXBlueprint/SpecialCharacter/Test_SpecialCharacter.lua
+Script/Blueprint/YXBlueprint/SpecialCharacter/Test_Visitor.lua
 Script/Blueprint/YXBlueprint/SpecialCharacter/YX_SpecialCharacterBase.lua
+Script/Blueprint/YXBlueprint/SpecialCharacter/YX_VisitorBase.lua
+Script/Blueprint/YXBlueprint/SpecialCharacter/YX_VisitorManager.lua
 Script/Blueprint/YXBlueprint/Territory/BP_Territory_Base.lua
 Script/Blueprint/YXBlueprint/Treasure/BP_Treasure_Base.lua
 Script/Common/BigNumber.lua
@@ -75,7 +73,6 @@ Script/Common/WorldGuide/WorldGuideMarkers.lua
 Script/Common/WorldGuide/WorldGuideMonitor.lua
 Script/Common/WorldGuide/WorldGuideRouting.lua
 Script/Common/WorldGuide/WorldGuideSession.lua
-Script/Common/YX_CrowdManager.lua
 Script/Common/YX_Res.lua
 Script/GameAttribute/game_attribute_type.lua
 Script/gamemode/Action_PlayerLeave.lua

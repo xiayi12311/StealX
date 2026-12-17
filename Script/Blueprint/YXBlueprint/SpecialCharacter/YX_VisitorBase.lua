@@ -1,14 +1,22 @@
----@class YX_Visitor_C:Test_SpecialCharacter_C
+---@class YX_VisitorBase_C:YX_SpecialCharacterBase_C
+---@field ShoesSTMesh UStaticMeshComponent
+---@field ShoesSKMesh USkeletalMeshComponent
+---@field LowerBodySTMesh UStaticMeshComponent
+---@field LowerBodySKMesh USkeletalMeshComponent
+---@field HeadSTMesh UStaticMeshComponent
+---@field HeadSKMesh USkeletalMeshComponent
+---@field HairSTMesh UStaticMeshComponent
+---@field HairSKMesh USkeletalMeshComponent
+---@field MasterMesh USkeletalMeshComponent
 ---@field VisitorBubble UWidgetComponent
 ---@field WalkAnimation UAnimSequence
 ---@field VisitAnimations ULuaArrayHelper<UAnimSequence>
 --Edit Below--
----@field MasterMesh USkeletalMeshComponent
-local YX_Visitor = {}
+local YX_VisitorBase = {}
 
-local Base = require("Script.Blueprint.YXBlueprint.SpecialCharacter.Test_SpecialCharacter")
-YX_Visitor = setmetatable({}, {__index = Base})
-YX_Visitor.__index = Base
+local Base = require("Script.Blueprint.YXBlueprint.SpecialCharacter.YX_SpecialCharacterBase")
+YX_VisitorBase = setmetatable({}, {__index = Base})
+YX_VisitorBase.__index = Base
 
 local VisitLines = {
     ["普通"] = {
@@ -72,7 +80,10 @@ local VisitLines = {
 }
 
 local BubbleDistance = 3000
-local BubbleChance = 0.5
+-- 各管理器共享发言顺序，镜头移动时优先保留先出现的气泡。
+local ActiveVisitors = {}
+local LastProjectionTime
+local BubbleSize
 local BubbleTextWidth = 257
 local AllVisitLines = {}
 -- 各档句数不同，合并后按句等概率抽取。
@@ -94,7 +105,7 @@ local function CollectShowingLines(CrowdMembers)
     return Showing
 end
 
-function YX_Visitor:GetRandomVisitLine(Excluded)
+function YX_VisitorBase:GetRandomVisitLine(Excluded)
     if UGCGameSystem.IsServer() then return end
     local Candidates = {}
     for _, Line in ipairs(AllVisitLines) do
@@ -114,8 +125,17 @@ local function InBubbleRange(Visitor)
     return Origin and Target and VectorHelper.GetDistance3D(Origin, Target) <= BubbleDistance
 end
 
-function YX_Visitor:StopVisitBubble()
+function YX_VisitorBase:StopVisitBubble()
     if UGCGameSystem.IsServer() then return end
+    if self.BubbleEndTime then
+        for Index, Visitor in ipairs(ActiveVisitors) do
+            if Visitor == self then
+                table.remove(ActiveVisitors, Index)
+                break
+            end
+        end
+    end
+    self.BubblePosition = nil
     if UGCObjectUtility.IsObjectValid(self.ActiveBubble) then
         self.ActiveBubble:HideBubble()
     end
@@ -123,12 +143,62 @@ function YX_Visitor:StopVisitBubble()
     self.CurrentLine = nil
 end
 
-function YX_Visitor:TryVisitBubble(Now, CrowdMembers)
+local function ProjectBubble(Visitor)
     if UGCGameSystem.IsServer() then return end
-    if math.random() >= BubbleChance or not InBubbleRange(self) then return end
+    return UGCWidgetUtility.ProjectWorldLocationToWidgetPosition(Visitor.VisitorBubble:K2_GetComponentLocation())
+end
+
+local function OverlapsEarlier(Position, Count)
+    if not Position then return false end
+    for Index = 1, Count do
+        local Other = ActiveVisitors[Index].BubblePosition
+        if Other and math.abs(Position.X - Other.X) < BubbleSize.X
+            and math.abs(Position.Y - Other.Y) < BubbleSize.Y then
+            return true
+        end
+    end
+    return false
+end
+
+-- 同一帧只投影一次已显示的气泡，新发言直接加入本帧结果。
+function YX_VisitorBase:UpdateVisitBubble(Now)
+    if UGCGameSystem.IsServer() then return end
+    if LastProjectionTime == Now then return end
+    LastProjectionTime = Now
+    local Index = 1
+    while Index <= #ActiveVisitors do
+        local Visitor = ActiveVisitors[Index]
+        if not UGCObjectUtility.IsObjectValid(Visitor) then
+            table.remove(ActiveVisitors, Index)
+        elseif Now >= Visitor.BubbleEndTime or not InBubbleRange(Visitor)
+            or not UGCObjectUtility.IsObjectValid(Visitor.VisitorBubble) then
+            Visitor:StopVisitBubble()
+        else
+            local Position = ProjectBubble(Visitor)
+            if OverlapsEarlier(Position, Index - 1) then
+                Visitor:StopVisitBubble()
+            else
+                Visitor.BubblePosition = Position
+                Index = Index + 1
+            end
+        end
+    end
+end
+
+function YX_VisitorBase:TryVisitBubble(Now, CrowdMembers)
+    if UGCGameSystem.IsServer() then return end
+    if self.BubbleEndTime or not InBubbleRange(self) then return end
     if not UGCObjectUtility.IsObjectValid(self.VisitorBubble) then return end
     local Bubble = self.VisitorBubble:GetUserWidgetObject()
     if not UGCObjectUtility.IsObjectValid(Bubble) or not Bubble.ShowBubble then return end
+    if not BubbleSize then
+        local Slot = UGCWidgetUtility.SlotAsCanvasSlot(Bubble.Image_BG)
+        if not Slot then return end
+        BubbleSize = Slot:GetSize()
+    end
+    self:UpdateVisitBubble(Now)
+    local Position = ProjectBubble(self)
+    if not Position or OverlapsEarlier(Position, #ActiveVisitors) then return end
     local Line = self:GetRandomVisitLine(CollectShowingLines(CrowdMembers))
     if not Line then return end
     if UGCObjectUtility.IsObjectValid(Bubble.TextBlock_Bubble) then
@@ -139,17 +209,12 @@ function YX_Visitor:TryVisitBubble(Now, CrowdMembers)
         self.ActiveBubble = Bubble
         self.CurrentLine, self.LastLine = Line, Line
         self.BubbleEndTime = Now + Duration
+        self.BubblePosition = Position
+        ActiveVisitors[#ActiveVisitors + 1] = self
     end
 end
 
-function YX_Visitor:UpdateVisitBubble(Now)
-    if UGCGameSystem.IsServer() then return end
-    if self.BubbleEndTime and (Now >= self.BubbleEndTime or not InBubbleRange(self)) then
-        self:StopVisitBubble()
-    end
-end
-
-function YX_Visitor:SetPooled(Pooled)
+function YX_VisitorBase:SetPooled(Pooled)
     if UGCGameSystem.IsServer() then return end
     if Pooled then
         self:StopVisitBubble()
@@ -170,7 +235,7 @@ function YX_Visitor:SetPooled(Pooled)
     end
 end
 
-function YX_Visitor:StartWalking()
+function YX_VisitorBase:StartWalking()
     if UGCGameSystem.IsServer() then return end
     self:StopVisitBubble()
     if UGCObjectUtility.IsObjectValid(self.MasterMesh) and UGCObjectUtility.IsObjectValid(self.WalkAnimation) then
@@ -178,7 +243,7 @@ function YX_Visitor:StartWalking()
     end
 end
 
-function YX_Visitor:StartVisiting()
+function YX_VisitorBase:StartVisiting()
     if UGCGameSystem.IsServer() then return end
     if not UGCObjectUtility.IsObjectValid(self.MasterMesh) then return end
     local Choices = {}
@@ -192,4 +257,4 @@ function YX_Visitor:StartVisiting()
     if Animation then self.MasterMesh:PlayAnimation(Animation, true) end
 end
 
-return YX_Visitor
+return YX_VisitorBase

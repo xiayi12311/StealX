@@ -2,23 +2,166 @@
 ---@field MainSpline USplineComponent
 ---@field LeftSpline USplineComponent
 ---@field RightSpline USplineComponent
+---@field BaseCount number
+---@field PerTreasure number
+---@field MaxVisitors number
+---@field MinInterval number
+---@field MaxInterval number
+---@field PassChance number
+---@field MinSpeed number
+---@field MaxSpeed number
+---@field MaxOffset number
+---@field MergeLength number
+---@field VisitSeconds number
+---@field BubbleInterval number
+---@field DissolveMaterial ULuaArrayHelper<UObject>
+---@field DissolveInSeconds number
+---@field DissolveOutSeconds number
 local YX_VisitorManager = {}
 
 local World = ESplineCoordinateSpace.World
-local MinSpeed, MaxSpeed = 170, 230
-local MaxOffset, MergeLength = 60, 200
-local VisitSeconds = 10
-local BubbleInterval = 2.5
--- 临时测试配置，人数是上限，按生成间隔逐个补入。
-local BaseCount, PerTreasure, MaxVisitors = 2, 2, 20
-local MinInterval, MaxInterval, PassChance = 1, 3, 0.2
-local Crowd = UGCGameSystem.UGCRequire("Script.Art.Room.Crowd")
+
+-- 所有展台共用距离检测和动画队列，游客和对象池由各实例维护。
+-- 距离单位为厘米。加载与卸载阈值之间维持上一状态。
+local NearDistance = 1500
+local LoadDistance = 4500
+local UnloadDistance = 5000
+local ReducedInterval = 1 / 15
+local CheckInterval = 0.2
+local AnimationBatchCount = 4
+
+local Registrations = {}
+local DistanceTimer
+local AnimationTimer
+local Batches = {}
+local CurrentBatch = 0
+local NextBatch = 0
+
+local function ApplyNextBatch()
+    if UGCGameSystem.IsServer() then return end
+    CurrentBatch = CurrentBatch % AnimationBatchCount + 1
+    local Batch = Batches[CurrentBatch]
+    Batches[CurrentBatch] = nil
+    if Batch then
+        for Entry, Members in pairs(Batch) do
+            Entry.Queued = nil
+            local Actor = Registrations[Entry]
+            if Actor and UGCObjectUtility.IsObjectValid(Actor) and Actor.VisitorMembers == Members and Actor.VisitorInterval then
+                Actor:ApplyVisitorAnimationInterval()
+            end
+        end
+    end
+    if not next(Batches) then
+        UGCTimerUtility.RemoveLuaTimer(AnimationTimer)
+        AnimationTimer = nil
+    end
+end
+
+local function QueueAnimation(Actor)
+    if UGCGameSystem.IsServer() then return end
+    local Entry = Actor.VisitorRegistration
+    if not Entry or not Actor.VisitorMembers then return end
+    -- 同组异步到达的人物共用一次切换，卸载重建后只处理新阵容。
+    if not Entry.Queued then
+        NextBatch = NextBatch % AnimationBatchCount + 1
+        Entry.Queued = NextBatch
+    end
+    local Index = Entry.Queued
+    Batches[Index] = Batches[Index] or {}
+    Batches[Index][Entry] = Actor.VisitorMembers
+    if not AnimationTimer then
+        AnimationTimer = UGCTimerUtility.CreateLuaTimer(0, ApplyNextBatch, true)
+    end
+end
+
+local function PlayerLocation()
+    if UGCGameSystem.IsServer() then return end
+    local Pawn = UGCGameSystem.GetLocalPlayerPawn()
+    if UGCObjectUtility.IsObjectValid(Pawn) then
+        return UGCActorComponentUtility.GetActorLocation(Pawn)
+    end
+end
+
+local function UpdateVisitorDistance(Actor, Origin)
+    if UGCGameSystem.IsServer() then return end
+    if not Origin then return end
+    local Center = UGCActorComponentUtility.GetActorLocation(Actor)
+    if not Center then return end
+    local Distance = VectorHelper.GetDistance3D(Origin, Center)
+    if Distance >= UnloadDistance then
+        if Actor.VisitorMembers then Actor:UnloadVisitorMembers() end
+    elseif Actor.VisitorMembers or Distance <= LoadDistance then
+        local Interval = Distance > NearDistance and ReducedInterval or nil
+        if not Actor.VisitorMembers or Actor.VisitorInterval ~= Interval then
+            Actor:ShowVisitorMembers(Interval)
+        end
+    end
+end
+
+local function StopIfEmpty()
+    if UGCGameSystem.IsServer() then return end
+    if DistanceTimer and not next(Registrations) then
+        UGCTimerUtility.RemoveLuaTimer(DistanceTimer)
+        DistanceTimer = nil
+    end
+end
+
+local function RefreshDistances()
+    if UGCGameSystem.IsServer() then return end
+    local Origin = PlayerLocation()
+    for Entry, Actor in pairs(Registrations) do
+        if UGCObjectUtility.IsObjectValid(Actor) then
+            UpdateVisitorDistance(Actor, Origin)
+        else
+            Registrations[Entry] = nil
+        end
+    end
+    StopIfEmpty()
+end
+
+local function RegisterVisitors(Actor)
+    if UGCGameSystem.IsServer() then return end
+    if Actor.VisitorRegistration then return end
+    -- 跨回调的 Actor userdata 可能变化，用独立 Lua 表标识注册项。
+    Actor.VisitorRegistration = {}
+    Registrations[Actor.VisitorRegistration] = Actor
+    if not DistanceTimer then
+        DistanceTimer = UGCTimerUtility.CreateLuaTimer(CheckInterval, RefreshDistances, true)
+    end
+    UpdateVisitorDistance(Actor, PlayerLocation())
+end
+
+local function UnregisterVisitors(Actor)
+    if UGCGameSystem.IsServer() then return end
+    if not Actor.VisitorRegistration then return end
+    Registrations[Actor.VisitorRegistration] = nil
+    Actor.VisitorRegistration = nil
+    StopIfEmpty()
+end
+
+local VisibleDissolve, HiddenDissolve = -0.10, 1.36
+
+local function GetDissolveAmounts(Progress)
+    if Progress >= 1 then return HiddenDissolve, HiddenDissolve end
+    local Body, Hair
+    if Progress <= 0.10 then
+        Body = VisibleDissolve + 0.14 * (Progress / 0.10)
+    else
+        Body = 0.04 + 0.58 * ((Progress - 0.10) / 0.90)
+    end
+    if Progress <= 0.25 then
+        Hair = VisibleDissolve + 0.273 * (Progress / 0.25)
+    else
+        Hair = 0.173 + 0.27 * (Progress - 0.25)
+    end
+    return Body, Hair
+end
 
 local function ApplyDissolve(Entry, Progress)
     if UGCGameSystem.IsServer() then return end
     if Entry.Progress == Progress or not Entry.Visitor.CrowdSlots then return end
     Entry.Progress = Progress
-    local Body, Hair = Crowd.GetDissolveAmounts(Progress)
+    local Body, Hair = GetDissolveAmounts(Progress)
     Entry.Visitor:ApplyCrowdDissolve(Body, Hair, Progress >= 1)
 end
 
@@ -27,17 +170,17 @@ local function VisitorFacing(Rotation, Returning)
     return { Pitch = 0, Yaw = Rotation.Yaw - 90 + (Returning and 180 or 0), Roll = 0 }
 end
 
-local function NextSpawnTime(Now)
-    return Now + MinInterval + math.random() * (MaxInterval - MinInterval)
+local function NextSpawnTime(self, Now)
+    return Now + self.MinInterval + math.random() * (self.MaxInterval - self.MinInterval)
 end
 
 -- 偏移按原样条方向计算，折返时只反转朝向，避免瞬间换到通道另一侧。
-local function WalkTransform(Route, Distance, Start, Finish, Offset, Returning)
+local function WalkTransform(self, Route, Distance, Start, Finish, Offset, Returning)
     local Location = Route:GetLocationAtDistanceAlongSpline(Distance, World)
     local Rotation = Route:GetRotationAtDistanceAlongSpline(Distance, World)
     local Facing = VisitorFacing(Rotation, Returning)
     local FromStart, ToEnd = Distance - Start, Finish - Distance
-    local Ramp = math.min(MergeLength, (Finish - Start) * 0.5)
+    local Ramp = math.min(self.MergeLength, (Finish - Start) * 0.5)
     if Ramp <= 0 or Offset == 0 then return Location, Facing end
     local T = math.min(1, math.max(0, math.min(FromStart, ToEnd) / Ramp))
     local Shift = Offset * T * T * (3 - 2 * T)
@@ -115,7 +258,7 @@ end
 
 function YX_VisitorManager:PlanVisit(Entry, Options)
     if UGCGameSystem.IsServer() then return end
-    if #Options == 0 or math.random() < PassChance then return end
+    if #Options == 0 or math.random() < self.PassChance then return end
     local Choice = VectorHelper.GetRandomValueByTable(Options)
     if not Choice then return end
     local Point = VectorHelper.GetRandomValueByTable(Choice.Points)
@@ -160,7 +303,7 @@ end
 
 function YX_VisitorManager:RecycleVisitor(Index)
     if UGCGameSystem.IsServer() then return end
-    local Entry = table.remove(self.CrowdMembers, Index)
+    local Entry = table.remove(self.VisitorMembers, Index)
     self:ReleaseVisitPoint(Entry.Visit)
     Entry.Visit = nil
     local Visitor = Entry.Visitor
@@ -172,7 +315,7 @@ end
 
 function YX_VisitorManager:TrySpawnVisitor()
     if UGCGameSystem.IsServer() then return end
-    if #self.CrowdMembers >= MaxVisitors then return end
+    if #self.VisitorMembers >= self.MaxVisitors then return end
     local Displays = GetDisplays()
     local Count, Options = 0, {}
     if UGCObjectUtility.IsObjectValid(Displays) then
@@ -185,7 +328,7 @@ function YX_VisitorManager:TrySpawnVisitor()
             end
         end
     end
-    if #self.CrowdMembers >= BaseCount + PerTreasure * Count then return end
+    if #self.VisitorMembers >= self.BaseCount + self.PerTreasure * Count then return end
 
     local Route = self.MainSpline
     local Location = Route:GetLocationAtDistanceAlongSpline(0, World)
@@ -206,51 +349,51 @@ function YX_VisitorManager:TrySpawnVisitor()
     end
     local Entry = {
         Visitor = Visitor, Distance = 0,
-        Speed = math.random(MinSpeed, MaxSpeed),
-        Offset = math.random(-MaxOffset, MaxOffset),
+        Speed = math.random(self.MinSpeed, self.MaxSpeed),
+        Offset = math.random(-self.MaxOffset, self.MaxOffset),
     }
     ApplyDissolve(Entry, 1)
-    self.CrowdMembers[#self.CrowdMembers + 1] = Entry
+    self.VisitorMembers[#self.VisitorMembers + 1] = Entry
     self:PlanVisit(Entry, Options)
-    Visitor:SetCrowdAnimationInterval(self.CrowdInterval)
+    Visitor:SetCrowdAnimationInterval(self.VisitorInterval)
     Visitor:StartWalking()
 end
 
-function YX_VisitorManager:ApplyCrowdAnimationInterval()
+function YX_VisitorManager:ApplyVisitorAnimationInterval()
     if UGCGameSystem.IsServer() then return end
-    for _, Entry in ipairs(self.CrowdMembers) do
+    for _, Entry in ipairs(self.VisitorMembers) do
         if UGCObjectUtility.IsObjectValid(Entry.Visitor) then
-            Entry.Visitor:SetCrowdAnimationInterval(self.CrowdInterval)
+            Entry.Visitor:SetCrowdAnimationInterval(self.VisitorInterval)
         end
     end
 end
 
-function YX_VisitorManager:UnloadCrowdMembers()
+function YX_VisitorManager:UnloadVisitorMembers()
     if UGCGameSystem.IsServer() then return end
     if self.WalkTimer then
         UGCTimerUtility.RemoveLuaTimer(self.WalkTimer)
         self.WalkTimer = nil
     end
-    if self.CrowdMembers then
-        for Index = #self.CrowdMembers, 1, -1 do self:RecycleVisitor(Index) end
+    if self.VisitorMembers then
+        for Index = #self.VisitorMembers, 1, -1 do self:RecycleVisitor(Index) end
     end
-    self.CrowdMembers, self.CrowdInterval = nil, nil
+    self.VisitorMembers, self.VisitorInterval = nil, nil
 end
 
-function YX_VisitorManager:ShowCrowdMembers(Interval)
+function YX_VisitorManager:ShowVisitorMembers(Interval)
     if UGCGameSystem.IsServer() then return end
-    self.CrowdInterval = Interval
-    if self.CrowdMembers then
+    self.VisitorInterval = Interval
+    if self.VisitorMembers then
         if Interval then
-            YX_CrowdManager.QueueAnimation(self)
+            QueueAnimation(self)
         else
-            self:ApplyCrowdAnimationInterval()
+            self:ApplyVisitorAnimationInterval()
         end
         return
     end
-    self.CrowdMembers = {}
+    self.VisitorMembers = {}
     local Previous = UGCGameSystem.GetTimeSeconds(self)
-    local NextSpawn = NextSpawnTime(Previous)
+    local NextSpawn = NextSpawnTime(self, Previous)
     self:TrySpawnVisitor()
     self.WalkTimer = UGCTimerUtility.CreateLuaTimer(0, function()
         if not UGCObjectUtility.IsObjectValid(self) or not self.WalkTimer then return end
@@ -258,14 +401,14 @@ function YX_VisitorManager:ShowCrowdMembers(Interval)
         local Delta = Now - Previous
         Previous = Now
         local Length = self.MainSpline:GetSplineLength()
-        for Index = #self.CrowdMembers, 1, -1 do
-            local Entry = self.CrowdMembers[Index]
+        for Index = #self.VisitorMembers, 1, -1 do
+            local Entry = self.VisitorMembers[Index]
             if not UGCObjectUtility.IsObjectValid(Entry.Visitor) or self:MoveVisitor(Entry, Now, Delta * Entry.Speed, Length) then
                 self:RecycleVisitor(Index)
             end
         end
         if Now >= NextSpawn then
-            NextSpawn = NextSpawnTime(Now)
+            NextSpawn = NextSpawnTime(self, Now)
             self:TrySpawnVisitor()
         end
     end, true)
@@ -276,23 +419,7 @@ local function OnVisitorLoaded(Manager, Class)
     if not UGCObjectUtility.IsObjectValid(Manager) or not Manager.Pool then return end
     if not UGCObjectUtility.IsObjectValid(Class) then return end
     Manager.VisitorClass = Class
-    YX_CrowdManager.Register(Manager)
-end
-
-local function OnCrowdLoaded(Manager, Class)
-    if UGCGameSystem.IsServer() then return end
-    if not UGCObjectUtility.IsObjectValid(Manager) or not Manager.Pool then return end
-    local Defaults = UGCObjectUtility.IsObjectValid(Class) and UGCObjectUtility.GetClassDefaultObject(Class)
-    local Materials = Defaults and Defaults.DissolveMaterial
-    if Materials and Materials:Num() >= 2 then
-        Manager.BodyTemplate = Materials:Get(1)
-        Manager.HairTemplate = Materials:Get(2)
-        Manager.EntranceSeconds = math.max(0.05, Defaults.DissolveInSeconds)
-        Manager.ExitSeconds = math.max(0.05, Defaults.DissolveOutSeconds)
-    else
-        ugcprint("[YX_VisitorManager] 未取得 Crowd 溶解配置，保留游客原材质")
-    end
-    YX_Res.GetAsync("Actor", "YX_Visitor", OnVisitorLoaded, Manager)
+    RegisterVisitors(Manager)
 end
 
 function YX_VisitorManager:ReceiveBeginPlay()
@@ -300,15 +427,24 @@ function YX_VisitorManager:ReceiveBeginPlay()
     if UGCGameSystem.IsServer() then return end
     if not UGCObjectUtility.IsObjectValid(self.MainSpline) or self.MainSpline:GetSplineLength() <= 0 then return end
     self.Pool = {}
-    YX_Res.GetAsync("Actor", "Crowd", OnCrowdLoaded, self)
+    local Materials = self.DissolveMaterial
+    if Materials and Materials:Num() >= 2 then
+        self.BodyTemplate = Materials:Get(1)
+        self.HairTemplate = Materials:Get(2)
+        self.EntranceSeconds = math.max(0.05, self.DissolveInSeconds)
+        self.ExitSeconds = math.max(0.05, self.DissolveOutSeconds)
+    else
+        ugcprint("[YX_VisitorManager] 未取得游客溶解配置，保留游客原材质")
+    end
+    YX_Res.GetAsync("Actor", "YX_Visitor", OnVisitorLoaded, self)
 end
 
 -- 气泡台词只避开同一展物下正在显示的台词，其他展物的游客互不影响。
-local function SameTreasureMembers(Entry, CrowdMembers)
+local function SameTreasureMembers(Entry, VisitorMembers)
     local Visit = Entry.Visit
     if not Visit then return nil end
     local Members = {}
-    for _, Other in ipairs(CrowdMembers or {}) do
+    for _, Other in ipairs(VisitorMembers or {}) do
         local OtherVisit = Other and Other.Visit
         if OtherVisit and OtherVisit.DisplayName == Visit.DisplayName then
             Members[#Members + 1] = Other
@@ -317,7 +453,7 @@ local function SameTreasureMembers(Entry, CrowdMembers)
     return Members
 end
 
-local function BranchTransform(Visit, Distance, Offset)
+local function BranchTransform(self, Visit, Distance, Offset)
     local Along = Distance - Visit.Junction
     if Along > Visit.Along and Visit.Gap > 0 then
         local Alpha = math.min(1, (Along - Visit.Along) / Visit.Gap)
@@ -325,7 +461,7 @@ local function BranchTransform(Visit, Distance, Offset)
         local Rotation = UGCMathUtility.FindLookAtRotation(Visit.Foot, Visit.Location)
         return Location, VisitorFacing(Rotation, Visit.Returning)
     end
-    return WalkTransform(Visit.Branch, Along, 0, Visit.Along, Offset, Visit.Returning)
+    return WalkTransform(self, Visit.Branch, Along, 0, Visit.Along, Offset, Visit.Returning)
 end
 
 function YX_VisitorManager:MoveVisitor(Entry, Now, Step, Length)
@@ -338,9 +474,9 @@ function YX_VisitorManager:MoveVisitor(Entry, Now, Step, Length)
             return
         end
         if Entry.Visitor.BubbleEndTime then Entry.Visitor:UpdateVisitBubble(Now) end
-        if Now >= Visit.NextBubbleAt and not Entry.Visitor.BubbleEndTime then
-            Visit.NextBubbleAt = Now + BubbleInterval
-            Entry.Visitor:TryVisitBubble(Now, SameTreasureMembers(Entry, self.CrowdMembers))
+        if Visit.NextBubbleAt and Now >= Visit.NextBubbleAt then
+            Visit.NextBubbleAt = nil
+            Entry.Visitor:TryVisitBubble(Now, SameTreasureMembers(Entry, self.VisitorMembers))
         end
         return
     end
@@ -364,13 +500,13 @@ function YX_VisitorManager:MoveVisitor(Entry, Now, Step, Length)
         Entry.Distance = Visit.EndDistance
         Entry.Visitor:K2_SetActorLocationAndRotation(Visit.Location, Visit.Rotation, false, nil, false)
         Entry.Visitor:StartVisiting()
-        Entry.Visitor:TryVisitBubble(Now, SameTreasureMembers(Entry, self.CrowdMembers))
-        Visit.NextBubbleAt = Now + BubbleInterval
-        Visit.LeaveAt = Now + VisitSeconds
+        Entry.Visitor:TryVisitBubble(Now, SameTreasureMembers(Entry, self.VisitorMembers))
+        Visit.NextBubbleAt = Now + self.BubbleInterval
+        Visit.LeaveAt = Now + self.VisitSeconds
         return
     end
     if Visit and Distance > Visit.Junction then
-        local Location, Rotation = BranchTransform(Visit, Distance, Entry.Offset)
+        local Location, Rotation = BranchTransform(self, Visit, Distance, Entry.Offset)
         Entry.Visitor:K2_SetActorLocationAndRotation(Location, Rotation, false, nil, false)
         return
     end
@@ -379,14 +515,14 @@ function YX_VisitorManager:MoveVisitor(Entry, Now, Step, Length)
     if Entry.Junction then
         if Distance <= Entry.Junction then Finish = Entry.Junction else Start = Entry.Junction end
     end
-    local Location, Rotation = WalkTransform(Route, Distance, Start, Finish, Entry.Offset, false)
+    local Location, Rotation = WalkTransform(self, Route, Distance, Start, Finish, Entry.Offset, false)
     Entry.Visitor:K2_SetActorLocationAndRotation(Location, Rotation, false, nil, false)
 end
 
 function YX_VisitorManager:ReceiveEndPlay(Reason)
     if self.Pool then
-        YX_CrowdManager.Unregister(self)
-        self:UnloadCrowdMembers()
+        UnregisterVisitors(self)
+        self:UnloadVisitorMembers()
         for _, Visitor in ipairs(self.Pool) do
             if UGCObjectUtility.IsObjectValid(Visitor) then Visitor:K2_DestroyActor() end
         end
