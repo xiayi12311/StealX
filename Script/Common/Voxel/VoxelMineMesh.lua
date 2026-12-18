@@ -37,7 +37,7 @@ function Mesh.SubmitSection(component, geometry, binding, section, bCreateCollis
         normals = Mesh.MakeNativeVectors(normals, false)
         uv = Mesh.MakeNativeVectors(uv, true)
     end
-    method(component, section, vertices, geometry.indices, normals, uv, {}, {}, bCreateCollision)
+    method(component, section, vertices, geometry.indices, normals, uv, {}, geometry.tangents or {}, bCreateCollision)
 
     local bCountAvailable, count = pcall(function()
         return component:GetNumSections()
@@ -63,19 +63,28 @@ function Mesh.Submit(state, geometry, section)
 
     local binding = state.meshBinding
     local bCreateCollision = not state.bDisableCollision
-    if binding then
+    if state.bSkipTangents then geometry.tangents = nil end
+    if binding and (not geometry.tangents or state.bTangentsAccepted) then
         Mesh.SubmitSection(component, geometry, binding, section, bCreateCollision)
     else
+        binding = nil
         local errors = {}
         for _, candidate in ipairs(bindings) do
             local bOk, err = pcall(Mesh.SubmitSection, component, geometry, candidate, section, bCreateCollision)
             if bOk then
                 binding = candidate
                 state.meshBinding = candidate
+                if geometry.tangents then state.bTangentsAccepted = true end
                 break
             end
             local vectors = candidate.bNativeVectors and "native vectors" or "table vectors"
             errors[#errors + 1] = candidate.method .. " (" .. vectors .. "): " .. tostring(err)
+        end
+        -- 仅当此端所有绑定都拒绝切线数组时，按原签名重试一次，避免整块地形消失。
+        if not binding and geometry.tangents then
+            state.bSkipTangents = true
+            geometry.tangents = nil
+            return Mesh.Submit(state, geometry, section)
         end
         assert(binding, "procedural mesh submission failed: " .. table.concat(errors, " | "))
     end

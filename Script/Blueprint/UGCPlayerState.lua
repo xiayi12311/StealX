@@ -8,6 +8,7 @@ local SpeedArchiveKey = "PlayerPanelSpeed"
 local SpeedSaveInterval = 3
 local InitialPanelSpeed = "10"
 
+local ShovelLevelKey = "ShovelLevel"
 local StrengthArchiveKey = "PlayerStrength"
 local StrengthSaveInterval = 10
 local StrengthRetryInterval = 2
@@ -528,13 +529,30 @@ function UGCPlayerState:StoreOriginalTreasure(OriginalTreasure)
     return true
 end
 
--- 仅供本文件使用。新玩家从一级跑步机开始。拖尾 ID 为 0 时不享受倍率。
+-- 仅供本文件使用。新玩家从一级跑步机和一级铲子开始，拖尾 ID 为 0 时没有加成。
 function UGCPlayerState:LoadTrainingLevels()
     if not UGCGameSystem.IsServer() then return end
+    local ShovelLevel = tonumber(self:GetDataByKey(ShovelLevelKey, 1))
+    self.ShovelLevel = UGCPlayerState.IsValidShovelLevel(ShovelLevel) and ShovelLevel or 1
     local Level = tonumber(self:GetDataByKey("RunningMachineLevel", 1))
     local TrackID = tonumber(self:GetDataByKey("TrackID", 0))
     self.RunningMachineLevel = Level and Level >= 1 and Level <= 12 and Level % 1 == 0 and Level or 1
     self.TrackID = TrackID and TrackID > 0 and TrackID <= 2147483647 and TrackID % 1 == 0 and TrackID or 0
+end
+
+-- 仅供本文件使用。等级对应表中的 int32，外观和技能等级上限不影响存档。
+function UGCPlayerState.IsValidShovelLevel(Level)
+    return type(Level) == "number" and Level >= 1 and Level <= 2147483647 and Level % 1 == 0
+end
+
+-- 所有挖掘武器共用此等级。写档成功后，下一次命中使用新配置。
+function UGCPlayerState:SetShovelLevel(Level)
+    if not UGCGameSystem.IsServer() then return false end
+    if not self.bArchiveInited or not UGCPlayerState.IsValidShovelLevel(Level) then return false end
+    if self.ShovelLevel == Level then return true end
+    if not self:SaveDataByKey(ShovelLevelKey, Level) then return false end
+    self.ShovelLevel = Level
+    return true
 end
 
 -- 服务端读档前可能已经踩上跑步机。按顺序重放这段时间的增减或直接设置。

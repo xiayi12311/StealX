@@ -66,6 +66,13 @@ BP_OriginalTreasure_Base.ProfesserYawOffset = 0
 BP_OriginalTreasure_Base.DropGroundOffsetZ = 0
 BP_OriginalTreasure_Base.CarryOffsetZ = 100
 
+-- 普通放下和受击时先查脚下，不合适再平移射线起点。单位均为 cm。
+BP_OriginalTreasure_Base.DropSearchRadius = 50
+BP_OriginalTreasure_Base.DropTraceDepth = 300
+BP_OriginalTreasure_Base.DropMaxHeightDelta = 150
+local DropMinNormalZ = math.cos(math.rad(45)) - 1e-6  -- 容忍 45° 边界的浮点误差
+local DropDirections = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
+
 -- 复制属性（服务端与客户端都需要初始值）
 BP_OriginalTreasure_Base.OriginalTreasureState = BP_OriginalTreasure_Base.STATE_FREE
 -- 鉴定总时长（秒）：服务器开始鉴定时写入，客户端据此本地倒计时并打印到屏幕
@@ -79,10 +86,10 @@ BP_OriginalTreasure_Base.HolderKey = 0
 -- 同步给客户端后交互按钮据此判断「我是不是这件原始宝物的鉴定者」（只有主人能完成鉴定）
 BP_OriginalTreasure_Base.IncubateOwnerKey = 0
 
--- 生成这件原始宝物的点位 Actor（仅服务端；关卡里手摆的原始宝物为 nil）：放下时据此判断是否传回生成点
+-- 生成点 Actor 供引导、死亡和离线回收使用。手摆宝物没有生成点。
 BP_OriginalTreasure_Base.OriginalTreasureSpawnArea = nil
 
--- 生成时的世界坐标（仅服务端）：在对应区域内放下时，原始宝物回到这个位置
+-- 生成时的世界坐标。附近没有合适的落点时优先回到这里。
 BP_OriginalTreasure_Base.OriginalTreasureSpawnLocation = nil
 
 -- 客户端本地倒计时（秒），仅客户端标牌显示用，不参与同步
@@ -276,6 +283,9 @@ function BP_OriginalTreasure_Base:AlignMeshToPivot(Mesh)
     local OffsetY = -(Box.Min.Y + Box.Max.Y) * 0.5
     local OffsetZ = -Box.Min.Z
 
+    -- 保留模型本身的半尺寸，落地时再应用本件宝物的实际缩放，不计入头顶标牌。
+    self.DropMeshHalfSize = Vector.New((Box.Max.X - Box.Min.X) * 0.5,
+        (Box.Max.Y - Box.Min.Y) * 0.5, (Box.Max.Z - Box.Min.Z) * 0.5)
     self.GroundMeshOffset = Vector.New(OffsetX, OffsetY, OffsetZ)
     if not UE.IsValid(self.HandPawn) then
         self.StaticMesh:K2_SetRelativeLocation(self.GroundMeshOffset, false, nil, true)
@@ -617,6 +627,8 @@ function BP_OriginalTreasure_Base:PickUpByPawn(Pawn)
         return false
     end
 
+    -- 关卡手摆的原始宝物没有生成点，查不到落点时退回上一次拾取位置。
+    self.LastPickupLocation = OldPos
     self:ApplyOriginalTreasureScale()
     self:SetHolderKey(HolderKey)
     self:SetState(self.STATE_HELD)
@@ -644,33 +656,109 @@ function BP_OriginalTreasure_Base:ReturnToBag()
     UGCActorComponentUtility.DestroyActor(self)
 end
 
---- 放下原始宝物：脱离携带并贴到角色脚下的地面，回到 Free 状态
+-- 仅供本文件使用。背包展示物和正在入包的宝物都不参与公开掉落。
+function BP_OriginalTreasure_Base:CanDropInWorld()
+    if not UGCGameSystem.IsServer() then return false end
+    return self:IsHeld() and not self.BagSlot and not self.bStoredInBag and not self.bStoringInBag
+end
+
+-- 仅供本文件使用。忽略持有者、宝物本身和玩家可穿过的特殊阻挡体积。
+function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin)
+    if not UGCGameSystem.IsServer() then return end
+    local Ignored = {Pawn, self}
+    local Game = UGCGameSystem.GetGameState()
+    local Volume = UE.IsValid(Game) and Game:GetSpecialBlockingVolume() or nil
+    if UE.IsValid(Volume) then Ignored[#Ignored + 1] = Volume end
+    local Capsule = Pawn.CapsuleComponent
+    local HalfHeight = UE.IsValid(Capsule) and Capsule:GetScaledCapsuleHalfHeight()
+        or UGCPawnAttrSystem.GetStandHalfHeight(Pawn) or 88
+    local FeetZ = Origin.Z - HalfHeight
+    local Hit = UGCObjectUtility.NewStruct("HitResult")
+    local PawnClass = UGCObjectUtility.FindClass("Pawn")
+    local Channel = ECollisionChannel.ECC_Pawn
+    local Rotation = UGCActorComponentUtility.GetActorRotation(self)
+    local Yaw = Rotation and Rotation.Yaw or 0
+    local Orientation = Rotator.New(0, Yaw, 0)
+    local Cos, Sin = math.cos(math.rad(Yaw)), math.sin(math.rad(Yaw))
+    local Size = self.DropMeshHalfSize or Vector.New(20, 20, 25)
+    local Scale = self.OriginalTreasureScale
+    local Half = Vector.New(Size.X * Scale, Size.Y * Scale, Size.Z * Scale)
+
+    local function Candidate(X, Y, bOutside)
+        local Start = Vector.New(X, Y, Origin.Z)
+        local Finish = Vector.New(X, Y, Origin.Z - self.DropTraceDepth)
+        if not UGCSceneQueryUtility.QueryByLineWithChannel(Hit, self, Start, Finish, Ignored, Channel)
+            or not Hit.bBlockingHit or Hit.bStartPenetrating then return end
+        local Normal = Hit.ImpactNormal
+        if not Normal or Normal.Z < DropMinNormalZ or not Hit.ImpactPoint then return end
+        if Hit.Actor and UE.IsValid(PawnClass) then
+            local bResolved, Actor = pcall(UGCObjectUtility.GetObjectFromWeakObjectPtr, Hit.Actor)
+            if not bResolved then Actor = Hit.Actor end
+            if UE.IsValid(Actor) and UGCObjectUtility.IsA(Actor, PawnClass) then return end
+        end
+        local FloorZ = Hit.ImpactPoint.Z
+        if math.abs(FloorZ - FeetZ) > self.DropMaxHeightDelta then return end
+
+        -- 网格底部中心已对齐原点。按斜面在底框四角的最大高差抬高，避免上坡侧陷地。
+        local Rise = (math.abs(Normal.X * Cos + Normal.Y * Sin) * Half.X
+            + math.abs(Normal.Y * Cos - Normal.X * Sin) * Half.Y) / Normal.Z
+        local Z = FloorZ + Rise + self.DropGroundOffsetZ
+        if Z > Origin.Z then return end
+        local CenterZ = Z + Half.Z
+        if bOutside then
+            local Target = Vector.New(X, Y, math.min(Origin.Z, CenterZ))
+            if UGCSceneQueryUtility.QueryByLineWithChannel(Hit, self, Origin, Target, Ignored, Channel) then return end
+        end
+        -- 预留 1 cm 接触容差，避免把承托地面当作障碍物。
+        local bBlocked = UGCSceneQueryUtility.QueryByBoxSingle(self, Vector.New(X, Y, CenterZ + 2),
+            Vector.New(X, Y, CenterZ + 1), ESceneQueryType.PlayerPawn, Half, Orientation, Ignored, true)
+        if bBlocked then return end
+        return Vector.New(X, Y, Z)
+    end
+
+    local Center = Candidate(Origin.X, Origin.Y, false)
+    if Center then return Center end
+    local Best, BestDelta
+    for _, Direction in ipairs(DropDirections) do
+        local Point = Candidate(Origin.X + Direction[1] * self.DropSearchRadius,
+            Origin.Y + Direction[2] * self.DropSearchRadius, true)
+        -- 四个候选点水平距离相同，只需比较与脚底的高度差。
+        if Point then
+            local Delta = math.abs(Point.Z - FeetZ)
+            if not BestDelta or Delta < BestDelta then Best, BestDelta = Point, Delta end
+        end
+    end
+    return Best or self.OriginalTreasureSpawnLocation or self.LastPickupLocation
+end
+
+--- 普通放下和强制掉落传入位置快照。死亡、离线和鉴定保留原落点规则。
 --- 执行端：仅服务端
 ---@param Pawn UGCPlayerPawn 放下者（无效时只脱离携带，不改位置）
----@param bSkipSettle boolean|nil 为 true 时不结算落点（鉴定流程用，原始宝物留在玩家脚下）
-function BP_OriginalTreasure_Base:DropByPawn(Pawn, bSkipSettle)
-    if not UGCGameSystem.IsServer() then
-        return
-    end
-
-    -- 放下操作不能将正在鉴定的原始宝物重置为可拾取状态。
-    if self:IsIncubating() then
-        ugcprint("[BP_OriginalTreasure_Base] 鉴定中的原始宝物不能放下")
-        return
-    end
-
-    if self.BagSlot and not bSkipSettle then return false end
-    if bSkipSettle and not self.BagSlot then
-        ugcprint("[BP_OriginalTreasure_Base] 拒绝鉴定未从背包取出的原始宝物 HolderKey=" .. tostring(self.HolderKey))
+---@param bForAppraisal boolean|nil 仅鉴定允许从背包移出，须先写档成功。
+---@param DropOrigin FVector|nil 服务端在放下或受击时记录的角色中心。
+function BP_OriginalTreasure_Base:DropByPawn(Pawn, bForAppraisal, DropOrigin)
+    if not UGCGameSystem.IsServer() then return false end
+    if bForAppraisal then
+        if not self:IsHeld() then return false end
+        if not self.BagSlot then
+            ugcprint("[BP_OriginalTreasure_Base] 拒绝鉴定未从背包取出的原始宝物 HolderKey=" .. tostring(self.HolderKey))
+            return false
+        end
+    elseif not self:CanDropInWorld() then
         return false
     end
-    local PawnLoc = Pawn and UGCActorComponentUtility.GetActorLocation(Pawn)
     local Ground
-    if PawnLoc then
-        local HalfHeight = UGCPawnAttrSystem.GetStandHalfHeight(Pawn) or 88
-        Ground = Vector.New(PawnLoc.X, PawnLoc.Y, PawnLoc.Z - HalfHeight + (tonumber(self.DropGroundOffsetZ) or 0))
+    if DropOrigin and not bForAppraisal then
+        Ground = self:FindDropLocation(Pawn, DropOrigin)
+        if not Ground then return false end
+    elseif UE.IsValid(Pawn) then
+        local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
+        if PawnLoc then
+            local HalfHeight = UGCPawnAttrSystem.GetStandHalfHeight(Pawn) or 88
+            Ground = Vector.New(PawnLoc.X, PawnLoc.Y, PawnLoc.Z - HalfHeight + (tonumber(self.DropGroundOffsetZ) or 0))
+        end
     end
-    if bSkipSettle then
+    if bForAppraisal then
         local State = Ground and UGCGameSystem.GetPlayerStateByPlayerPawn(Pawn)
         local PC = UE.IsValid(State) and UGCGameSystem.GetPlayerControllerByPlayerState(State) or nil
         local Component = UE.IsValid(PC) and PC.YXOriginalTreasureComponent or nil
@@ -693,17 +781,17 @@ function BP_OriginalTreasure_Base:DropByPawn(Pawn, bSkipSettle)
     self:SetHolderKey(0)
     self:SetState(self.STATE_FREE)
 
-    -- 落点结算：在「AreaID 对应的区域」内放下 → 传回原生成点；区域外留在原地
-    -- 关卡里手摆的原始宝物没有生成点，SettleDroppedOriginalTreasure 会直接跳过
-    if not bSkipSettle then self:SettleDroppedOriginalTreasure() end
-    NewGuide.Notify(bSkipSettle and "lost" or "originalTreasure",self,bSkipSettle and self.OriginalTreasureSpawnArea or nil)
+    -- 死亡或离线才按区域回收，不能把刚在脚边放好的宝物再次传走。
+    if not bForAppraisal and not DropOrigin then self:SettleDroppedOriginalTreasure() end
+    NewGuide.Notify(bForAppraisal and "lost" or "originalTreasure",self,bForAppraisal and self.OriginalTreasureSpawnArea or nil)
+    return true
 end
 
 -- ⭐ 落点结算（唯一对外接口，仅服务端）⭐
 --- 由「生成这件原始宝物的点位」决定落点：
 ---   落点在 AreaID 对应的区域盒内 → 传回原生成点；否则留在原地
 --- 不是点位生成的原始宝物（没有 OriginalTreasureSpawnArea）直接返回 false，不改动位置
---- 普通放下 / 死亡掉落都会自动走到这里；其他玩法需要重算时也可直接调
+--- 死亡或离线释放时调用。普通放下和受击掉落直接使用搜索到的位置。
 --- 执行端：仅服务端
 ---@return boolean 已传回生成点为 true
 function BP_OriginalTreasure_Base:SettleDroppedOriginalTreasure()

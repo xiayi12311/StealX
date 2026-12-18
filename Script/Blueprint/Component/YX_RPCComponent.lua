@@ -33,6 +33,7 @@ end
 --]]
 
 function YX_RPCComponent:ReceiveEndPlay()
+    if not UGCGameSystem.IsServer() and self.bShovelLocked then self:S2C_SetControlLock(false, "Shovel") end
     if not UGCGameSystem.IsServer() and self.bShowcaseLocked then
         self:S2C_SetControlLock(false, "Showcase")
     end
@@ -283,6 +284,8 @@ function YX_RPCComponent:C2S_TakeFromTable(InSenderKey)
         NetLog("C2S_TakeFromTable 发送者 PC 上没有 YX_TreasureComponent")
         return
     end
+    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(PC)
+    if not UE.IsValid(Pawn) or Pawn.ShovelStagger then return end
     PC.YX_TreasureComponent:TryTakeFromTable()
 end
 
@@ -406,21 +409,23 @@ function YX_RPCComponent:S2C_SetControlLock(bLock, Source)
     if UGCGameSystem.IsServer() then return end -- 仅客户端执行
     local PC = UGCGameSystem.GetLocalPlayerController()
     if not UE.IsValid(PC) then return end
-    -- 展演、跑步机分别持有移动锁，最后一个来源退出时才恢复输入。
-    local bWasLocked = self.bShowcaseLocked or self.bTrainingLocked or false
+    -- 展演、跑步机和硬直分别持有移动锁，最后一个来源退出时才恢复输入。
+    local bWasLocked = self.bShowcaseLocked or self.bTrainingLocked or self.bShovelLocked or false
     if Source == "Showcase" then
         self.bShowcaseLocked = bLock == true
+    elseif Source == "Shovel" then
+        self.bShovelLocked = bLock == true
     else
         self.bTrainingLocked = bLock == true
     end
-    local bLocked = self.bShowcaseLocked or self.bTrainingLocked or false
+    local bLocked = self.bShowcaseLocked or self.bTrainingLocked or self.bShovelLocked or false
     if bLocked == bWasLocked then return end
     if bLocked then
         -- 锁输入只屏蔽操作，不会让已经跑起来的角色停下：先清零速度（惯性），
         -- 否则传送吸附完成后角色仍带着入射速度继续冲，表现为「吸附后偏出中心」。
         -- 玩家位置由客户端驱动，清速度必须在这个客户端做，服务端清会被移动预测覆盖
         local Pawn = UGCGameSystem.GetLocalPlayerPawn()
-        if Pawn ~= nil and UE.IsValid(Pawn) then
+        if Source ~= "Shovel" and Pawn ~= nil and UE.IsValid(Pawn) then
             local Movement = Pawn.STCharacterMovement
             if Movement ~= nil and UE.IsValid(Movement) then
                 Movement:StopMovementImmediately()
@@ -489,11 +494,19 @@ function YX_RPCComponent:GetAvailableServerRPCs()
     "C2S_StopRunning"
 end
 
--- C2S：上绳、切换升降方向和主动脱离。
-function YX_RPCComponent:C2S_RopeInput(action, serial, attempt, direction, senderKey)
+-- S2C：硬直期间的上绳请求被拒绝，旧角色的回执不能影响新角色。
+function YX_RPCComponent:RPC_RopeEntryRejected(Pawn, Serial, Request)
+    if UGCGameSystem.IsServer() then return end
+    if not UE.IsValid(Pawn) or UGCGameSystem.GetLocalPlayerPawn() ~= Pawn then return end
+    local Climbing = Pawn.YXRopeClimbingComponent
+    if UE.IsValid(Climbing) then Climbing:RetryRejectedEntry(Serial, Request) end
+end
+
+-- C2S：上绳、更新纵向速度比例与横向转身、主动脱离。发送者始终在最后。
+function YX_RPCComponent:C2S_RopeInput(action, serial, attempt, input, turn, senderKey)
     if not UGCGameSystem.IsServer() then return end
     local pc = self:GetSenderPC(senderKey)
-    if UE.IsValid(pc) then pc:HandleRopeInput(action, serial, attempt, direction) end
+    if UE.IsValid(pc) then pc:HandleRopeInput(action, serial, attempt, input, turn) end
 end
 
 return YX_RPCComponent

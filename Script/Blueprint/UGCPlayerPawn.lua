@@ -12,9 +12,118 @@ local UGCPlayerPawn = {
     RunningTrackID = 0, -- 只同步外观 ID，收益由专服查表。
     RopeAnimState = 0, -- 0 脱离，1 悬停，2 升降
 }
+local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
 local WorldGuideCompletion = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.WorldGuideCompletion")
 
+
+-- 铲子击退暂用守卫当前的参数，和挖掘等级、力量无关。
+local shovelStaggerDuration = 0.5
+local shovelHitBack = {HorizontalSpeed=700, VerticalSpeed=500, HorizontalFriction=0.1, Duration=1, Priority=0}
+local staggerStates = {"PawnState.Action.Jump", "PawnState.Action.MeleeAttack",
+    "PawnState.Gun.GunFire", "PawnState.Action.Sprint"}
+
+-- 入厅事件按碰撞盒重叠触发。保留中心点判断，覆盖刚生成或传送后重叠尚未刷新的时刻。
+function UGCPlayerPawn:HasLobbyProtection(location)
+    if not UGCGameSystem.IsServer() then return false end
+    location = location or self:K2_GetActorLocation()
+    for _, area in ipairs(AreaBase:GetLobbyAreaList()) do
+        local box = area.Box
+        if UE.IsValid(box) and box.IsOverlappingActor and box:IsOverlappingActor(self) then return true end
+        if area:IsPointInside(location) then return true end
+    end
+    return false
+end
+
+-- 本机停止连挥，专服独立拦截起手、命中和挥空补判。
+function UGCPlayerPawn:IsShovelSwingBlocked()
+    local rope = self.YXRopeClimbingComponent
+    return self.ShovelStagger ~= nil or (UE.IsValid(rope) and rope:IsUsingRope())
+end
+
+-- 筛选目标时排除大厅玩家，实际受击和爬绳脱困后再核验双方当前位置。
+function UGCPlayerPawn:CanReceiveShovelHit(attacker)
+    if not UGCGameSystem.IsServer() then return false end
+    if self:HasLobbyProtection() then return false end
+    if attacker and (not UE.IsValid(attacker) or attacker:HasLobbyProtection()) then return false end
+    local pc = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
+    return UE.IsValid(pc) and UGCGameSystem.GetPlayerPawnByPlayerController(pc) == self
+        and not pc:IsGameplayPawnDead(self) and not UGCPlayerPawnSystem.GetIsInvincible(self)
+end
+
+-- 仅供本角色使用。多次受击只续期，死亡和销毁也只释放本次持有的锁。
+function UGCPlayerPawn:EndShovelStagger()
+    if not UGCGameSystem.IsServer() then return end
+    local state = self.ShovelStagger
+    if not state then return end
+    self.ShovelStagger = nil
+    for _, tag in ipairs(state.tags) do
+        UGCPersistEffectSystem.SetDynamicStateDisabled(self, tag, false, false)
+    end
+    if UE.IsValid(state.pc) and state.pc.ShovelStaggerOwner == self then
+        state.pc.ShovelStaggerOwner = nil
+        local game = UGCGameSystem.GetGameState()
+        if UE.IsValid(game) and UE.IsValid(game.YX_RPCComponent) then
+            game.YX_RPCComponent:SendToClient(state.pc, "S2C_SetControlLock", false, "Shovel")
+        end
+    end
+end
+
+-- 仅供本角色使用。服务端限制动作，客户端只屏蔽移动输入，保留击飞速度。
+function UGCPlayerPawn:BeginShovelStagger(pc)
+    if not UGCGameSystem.IsServer() then return end
+    self.ShovelInterruptSerial = (self.ShovelInterruptSerial or 0) + 1
+    local state = self.ShovelStagger
+    if state and state.pc ~= pc then
+        self:EndShovelStagger()
+        state = nil
+    end
+    if not state then
+        state = {pc=pc, tags={}}
+        self.ShovelStagger = state
+        pc.ShovelStaggerOwner = self
+        for _, name in ipairs(staggerStates) do
+            local tag = UGCGameplayTagSystem.RequestGameplayTag(name)
+            if tag and UGCGameplayTagSystem.IsValidTag(tag) then
+                state.tags[#state.tags+1] = tag
+                UGCPersistEffectSystem.SetDynamicStateDisabled(self, tag, true, true)
+            end
+        end
+        local game = UGCGameSystem.GetGameState()
+        if UE.IsValid(game) and UE.IsValid(game.YX_RPCComponent) then
+            game.YX_RPCComponent:SendToClient(pc, "S2C_SetControlLock", true, "Shovel")
+        end
+    end
+    state.endsAt = UGCGameSystem.GetTimeSeconds(self) + shovelStaggerDuration
+end
+
+function UGCPlayerPawn:ReceiveShovelHit(attacker)
+    if not UGCGameSystem.IsServer() then return false end
+    if not UE.IsValid(attacker) or self == attacker or not self:CanReceiveShovelHit(attacker) then return false end
+    local pc = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
+    local origin, source = self:K2_GetActorLocation(), attacker:K2_GetActorLocation()
+    local dx, dy = origin.X-source.X, origin.Y-source.Y
+    local distance = math.sqrt(dx*dx + dy*dy)
+    local direction = distance > 0.01 and Vector.New(dx/distance,dy/distance,0) or attacker:GetActorForwardVector()
+
+    -- 在任何击飞、传送或脱困前按命中时位置掉宝，入包保护由宝物自身判断。
+    if UE.IsValid(pc.YXOriginalTreasureComponent) then
+        pc.YXOriginalTreasureComponent:ForceDropOriginalTreasure(self, origin)
+    end
+    local training, runner = self.YXDumbbellTrainingComponent, pc.YXRunningMachineComponent
+    if UE.IsValid(training) and training:IsTraining() then training:FinishTraining() end
+    if UE.IsValid(runner) and runner.ActivePawn == self then runner:StopRunning("shovel_hit") end
+    self:BeginShovelStagger(pc)
+    local function launch()
+        if UE.IsValid(self) and UE.IsValid(pc) and UGCGameSystem.GetPlayerPawnByPlayerController(pc) == self
+            and self:CanReceiveShovelHit(attacker) then
+            UGCGameplayTaskSystem.PlayerPawn.HitBack.NewTask(pc, self, direction, shovelHitBack)
+        end
+    end
+    local rope = self.YXRopeClimbingComponent
+    if not UE.IsValid(rope) or not rope:InterruptClimbing(launch) then launch() end
+    return true
+end
 
 function UGCPlayerPawn:ReceiveBeginPlay()
     UGCPlayerPawn.SuperClass.ReceiveBeginPlay(self)
@@ -47,6 +156,22 @@ function UGCPlayerPawn:ReceiveBeginPlay()
     end)
 end
 
+-- 转向镜头左侧或右侧，不转动镜头；第一人称保持原生跟随。
+function UGCPlayerPawn:UpdateRopeFacing(controller,turn,dt)
+    if turn == 0 or self.bUseControllerRotationYaw then return end
+    local rotation = UGCActorComponentUtility.GetActorRotation(self)
+    local yaw = controller:GetControlRotation().Yaw + turn*90
+    local delta = (yaw-rotation.Yaw+180)%360-180
+    if math.abs(delta) < 0.1 then return end
+    local limit = UGCPlayerPawn.MoveOrientRotationRate*dt
+    rotation.Yaw = rotation.Yaw + math.max(-limit,math.min(delta,limit))
+    if UGCGameSystem.IsServer() then
+        UGCActorComponentUtility.SetActorRotation(self,rotation)
+    else
+        self:K2_SetActorRotation(rotation,false)
+    end
+end
+
 --- 按视角模式写移动朝向属性（唯一的属性写入点）
 ---@param IsFPP boolean
 function UGCPlayerPawn:ApplyMoveOrientationMode(IsFPP)
@@ -75,7 +200,7 @@ function UGCPlayerPawn:ApplyMoveOrientationMode(IsFPP)
     self.bShouldDisableFaceRotation = true
     self.bDisableFaceRotation = true
     if MoveComp then
-        MoveComp.bOrientRotationToMovement = not Running
+        MoveComp.bOrientRotationToMovement = not Running and not self.bRopeControlsFacing
         MoveComp.bUseControllerDesiredRotation = false
         MoveComp.RotationRate = { Pitch = 0, Yaw = UGCPlayerPawn.MoveOrientRotationRate, Roll = 0 }
     end
@@ -98,7 +223,7 @@ function UGCPlayerPawn:EnsureMoveOrientationMode()
         and self.bShouldDisableFaceRotation == (not FollowCamera)
         and self.bDisableFaceRotation == (not FollowCamera)
         and self.bIsEightWayUniformSpeedEnabled == (not IsFPP)
-        and MoveComp and MoveComp.bOrientRotationToMovement == (not IsFPP and not Running) then
+        and MoveComp and MoveComp.bOrientRotationToMovement == (not IsFPP and not Running and not self.bRopeControlsFacing) then
         return
     end
     self:ApplyMoveOrientationMode(IsFPP)
@@ -134,6 +259,11 @@ end
 -- 复用 Pawn 的 Tick，避免组件与角色重复更新位移。
 function UGCPlayerPawn:ReceiveTick(DeltaTime)
     UGCPlayerPawn.SuperClass.ReceiveTick(self, DeltaTime)
+    local stagger = self.ShovelStagger
+    if stagger and (not UE.IsValid(stagger.pc) or UGCGameSystem.GetPlayerPawnByPlayerController(stagger.pc) ~= self
+        or UGCGameSystem.GetTimeSeconds(self) >= stagger.endsAt) then
+        self:EndShovelStagger()
+    end
 
     -- 跑步期间每帧校准，平时每 10 帧检查池复用或视角切换。
     self.MoveOrientCheckTick = (self.MoveOrientCheckTick or 0) + 1
@@ -150,6 +280,7 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
 end
 
 function UGCPlayerPawn:ReceiveEndPlay()
+    if self.ShovelStagger then self:EndShovelStagger() end
     if self.RunningTrackChanged then
         self.RunningTrackChanged:Remove(self.RefreshRunningTrail, self)
         self.RunningTrackChanged = nil
@@ -238,8 +369,17 @@ function UGCPlayerPawn:OnRep_RopeAnimState()
     end
 end
 
-function UGCPlayerPawn:SetRopeClimbing(Climbing, Direction)
-    local State = Climbing and (Direction == 0 and 1 or 2) or 0
+function UGCPlayerPawn:SetRopeClimbing(bClimbing, Direction)
+    -- 悬停和升降都屏蔽移动自动转身，脱绳立即交回原来的朝向规则。
+    if self.bRopeControlsFacing ~= bClimbing then
+        -- 短暂上绳后即使已经松手，上绳前的挥击也不能恢复。
+        if bClimbing and UGCGameSystem.IsServer() then
+            self.ShovelInterruptSerial = (self.ShovelInterruptSerial or 0) + 1
+        end
+        self.bRopeControlsFacing = bClimbing
+        self:EnsureMoveOrientationMode()
+    end
+    local State = bClimbing and (Direction == 0 and 1 or 2) or 0
     if UGCGameSystem.IsServer() then
         self.RopeAnimState = State
         return
@@ -270,6 +410,7 @@ function UGCPlayerPawn:ChangeState(CurState)
     local PlayerState = UGCGameSystem.GetPlayerStateByPlayerPawn(self)
     local GameState = UGCGameSystem.GetGameState()
     if UGCGameplayTagSystem.IsValidTag(DeadTag) and UGCPersistEffectSystem.HasDynamicState(self, DeadTag) and tostring(CurState.TagName) == "PawnState.Dead" then
+        if self.ShovelStagger then self:EndShovelStagger() end
         local Training = self.YXDumbbellTrainingComponent
         if UE.IsValid(Training) then Training:FinishTraining() end
         -- 处理死亡状态逻辑：延时后复活玩家

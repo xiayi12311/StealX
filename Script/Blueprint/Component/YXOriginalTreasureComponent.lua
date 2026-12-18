@@ -523,6 +523,9 @@ function YXOriginalTreasureComponent:TryPickOriginalTreasure()
     if not UGCGameSystem.IsServer() then
         return false
     end
+    -- 硬直期间的请求不消耗拾取间隔，结束后可立即重新操作。
+    local Pawn = self:GetOwnerPawn()
+    if not UE.IsValid(Pawn) or Pawn.ShovelStagger then return false end
     if not self:PassActionInterval() then
         ugcprint("[YXOriginalTreasureComponent] 操作过于频繁，忽略本次拾取")
         return false
@@ -533,9 +536,7 @@ function YXOriginalTreasureComponent:TryPickOriginalTreasure()
         return false
     end
 
-    local Pawn = Targets.Pawn
-    if not UE.IsValid(Pawn) then return false end
-
+    if Targets.Pawn ~= Pawn then return false end
     local Nearest = Targets.Free
     if Nearest == nil then
         ugcprint("[YXOriginalTreasureComponent] 附近没有可拾取的原始宝物")
@@ -607,27 +608,23 @@ end
 --- 把当前携带的原始宝物放回地面（回到 Free，任何玩家可再拾取）
 --- 执行端：仅服务端
 function YXOriginalTreasureComponent:TryDropOriginalTreasure()
-    if not UGCGameSystem.IsServer() then
-        return
-    end
+    if not UGCGameSystem.IsServer() then return false end
     if not self:PassActionInterval() then
         ugcprint("[YXOriginalTreasureComponent] 操作过于频繁，忽略本次放下")
-        return
+        return false
     end
+    return self:ForceDropOriginalTreasure(self:GetOwnerPawn())
+end
 
+-- 服务端命中直接调用，跳过玩家按键冷却。传入受击时的 Pawn 和位置，避免误用复活后的角色。
+function YXOriginalTreasureComponent:ForceDropOriginalTreasure(Pawn, DropOrigin)
+    if not UGCGameSystem.IsServer() then return false end
+    if not UE.IsValid(Pawn) or Pawn ~= self:GetOwnerPawn() then return false end
+    local Origin = DropOrigin or UGCActorComponentUtility.GetActorLocation(Pawn)
+    if not Origin then return false end
     local OriginalTreasure = self:FindMyHeldOriginalTreasure()
-    if OriginalTreasure == nil then
-        ugcprint("[YXOriginalTreasureComponent] 当前没有携带原始宝物")
-        return
-    end
-    if OriginalTreasure.BagSlot then return end
-
-    local Pawn = self:GetOwnerPawn()
-    if Pawn == nil then
-        return
-    end
-
-    OriginalTreasure:DropByPawn(Pawn)
+    if not UE.IsValid(OriginalTreasure) or OriginalTreasure:GetAttachParentActor() ~= Pawn then return false end
+    return OriginalTreasure:DropByPawn(Pawn, false, Origin)
 end
 
 -- 与领地碰撞判定共用盒子中心和世界轴，换领地后按相对位置恢复。

@@ -26,17 +26,17 @@ function Guardian_Attack:DropPawnOriginalTreasure()
         return
     end
 
+    -- 在命中回调内立即取位置，落点不跟随后续击飞位移。
+    local DropOrigin = UGCActorComponentUtility.GetActorLocation(Target)
+    if not DropOrigin then return end
     local PlayerKey = tonumber(UGCGameSystem.GetPlayerKeyByPlayerPawn(Target)) or 0
     if PlayerKey <= 0 then
         return
     end
 
     local Controller = UGCGameSystem.GetPlayerControllerByPlayerKey(PlayerKey)
-    if Controller == nil or Controller.YXOriginalTreasureComponent == nil then
-        return
-    end
-
-    Controller.YXOriginalTreasureComponent:TryDropOriginalTreasure()
+    if not UE.IsValid(Controller) or not UE.IsValid(Controller.YXOriginalTreasureComponent) then return end
+    Controller.YXOriginalTreasureComponent:ForceDropOriginalTreasure(Target, DropOrigin)
 end
 
 --[[
