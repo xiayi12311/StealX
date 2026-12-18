@@ -644,6 +644,10 @@ function BP_OriginalTreasure_Base:DropByPawn(Pawn, bSkipSettle)
     end
 
     if self.BagSlot and not bSkipSettle then return false end
+    if bSkipSettle and not self.BagSlot then
+        ugcprint("[BP_OriginalTreasure_Base] 拒绝鉴定未从背包取出的原始宝物 HolderKey=" .. tostring(self.HolderKey))
+        return false
+    end
     local PawnLoc = Pawn and UGCActorComponentUtility.GetActorLocation(Pawn)
     local Ground
     if PawnLoc then
@@ -849,17 +853,15 @@ function BP_OriginalTreasure_Base:StartIncubate(OwnerKey, Remaining)
         return
     end
 
+    -- 新鉴定和读档恢复都必须先绑定已保存的鉴定记录。
+    if not self.AppraisalEntry or self.AppraisalEntry.Actor ~= self then return end
     -- 鉴定计时结束后只能调用 CompleteAuthentication，不可重复开始鉴定。
     if self:IsIncubating() or self:IsHatched() then
         return
     end
 
     self.IncubateOwnerKey = tonumber(OwnerKey) or 0
-    local IncubateTime = Remaining
-    if not IncubateTime and self.AppraisalEntry then
-        IncubateTime = math.max(0, self.AppraisalEntry.FinishAt - UGCTimeSystem.Now())
-    end
-    IncubateTime = IncubateTime or self:CalcIncubateTime()
+    local IncubateTime = Remaining or math.max(0, self.AppraisalEntry.FinishAt - UGCTimeSystem.Now())
     self.IncubateTime = IncubateTime
     self:SetState(self.STATE_INCUBATING)
     ugcprint("[BP_OriginalTreasure_Base] 开始鉴定，鉴定时间=" .. tostring(IncubateTime) .. " 秒，OwnerKey=" .. tostring(self.IncubateOwnerKey))

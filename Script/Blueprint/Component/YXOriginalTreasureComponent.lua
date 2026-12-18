@@ -379,9 +379,7 @@ end
 --- 供本地交互 UI 查询。
 --- 返回值："Display"（抱着宝物、站在展台里）/ "TakeFromTable"（站在有展品的展台里）/
 ---         "PutIn"（鉴定展演中、宝物已出现）/ "FinishHatch"（附近有本人待领取的原始宝物）
----         / "Incubate"（已持有原始宝物且在自己领地内）
----         / "Drop"（已持有原始宝物、且不在大厅与自家领地内）
----         / "None"（已持有原始宝物但身处大厅 → 大厅内不放原始宝物，按钮整体不显示）
+---         / "Incubate"（从背包抱出且位于自己领地）/ "Drop"（野外拾取且不在大厅）
 ---         / "Pick"（附近有可拾取原始宝物）/ "None"
 --- 展演优先于展台交互。附近有待领取的原始宝物时，完成鉴定优先于放下。
 ---@return string 交互状态枚举
@@ -412,14 +410,11 @@ function YXOriginalTreasureComponent:GetInteractionState()
     end
 
     if Targets.Held then
-        if self:IsLocalPlayerInOwnTerritory() then
-            return "Incubate"
+        if PC and (PC.HeldOriginalTreasureSlot or 0) > 0 then
+            return self:IsLocalPlayerInOwnTerritory() and "Incubate" or "None"
         end
-        -- 只有未入包的野外原始宝物允许放下。
-        if (PC and (PC.HeldOriginalTreasureSlot or 0) > 0) or self:IsLocalPlayerInLobby() then
-            return "None"
-        end
-        return "Drop"
+        -- 野外拾取的原始宝物必须先经大厅入包。
+        return self:IsLocalPlayerInLobby() and "None" or "Drop"
     end
 
     if Targets.Free then
@@ -715,7 +710,7 @@ function YXOriginalTreasureComponent:RestoreAppraisalArchive(State)
 end
 
 -- ⭐ 在自家领地内鉴定（仅服务端，交互按钮「鉴定」触发）⭐
---- 把当前携带的原始宝物放到脚下并开始鉴定；落点必须在玩家自己的领地范围内，否则拒绝（原始宝物仍拿在手上）
+--- 把从背包抱出的原始宝物放到脚下并开始鉴定；落点必须在玩家自己的领地范围内，否则拒绝（原始宝物仍拿在手上）
 --- 执行端：仅服务端（交互按钮「鉴定」触发）
 function YXOriginalTreasureComponent:TryIncubateOriginalTreasureInTerritory()
     if not UGCGameSystem.IsServer() then
@@ -752,7 +747,7 @@ function YXOriginalTreasureComponent:TryIncubateOriginalTreasureInTerritory()
 end
 
 -- ⭐ 触发鉴定（仅服务端，GM 驱测用）⭐
---- 把当前携带的原始宝物放到脚下并开始鉴定；此为 GM 测试手段，会绕过「必须在自家领地内」的限制
+--- 把从背包抱出的原始宝物放到脚下并开始鉴定；此为 GM 测试手段，会绕过「必须在自家领地内」的限制
 --- 执行端：仅服务端
 function YXOriginalTreasureComponent:TryIncubateOriginalTreasure()
     if not UGCGameSystem.IsServer() then

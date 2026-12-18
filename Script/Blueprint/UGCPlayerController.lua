@@ -793,15 +793,28 @@ end
 -- 点位自身是刷新语义：生成新的同时清掉上一轮还留在点位上的原始宝物，重复执行不会叠加
 function UGCPlayerController:GM_SpawnOriginalTreasureAreas(AreaID)
     if not UGCGameSystem.IsServer() then return end
+    if not UGCGameSystem.IsEnableGM(self) then
+        ugcprint("[UGCPlayerController] 拒绝刷新原始宝物，当前玩家未开启 GM")
+        return
+    end
+
+    local FilterAreaID = tonumber(AreaID)
+    if AreaID ~= nil and (not FilterAreaID or FilterAreaID <= 0 or FilterAreaID % 1 ~= 0) then
+        ugcprint("[UGCPlayerController] 拒绝刷新原始宝物，AreaID 无效=" .. tostring(AreaID))
+        if UE.IsValid(self.YXWidgetMangerComponent) then
+            self.YXWidgetMangerComponent:ShowTipsUI_Server("用法：RefreshSpawnArea [正整数区域ID]")
+        end
+        return
+    end
 
     local Areas = GetAllActorsByClassPath(self.OriginalTreasureAreaClassPath)
     if Areas == nil then return end
 
-    local FilterAreaID = tonumber(AreaID)
-    local Count = 0
+    local Count, Total = 0, 0
     for _, Area in ipairs(Areas) do
         if UGCObjectUtility.IsObjectValid(Area) then
             if FilterAreaID == nil or (tonumber(Area.AreaID) or 0) == FilterAreaID then
+                Total = Total + 1
                 if Area:SpawnOriginalTreasureByAreaID() ~= nil then
                     Count = Count + 1
                 end
@@ -809,7 +822,13 @@ function UGCPlayerController:GM_SpawnOriginalTreasureAreas(AreaID)
         end
     end
 
-    ugcprint("[GM] 原始宝物点位生成完成，共生成 " .. Count .. " 件原始宝物（AreaID=" .. tostring(FilterAreaID or "全部") .. "）")
+    local Scope = FilterAreaID and ("区域 " .. FilterAreaID) or "全部区域"
+    local Message = Total == 0 and (Scope .. "没有原始宝物生成点")
+        or string.format("%s原始宝物刷新成功 %d/%d 个点位", Scope, Count, Total)
+    ugcprint("[UGCPlayerController] " .. Message)
+    if UE.IsValid(self.YXWidgetMangerComponent) then
+        self.YXWidgetMangerComponent:ShowTipsUI_Server(Message)
+    end
 end
 
 -- GM：销毁场景内所有原始宝物（清场测试用）
@@ -1024,12 +1043,16 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                 UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "IncubateOriginalTreasure", InData)
             end
         end,
-        -- 原始宝物点位生成测试：SpawnOriginalTreasureArea [AreaID]，不带参数刷全部点位
-        ["SpawnOriginalTreasureArea"] = function(self, InData)
+        -- RefreshSpawnArea [AreaID]，不带参数刷新全部原始宝物生成点。
+        ["RefreshSpawnArea"] = function(self, InData)
             if self:HasAuthority() then
+                if InData ~= nil and (type(InData) ~= "table" or InData[2] ~= nil) then
+                    ugcprint("[UGCPlayerController] 拒绝刷新原始宝物，只接受一个可选 AreaID")
+                    return
+                end
                 self:GM_SpawnOriginalTreasureAreas(InData and InData[1])
             else
-                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "SpawnOriginalTreasureArea", InData)
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "RefreshSpawnArea", InData)
             end
         end,
         -- 原始宝物清场测试：销毁场景内所有原始宝物
@@ -1128,6 +1151,7 @@ function UGCPlayerController:RegisterDefaultGMCommands()
     }
 
 
+    defaultCommands.SpawnOriginalTreasureArea = defaultCommands.RefreshSpawnArea
     for commandName, func in pairs(defaultCommands) do
         self:RegisterGMCommandEx(commandName, func)
     end
