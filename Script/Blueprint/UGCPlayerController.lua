@@ -804,8 +804,7 @@ local function GetAllActorsByClassPath(ClassPath)
     return UGCActorComponentUtility.GetAllActorsOfClass(UGCGameSystem.GetGameState(), Class)
 end
 
--- GM：让所有原始宝物点位重新按 AreaID 生成一次原始宝物；AreaID 为空表示全部点位
--- 点位自身是刷新语义：生成新的同时清掉上一轮还留在点位上的原始宝物，重复执行不会叠加
+-- GM：先清除未存档的原始宝物，再刷新点位。指定区域时按出生点归属筛选。
 function UGCPlayerController:GM_SpawnOriginalTreasureAreas(AreaID)
     if not UGCGameSystem.IsServer() then return end
     if not UGCGameSystem.IsEnableGM(self) then
@@ -825,11 +824,29 @@ function UGCPlayerController:GM_SpawnOriginalTreasureAreas(AreaID)
     local Areas = GetAllActorsByClassPath(self.OriginalTreasureAreaClassPath)
     if Areas == nil then return end
 
+    -- 拿走或异地放下的野外宝物可能已脱离点位跟踪，需要扫描全场。
+    local Originals = GetAllActorsByClassPath(self.OriginalTreasureClassPath)
+    if Originals == nil then return end
+    local Cleared = 0
+    for _, Actor in ipairs(Originals) do
+        if UGCObjectUtility.IsObjectValid(Actor) and not Actor.BagSlot and not Actor.bStoredInBag
+            and not Actor.AppraisalEntry and not Actor.CompletedEntry then
+            local Source = Actor.OriginalTreasureSpawnArea
+            if not FilterAreaID or (Source and UGCObjectUtility.IsObjectValid(Source)
+                and tonumber(Source.AreaID) == FilterAreaID) then
+                UGCActorComponentUtility.DestroyActor(Actor)
+                Cleared = Cleared + 1
+            end
+        end
+    end
+
     local Count, Total = 0, 0
     for _, Area in ipairs(Areas) do
         if UGCObjectUtility.IsObjectValid(Area) then
             if FilterAreaID == nil or (tonumber(Area.AreaID) or 0) == FilterAreaID then
                 Total = Total + 1
+                -- 本轮已统一清场，避免点位再次销毁旧 Actor。
+                Area.SpawnedOriginalTreasures = {}
                 if Area:SpawnOriginalTreasureByAreaID() ~= nil then
                     Count = Count + 1
                 end
@@ -840,6 +857,7 @@ function UGCPlayerController:GM_SpawnOriginalTreasureAreas(AreaID)
     local Scope = FilterAreaID and ("区域 " .. FilterAreaID) or "全部区域"
     local Message = Total == 0 and (Scope .. "没有原始宝物生成点")
         or string.format("%s原始宝物刷新成功 %d/%d 个点位", Scope, Count, Total)
+    Message = string.format("已清除 %d 件未存档原始宝物，%s", Cleared, Message)
     ugcprint("[UGCPlayerController] " .. Message)
     if UE.IsValid(self.YXWidgetMangerComponent) then
         self.YXWidgetMangerComponent:ShowTipsUI_Server(Message)

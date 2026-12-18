@@ -13,7 +13,6 @@
 ---@field Image_Accent UImage
 ---@field Image_DetailFrame UImage
 ---@field Image_DetailIcon UImage
----@field Image_Dim UImage
 ---@field Image_Frame UImage
 ---@field Image_OriginalTreasureLeft UImage
 ---@field Image_OriginalTreasureRight UImage

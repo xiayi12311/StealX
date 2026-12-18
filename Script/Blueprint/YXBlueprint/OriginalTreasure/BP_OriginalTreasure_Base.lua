@@ -37,11 +37,6 @@ BP_OriginalTreasure_Base.TreasureSizeTablePath = 'Asset/Data/Table/YX_TreasureSi
 -- 改宝物蓝图位置时同步改这里
 BP_OriginalTreasure_Base.TreasureClassPath = 'Asset/Blueprint/YXBlueprint/Treasure/BP_Treasure_Base.BP_Treasure_Base_C'
 
--- 宝物朝向（Yaw，度）：固定朝世界 +Y，不跟原始宝物的朝向走
--- 蓝图的前方是 +X，Yaw = 90 时 +X 正好指到世界 +Y
--- 若宝物网格自身的正面不是 +X（而是 +Y 之类），把这里改成 0 / 180 校正
-BP_OriginalTreasure_Base.TreasureYaw = 90
-
 -- 鉴定时的围观教授（BP_Professer_Base）相关配置
 -- 教授蓝图类路径（改蓝图位置时同步改这里）
 BP_OriginalTreasure_Base.ProfesserClassPath = 'Asset/Blueprint/YXBlueprint/Audience/BP_Professer_Base.BP_Professer_Base_C'
@@ -994,10 +989,8 @@ function BP_OriginalTreasure_Base:SpawnTreasure()
     -- 宝物沿用这件原始宝物初始化时抽到的尺寸。
     local Scale = self.OriginalTreasureScale
 
-    -- 朝向：固定朝世界 +Y，不随原始宝物的摆放角度变化
-    -- 用带字段名的表构造，避免 Rotator.New 参数顺序与注释不一致的问题
-    local Yaw = tonumber(self.TreasureYaw) or 90
-    local SpawnRot = { Roll = 0, Pitch = 0, Yaw = Yaw }
+    -- 成品沿用鉴定完成时原始宝物的世界旋转。
+    local SpawnRot = UGCActorComponentUtility.GetActorRotation(self)
 
     local Treasure = UGCActorComponentUtility.SpawnActor(UGCGameSystem.GetGameState(), TreasureClass, Loc, SpawnRot, Vector.New(Scale, Scale, Scale), nil)
     if Treasure == nil then
