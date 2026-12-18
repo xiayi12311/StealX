@@ -6,7 +6,7 @@ local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGui
 
 local SpeedArchiveKey = "PlayerPanelSpeed"
 local SpeedSaveInterval = 3
-local InitialPanelSpeed = 10
+local InitialPanelSpeed = "10"
 
 local StrengthArchiveKey = "PlayerStrength"
 local StrengthSaveInterval = 10
@@ -19,11 +19,11 @@ local TreasureBagKey = "TreasureBag"
 UGCPlayerState.PlayerStrength = ""
 UGCPlayerState.StrengthTrainingState = ""
 
--- 同步与存档共用字符串，17 位有效数字可还原 Lua double。
-UGCPlayerState.PlayerPanelSpeed = string.format("%.17g", InitialPanelSpeed)
+-- 同步、存档和加减始终保留十进制原值，移动倍率在跑步机组件内单独换算。
+UGCPlayerState.PlayerPanelSpeed = InitialPanelSpeed
 
 function UGCPlayerState:GetPanelSpeed()
-    return tonumber(self.PlayerPanelSpeed) or InitialPanelSpeed
+    return self.PlayerPanelSpeed or InitialPanelSpeed
 end
 
 function UGCPlayerState:OnRep_PlayerPanelSpeed()
@@ -215,6 +215,7 @@ function UGCPlayerState:InitArchiveWhenReady(Elapsed)
         self.bArchiveInited = true
         self:LoadOriginalTreasures()
         self:LoadAppraisalArchive()
+        self:LoadTrainingLevels()
         self:LoadPanelSpeed()
         self:LoadStrength()
         ugcprint("[YXArchive] 存档就绪")
@@ -509,49 +510,75 @@ function UGCPlayerState:StoreOriginalTreasure(OriginalTreasure)
     return true
 end
 
+-- 仅供本文件使用。新玩家从一级跑步机开始。拖尾 ID 为 0 时不享受倍率。
+function UGCPlayerState:LoadTrainingLevels()
+    if not UGCGameSystem.IsServer() then return end
+    local Level = tonumber(self:GetDataByKey("RunningMachineLevel", 1))
+    local TrackID = tonumber(self:GetDataByKey("TrackID", 0))
+    self.RunningMachineLevel = Level and Level >= 1 and Level <= 12 and Level % 1 == 0 and Level or 1
+    self.TrackID = TrackID and TrackID > 0 and TrackID <= 2147483647 and TrackID % 1 == 0 and TrackID or 0
+end
+
 -- 服务端读档前可能已经踩上跑步机。按顺序重放这段时间的增减或直接设置。
 function UGCPlayerState:LoadPanelSpeed()
     if not UGCGameSystem.IsServer() then return end
-    local Value = tonumber(self:GetDataByKey(SpeedArchiveKey, InitialPanelSpeed))
-    if not Value or not (Value >= 0 and Value < math.huge) then
-        ugcprint("[UGCPlayerState] 面板速度存档无效，使用初始值")
+    local Value = BigNumber.ParseDecimal(self:GetDataByKey(SpeedArchiveKey, InitialPanelSpeed))
+    local bInvalid = not Value
+    self.bSpeedArchiveInvalid = bInvalid
+    if bInvalid then
+        -- 异常存档不能用默认值覆盖。仅在明确设置新值后恢复写入。
+        ugcprint("[OLA] type=error module=PanelSpeed side=server event=load reason=invalid_archive_value")
         Value = InitialPanelSpeed
     end
     local Current = Value
     for _, Change in ipairs(self.PendingSpeedChanges or {}) do
-        Current = self:CalculatePanelSpeed(Current, Change.Value, Change.bAdd)
+        if not Change.bAdd then self.bSpeedArchiveInvalid = false end
+        -- 同额收益逐步重放，接近位数上限时只拒绝超限的那几步。
+        for _ = 1, Change.Count or 1 do
+            local Next = self:CalculatePanelSpeed(Current, Change.Value, Change.bAdd)
+            if not Next then
+                ugcprint("[OLA] type=error module=PanelSpeed side=server event=replay reason=overflow")
+                break
+            end
+            Current = Next
+        end
     end
     self.PendingSpeedChanges = nil
-    self.PlayerPanelSpeed = string.format("%.17g", Current)
-    self.bSpeedDirty = Current ~= Value
+    self.PlayerPanelSpeed = Current
+    self.bSpeedDirty = not self.bSpeedArchiveInvalid and (bInvalid or Current ~= Value)
     if not self.bRunningMachine then self:SavePanelSpeed() end
 end
 
+-- 仅供本文件使用。直接设置与增减共用同一套校验和精度上限。
 function UGCPlayerState:CalculatePanelSpeed(Current, Value, bAdd)
     if not UGCGameSystem.IsServer() then return end
-    local Target = bAdd and math.max(0, Current + Value) or Value
-    if Target >= 0 and Target < math.huge then return Target end
-    return Current
+    local Amount = BigNumber.ParseDecimal(Value, bAdd)
+    if not Amount then return end
+    if bAdd then return BigNumber.AdjustDecimal(Current, Amount), Amount end
+    return Amount, Amount
 end
 
 function UGCPlayerState:ChangePanelSpeed(Value, bAdd)
     if not UGCGameSystem.IsServer() then return end
+    if bAdd and self.bSpeedArchiveInvalid then return end
+    local Current = self:GetPanelSpeed()
+    local Target, Amount = self:CalculatePanelSpeed(Current, Value, bAdd)
+    if not Target then return end
+
     if not self.bArchiveInited then
-        -- 直接设置会覆盖此前操作，连续训练增量只保留一条。
+        -- 读档前的扣减即使暂时扣到 0，也要对真实存档重放。绝对设置覆盖之前的操作。
         local Pending = bAdd and self.PendingSpeedChanges or {}
-        Pending = Pending or {}
         local Last = Pending[#Pending]
-        if Last and Last.bAdd and Last.Value >= 0 and Value >= 0 then
-            Last.Value = Last.Value + Value
+        if Last and Last.bAdd and Last.Value == Amount then
+            Last.Count = (Last.Count or 1) + 1
         else
-            table.insert(Pending, { Value = Value, bAdd = bAdd })
+            table.insert(Pending, {Value = Amount, bAdd = bAdd})
         end
         self.PendingSpeedChanges = Pending
     end
-    local Current = self:GetPanelSpeed()
-    local Target = self:CalculatePanelSpeed(Current, Value, bAdd)
-    if Target ~= Current then
-        self.PlayerPanelSpeed = string.format("%.17g", Target)
+    if Target ~= Current or self.bSpeedArchiveInvalid then
+        self.bSpeedArchiveInvalid = false
+        self.PlayerPanelSpeed = Target
         self.bSpeedDirty = true
         if not self.bRunningMachine then self:SavePanelSpeed() end
     end

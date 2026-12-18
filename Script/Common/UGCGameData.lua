@@ -91,6 +91,38 @@ function UGCGameData.GetDisplayTableID(Stand)
     return 0
 end
 
+local AreaIndex
+UGCGameData.AreaTablePath = "Asset/Data/Table/YX_AreaTable.YX_AreaTable"
+
+-- 负重曲线统一用比例，策划表的百分数只在建立索引时换算一次。
+local MinSlow, DefaultMaxSlow = 0.04, 0.33
+local SmallSize, BendSize, MaxSize = 1, 6, 20
+local BendProgress, SlowExponent = 0.7, 1.2
+local LogSpan = math.log(MaxSize / BendSize)
+
+-- 区域显示和宝物负重共用区域 ID 索引。旧表尚无减速列，缺列、空值和越界值均用默认上限。
+function UGCGameData.GetAreaIndex()
+    if AreaIndex then return AreaIndex end
+    local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(UGCGameData.AreaTablePath))
+    if not Rows then return end
+    local Index = { ByID = {}, MaxSlow = {} }
+    for _, Row in pairs(Rows) do
+        local ID = tonumber(Row.ID)
+        if ID then
+            Index.ByID[ID] = Row
+            if ID > 0 then
+                local bRead, Field = pcall(function() return Row.MaxTreasureSlowPercent end)
+                local Percent = bRead and tonumber(Field)
+                if Percent and Percent >= MinSlow * 100 and Percent <= 100 then
+                    Index.MaxSlow[ID] = Percent / 100
+                end
+            end
+        end
+    end
+    if next(Index.ByID) then AreaIndex = Index end
+    return AreaIndex
+end
+
 function UGCGameData.GetTreasureIndex(Path)
     if TreasureIndexes[Path] then return TreasureIndexes[Path] end
 
@@ -121,27 +153,47 @@ function UGCGameData.GetTreasureIndex(Path)
     return Index
 end
 
+-- 体型表只决定掉落时的随机缩放，不参与持宝减速。
 function UGCGameData.GetTreasureSizePool(Path)
     if not UGCGameSystem.IsServer() then return end
     if SizePools[Path] then return SizePools[Path] end
-
     local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(Path))
     local Pool, Total = {}, 0
     for _, Row in pairs(Rows or {}) do
         local Weight = tonumber(Row.Weight) or 0
-        local MinSize = tonumber(Row.MinSize) or 0
-        local MaxSize = tonumber(Row.MaxSize) or 0
-        if Weight > 0 and MinSize > 0 and MaxSize > 0 then
+        local Min = tonumber(Row.MinSize) or 0
+        local Max = tonumber(Row.MaxSize) or 0
+        if Weight > 0 and Min > 0 and Max > 0 then
             Total = Total + Weight
             Pool[#Pool + 1] = {
                 Limit = Total,
-                Min = math.min(MinSize, MaxSize),
-                Max = math.max(MinSize, MaxSize),
+                Min = math.min(Min, Max),
+                Max = math.max(Min, Max),
             }
         end
     end
     if #Pool > 0 then SizePools[Path] = Pool end
     return Pool
+end
+
+-- 只在持有或换抱时计算。按宝物来源区域取上限，跨区不改变已持有宝物的负重。
+function UGCGameData.GetTreasureSpeedMultiplier(AreaID, Scale)
+    if not UGCGameSystem.IsServer() then return end
+    local Size = tonumber(Scale) or SmallSize
+    if not (Size > SmallSize) then return 1 - MinSlow end
+
+    local Index = UGCGameData.GetAreaIndex()
+    local MaxSlow = Index and Index.MaxSlow[tonumber(AreaID)] or DefaultMaxSlow
+    if Size >= MaxSize then return 1 - MaxSlow end
+
+    local Progress
+    if Size <= BendSize then
+        Progress = BendProgress * (Size - SmallSize) / (BendSize - SmallSize)
+    else
+        Progress = BendProgress + (1 - BendProgress) * math.log(Size / BendSize) / LogSpan
+    end
+    local Slow = MinSlow + (MaxSlow - MinSlow) * Progress ^ SlowExponent
+    return 1 - Slow
 end
 
 --- 按累计权重查找第一个上限大于随机值的档位，随机值取到上界时选最后一档。

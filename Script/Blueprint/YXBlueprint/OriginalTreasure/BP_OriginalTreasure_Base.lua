@@ -310,6 +310,11 @@ function BP_OriginalTreasure_Base:SetOriginalTreasureScale(Scale)
 
     self.OriginalTreasureScale = S
     self:ApplyOriginalTreasureScale()
+    -- 背包换抱复用当前 Actor，持有者不变，但宝物所属区域和尺寸都可能变化。
+    local Holder = tonumber(self.HolderKey) or 0
+    if Holder > 0 then
+        self:UpdateCarrySpeed(UGCGameSystem.GetPlayerControllerByPlayerKey(Holder), true)
+    end
 
     return true
 end
@@ -546,6 +551,16 @@ function BP_OriginalTreasure_Base:NotifyHolderKeyChanged(NewHolderKey, PreviousH
     UGCGenericMessageSystem.BroadcastUserDefinedGlobalMessage("YX.OriginalTreasure.HolderKeyChanged", NewHolderKey, PreviousHolderKey)
 end
 -- ⭐ 拾取/放下（仅服务端） ⭐
+-- 仅供本文件使用。拾取、换抱、归还背包、鉴定和销毁共用同一条移速更新路径。
+function BP_OriginalTreasure_Base:UpdateCarrySpeed(Controller, bHeld)
+    if not UGCGameSystem.IsServer() then return end
+    local Runner = UE.IsValid(Controller) and Controller.YXRunningMachineComponent or nil
+    if not UE.IsValid(Runner) then return end
+    local AreaID = self.Config and self.Config.AreaID
+    local Multiplier = bHeld and GameData.GetTreasureSpeedMultiplier(AreaID, self.OriginalTreasureScale) or 1
+    Runner:SetTreasureSpeedMultiplier(Multiplier)
+end
+
 -- 在写入实际持有者后，通知涉及的两个玩家重新读取宝物持有状态。
 function BP_OriginalTreasure_Base:SetHolderKey(NewHolderKey)
     if not UGCGameSystem.IsServer() then return end
@@ -555,6 +570,7 @@ function BP_OriginalTreasure_Base:SetHolderKey(NewHolderKey)
     for _, PlayerKey in ipairs({PreviousHolderKey, NewHolderKey}) do
         if PlayerKey > 0 then
             local Controller = UGCGameSystem.GetPlayerControllerByPlayerKey(PlayerKey)
+            self:UpdateCarrySpeed(Controller, PlayerKey == NewHolderKey)
             if UE.IsValid(Controller) and Controller.RefreshGuardianArrowOwnership then
                 Controller:RefreshGuardianArrowOwnership()
             end
