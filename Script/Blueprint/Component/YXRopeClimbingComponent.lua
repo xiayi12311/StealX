@@ -7,6 +7,7 @@ local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 local Landing = UGCGameSystem.UGCRequire("Script.Common.Rope.RopeLanding")
 local arrivalCheckInterval = 0.1
 local descentSpeed = 600
+local inputDeadZone, fullInput, speedSteps = 0.15, 0.8, 16
 local ropeFallGraceSpeed = 300
 local ropeRiseMargin = 2
 local ropeRiseTolerance = 0.5
@@ -66,46 +67,37 @@ function YXRopeClimbingComponent:ReportSdfRopeHold(serial,result)
     ugcprint(string.format("[OLA] type=event module=SdfRope side=server event=hold serial=%s result=%s",tostring(serial),result))
 end
 
--- 虚拟摇杆的世界空间输入要按镜头还原，角色自身会随移动方向转身。
--- 仅供本组件使用。
-function YXRopeClimbingComponent.ReadRopeInput(pc,pawn)
+-- 仅供本组件使用。纵轴管升降，横轴只管转身，键盘斜按也保持全速。
+function YXRopeClimbingComponent.ResolveRopeInput(x,y,bTouched)
+    local turn = x < -inputDeadZone and -1 or (x > inputDeadZone and 1 or 0)
+    local amount = math.abs(y)
+    if amount <= inputDeadZone then return 0,turn end
+    local sign = y > 0 and 1 or -1
+    if not bTouched or amount >= fullInput then return sign,turn end
+    -- 量化成可精确传输的档位，避免连续摇杆浮点值每帧触发 RPC。
+    local scaled = (amount-inputDeadZone)/(fullInput-inputDeadZone)
+    local step = math.max(1,math.min(speedSteps-1,math.floor(scaled*speedSteps+0.5)))
+    return sign*step/speedSteps,turn
+end
+
+-- 仅供本组件使用。按镜头还原摇杆方向，保留输入幅度，不随角色转身改变升降轴。
+function YXRopeClimbingComponent.ReadRopeInput(pc,pawn,axis)
     if UGCGameSystem.IsServer() then return end
-    local x, y = pawn.MoveRightInputValue or 0, pawn.MoveForwardInputValue or 0
-    local bTouched = pc:IsJoystickTouched()
+    local touched = pc:IsJoystickTouched()
+    local bTouched = touched == true or touched == 1
+    local bReleased = axis.bTouched and not bTouched
+    axis.bTouched = bTouched
+    if bReleased then return 0,0 end
+    local x,y = pawn.MoveRightInputValue or 0,pawn.MoveForwardInputValue or 0
     if bTouched or (x == 0 and y == 0) then
         local input = pawn:GetLastMovementInputVector()
         if input and (input.X ~= 0 or input.Y ~= 0) then
             local yaw = math.rad(pc:GetControlRotation().Yaw)
-            local c, s = math.cos(yaw), math.sin(yaw)
-            return input.Y*c - input.X*s, input.X*c + input.Y*s, bTouched
+            local c,s = math.cos(yaw),math.sin(yaw)
+            x,y = input.Y*c - input.X*s,input.X*c + input.Y*s
         end
     end
-    return x, y, bTouched
-end
-
--- 首次回中后固定为前进上升，侧推悬停不算回中。
--- 仅供本组件使用。
-function YXRopeClimbingComponent.RopeDirection(axis,x,y,bTouched)
-    local bReleased = axis.bTouched and not bTouched
-    axis.bTouched = bTouched
-    if bReleased or (x == 0 and y == 0) then
-        axis.x, axis.y = 0, 1
-        return 0
-    end
-    -- 纵向投影大于横向投影才升降，正侧向及分界线悬停。
-    local along = x*axis.x + y*axis.y
-    local across = x*axis.y - y*axis.x
-    if math.abs(along) <= math.abs(across) then return 0 end
-    return along > 0 and 1 or -1
-end
-
--- 仅供本组件使用。
-function YXRopeClimbingComponent.RopeEntryAxis(pc,pawn)
-    if UGCGameSystem.IsServer() then return end
-    local x,y,bTouched = YXRopeClimbingComponent.ReadRopeInput(pc,pawn)
-    local axis = {x=x,y=y,bTouched=bTouched}
-    local direction = YXRopeClimbingComponent.RopeDirection(axis,x,y,bTouched)
-    return axis,direction
+    return YXRopeClimbingComponent.ResolveRopeInput(x,y,bTouched)
 end
 
 -- 仅供本组件使用。
@@ -182,8 +174,10 @@ function YXRopeClimbingComponent:CheckRopeEntry(dt)
     if self.RopeController ~= UGCGameSystem.GetLocalPlayerController() or self:IsUsingRope() then return end
     local pawn = self:GetOwner()
     if not UE.IsValid(pawn) or UGCGameSystem.GetLocalPlayerPawn() ~= pawn then return end
+    local game = UGCGameSystem.GetGameState()
+    local net = UE.IsValid(game) and game.YX_RPCComponent
     local training = pawn.YXDumbbellTrainingComponent
-    if UE.IsValid(training) and training:IsTraining() then
+    if not UE.IsValid(net) or net.bShovelLocked or (UE.IsValid(training) and training:IsTraining()) then
         self.RopePath = nil
         return
     end
@@ -196,26 +190,47 @@ function YXRopeClimbingComponent:CheckRopeEntry(dt)
     local actor = self:FindRopeToAttach(pawn,not bGrounded or bLanded,groundZ)
     self.RopePath = {self.RopePath[#self.RopePath]}
     if not actor then return end
-    local game = UGCGameSystem.GetGameState()
-    local net = UE.IsValid(game) and game.YX_RPCComponent
-    if not UE.IsValid(net) then return end
     local serial = actor.SdfRopeInfo.serial
-    local axis,direction = YXRopeClimbingComponent.RopeEntryAxis(self.RopeController,pawn)
-    self.RopeExcluded[serial] = {actor=actor,axis=axis}
-    net:SendToServerWithKey("C2S_RopeInput","begin",serial,0,direction)
+    local axis = {}
+    local input = YXRopeClimbingComponent.ReadRopeInput(self.RopeController,pawn,axis)
+    -- begin 携带本机请求号，move 和 release 仍使用专服确认的攀爬轮次。
+    self.RopeEntryRequest = (self.RopeEntryRequest or 0) + 1
+    self.RopeExcluded[serial] = {actor=actor,axis=axis,request=self.RopeEntryRequest}
+    net:SendToServerWithKey("C2S_RopeInput","begin",serial,self.RopeEntryRequest,input,0)
 end
 
-function YXRopeClimbingComponent:HandleRopeInput(action,serial,attempt,direction)
+-- 仅撤销被拒绝的请求，保留主动松手和重新进圈后产生的排除项。
+function YXRopeClimbingComponent:RetryRejectedEntry(serial,request)
+    if UGCGameSystem.IsServer() then return end
+    local entry = self.RopeExcluded and self.RopeExcluded[serial]
+    if not entry or not entry.request or entry.request ~= request or self:IsUsingRope() then return end
+    self.RopeExcluded[serial] = nil
+    self.RopeScanTime = 0
+end
+
+-- 仅供本组件使用。速度档位独立于方向，调速时不重置高度或重播动画。
+function YXRopeClimbingComponent.ApplyRopeInput(rise,pawn,input,turn)
+    local direction = input > 0 and 1 or (input < 0 and -1 or 0)
+    rise.turn, rise.speedScale = turn,math.abs(input)
+    if rise.direction ~= direction then
+        local bRefresh = rise.direction == nil or rise.direction == 0 or direction == 0
+        rise.direction = direction
+        if bRefresh then pawn:SetRopeClimbing(true,direction) end
+    end
+end
+
+function YXRopeClimbingComponent:HandleRopeInput(action,serial,attempt,input,turn)
     if not UGCGameSystem.IsServer() then return end
-    if direction ~= 0 and direction ~= 1 and direction ~= -1 then return end
+    if type(input) ~= "number" or not (math.abs(input) <= 1) or input*speedSteps % 1 ~= 0 then return end
+    if turn == nil then turn = 0 end
+    if turn ~= 0 and turn ~= 1 and turn ~= -1 then return end
     if type(serial) ~= "number" or serial ~= serial then return end
     local arrival = self.SdfRopeArrival
     if action == "move" then
         local rise = self.SdfRopeRise
         if arrival and rise and arrival.serial == serial and arrival.attempt == attempt
             and not rise.bStopped and UE.IsValid(arrival.pawn) then
-            rise.direction = direction
-            arrival.pawn:SetRopeClimbing(true,direction)
+            YXRopeClimbingComponent.ApplyRopeInput(rise,arrival.pawn,input,turn)
         end
         return
     end
@@ -228,6 +243,15 @@ function YXRopeClimbingComponent:HandleRopeInput(action,serial,attempt,direction
     if arrival or self:IsUsingRope() or action ~= "begin" then return end
     local pawn = self:GetOwner()
     if not UE.IsValid(pawn) then return end
+    if pawn.ShovelStagger then
+        -- 只处理硬直通知到达前已经发出的上绳请求，恢复后重新检查距离和落点。
+        local game = UGCGameSystem.GetGameState()
+        local net = UE.IsValid(game) and game.YX_RPCComponent
+        if UE.IsValid(net) and UE.IsValid(self.RopeController) and type(attempt) == "number" then
+            net:SendToClient(self.RopeController,"RPC_RopeEntryRejected",pawn,serial,attempt)
+        end
+        return
+    end
     local training = pawn.YXDumbbellTrainingComponent
     if UE.IsValid(training) and training:IsTraining() then return end
     local actor = Rope.GetBySerial(serial)
@@ -256,7 +280,7 @@ function YXRopeClimbingComponent:HandleRopeInput(action,serial,attempt,direction
         end
         return
     end
-    self:BeginSdfRopeArrival(serial,pawn,landing,actor.SdfRopeTerrain,actor:K2_GetActorLocation(),direction)
+    self:BeginSdfRopeArrival(serial,pawn,landing,actor.SdfRopeTerrain,actor:K2_GetActorLocation(),input)
 end
 
 -- 仅供本组件使用。到达校验由 Pawn 的 Tick 统一驱动。
@@ -265,7 +289,7 @@ function YXRopeClimbingComponent:ClearSdfRopeArrival()
 end
 
 -- 仅供返程交互使用。安排客户端竖直上升，到位后再传送到落点。
-function YXRopeClimbingComponent:BeginSdfRopeArrival(serial,pawn,landing,terrain,ropePosition,direction)
+function YXRopeClimbingComponent:BeginSdfRopeArrival(serial,pawn,landing,terrain,ropePosition,input)
     if not UGCGameSystem.IsServer() then return end
     -- 切换到飞行模式前取一次移动上限，双端在本轮上绳期间使用相同的厘米每秒值。
     local movement = pawn:GetCharacterMovementComponent()
@@ -276,13 +300,13 @@ function YXRopeClimbingComponent:BeginSdfRopeArrival(serial,pawn,landing,terrain
     local arrival = {serial=serial,attempt=attempt,
         pawn=pawn,terrain=terrain,start=start,landing=landing}
     self.SdfRopeArrival = arrival
-    self:BeginSdfRopeRise(arrival.serial,arrival.attempt,landing.Z,terrain,ropePosition.X,ropePosition.Y,direction,riseSpeed)
+    self:BeginSdfRopeRise(arrival.serial,arrival.attempt,landing.Z,terrain,ropePosition.X,ropePosition.Y,input,riseSpeed)
     -- S2C 同时发送本轮所属的 Pawn，控制器切换后忽略迟到的开始消息。
     local controller = self.RopeController
     if self.SdfRopeArrival == arrival and UE.IsValid(controller) and UE.IsValid(pawn)
         and not controller:IsLocalController() then
         UnrealNetwork.CallUnrealRPC(controller,controller,"RPC_BeginSdfRopeRise",arrival.serial,
-            arrival.attempt,landing.Z,terrain,ropePosition.X,ropePosition.Y,direction,riseSpeed,pawn)
+            arrival.attempt,landing.Z,terrain,ropePosition.X,ropePosition.Y,input,riseSpeed,pawn)
     end
 end
 
@@ -304,6 +328,31 @@ function YXRopeClimbingComponent:AbortSdfRopeArrival(arrival,reason,position)
     self:ClearSdfRopeArrival()
     self:NotifySdfRopeRiseEnd(arrival.attempt,position)
     self:ReportSdfRopeHold(arrival.serial,reason)
+end
+
+-- 通用受击入口。返回 true 表示已接管后续动作，脱困时等恢复地形碰撞后再调用。
+function YXRopeClimbingComponent:InterruptClimbing(onReleased)
+    if not UGCGameSystem.IsServer() then return false end
+    local arrival = self.SdfRopeArrival
+    if not arrival and not self.SdfRopeFall then return false end
+    local pawn = self:GetOwner()
+    if not UE.IsValid(pawn) or not UE.IsValid(self.RopeController)
+        or self.RopeController:IsGameplayPawnDead(pawn) then return false end
+    if arrival then
+        if arrival.pawn ~= pawn then return false end
+        if Query.IntersectsCapsule(arrival.terrain, pawn, pawn:K2_GetActorLocation()) then
+            self:ReleaseSdfRopeArrival(arrival)
+        else
+            -- 不发送落点，避免客户端用旧位置和 StopMovementImmediately 覆盖击飞。
+            self:AbortSdfRopeArrival(arrival, "interrupted")
+        end
+    end
+    if self.SdfRopeFall then
+        if onReleased then self.SdfRopeFall.onReleased = onReleased end
+    elseif onReleased then
+        onReleased()
+    end
+    return true
 end
 
 -- 仅供返程交互使用。松手后由服务端决定直接结束还是进入脱困下落。
@@ -346,6 +395,7 @@ end
 -- 仅供返程交互使用。脱困失败时先尝试起爬点，未落稳再搜索备用落点。
 function YXRopeClimbingComponent:FinishSdfRopeFall(arrival,pawn,bFallback)
     if not UGCGameSystem.IsServer() then return end
+    local onReleased = self.SdfRopeFall and self.SdfRopeFall.onReleased
     self:ClearSdfRopeRise()
     local position
     if bFallback then
@@ -363,6 +413,7 @@ function YXRopeClimbingComponent:FinishSdfRopeFall(arrival,pawn,bFallback)
     position = position or pawn:K2_GetActorLocation()
     local bClear = bFallbackApplied or not Query.IntersectsCapsule(arrival.terrain,pawn,position)
     self:NotifySdfRopeRiseEnd(arrival.attempt,bClear and position or nil)
+    if bClear and onReleased then onReleased() end
     if not bClear then self:ReportSdfRopeHold(arrival.serial,"release_fallback_blocked") end
 end
 
@@ -423,7 +474,7 @@ function YXRopeClimbingComponent:ApplyRiseEnd(attempt,x,y,z)
 end
 
 -- 仅供返程交互使用，进入上升状态并锁定移动输入（双端各自驱动）。
-function YXRopeClimbingComponent:BeginSdfRopeRise(serial,attempt,targetZ,terrain,ropeX,ropeY,direction,riseSpeed)
+function YXRopeClimbingComponent:BeginSdfRopeRise(serial,attempt,targetZ,terrain,ropeX,ropeY,input,riseSpeed)
     if self:IsUsingRope() then self:ClearSdfRopeRise() end
     local pawn = self:GetOwner()
     if not UE.IsValid(pawn) then return end
@@ -438,11 +489,11 @@ function YXRopeClimbingComponent:BeginSdfRopeRise(serial,attempt,targetZ,terrain
     local startZ = pawn:K2_GetActorLocation().Z
     pawn:K2_SetActorLocation(Vector.New(ropeX,ropeY,startZ),false,nil,true)
     if self.SdfRopeActiveAttempt ~= attempt or not UE.IsValid(pawn) then return end
-    local rise = {serial=serial,attempt=attempt,targetZ=targetZ,terrain=terrain,direction=direction,
+    local rise = {serial=serial,attempt=attempt,targetZ=targetZ,terrain=terrain,
         riseSpeed=riseSpeed, bounds=Query.GetCapsuleBounds(terrain,pawn),plannedZ=startZ,lastZ=startZ,
         lastUpdateAt=KismetSystemLibrary.GetGameTimeInSeconds(self.RopeController)}
     self.SdfRopeRise, self.RopeMovementBackup = rise,rise
-    pawn:SetRopeClimbing(true,direction)
+    YXRopeClimbingComponent.ApplyRopeInput(rise,pawn,input,0)
     -- 保留原始移动输入，只禁掉飞行模式本身产生的位移。
     if UE.IsValid(movement) then
         rise.maxFlySpeed = movement.MaxFlySpeed
@@ -450,7 +501,8 @@ function YXRopeClimbingComponent:BeginSdfRopeRise(serial,attempt,targetZ,terrain
     end
     if not UGCGameSystem.IsServer() then
         local entry = self.RopeExcluded and self.RopeExcluded[serial]
-        rise.axis = entry and entry.axis or YXRopeClimbingComponent.RopeEntryAxis(self.RopeController,pawn)
+        if entry then entry.request = nil end
+        rise.axis = entry and entry.axis or {}
         rise.bJumpHeld = YXRopeClimbingComponent.RopeJumpPressed(pawn)
     end
 end
@@ -520,21 +572,19 @@ function YXRopeClimbingComponent:UpdateRopeInput(rise,pawn)
     local bJump = YXRopeClimbingComponent.RopeJumpPressed(pawn)
     local bRelease = rise.bJumpRequested or (bJump and not rise.bJumpHeld)
     rise.bJumpHeld = bJump
-    local x,y,bTouched = YXRopeClimbingComponent.ReadRopeInput(self.RopeController,pawn)
-    local direction = YXRopeClimbingComponent.RopeDirection(rise.axis,x,y,bTouched)
-    if not bRelease and direction == rise.direction then return end
+    local input,turn = YXRopeClimbingComponent.ReadRopeInput(self.RopeController,pawn,rise.axis)
+    if not bRelease and input == rise.direction*rise.speedScale and turn == rise.turn then return end
     local game = UGCGameSystem.GetGameState()
     local net = UE.IsValid(game) and game.YX_RPCComponent
     if not UE.IsValid(net) then return end
     if bRelease then
         rise.bStopped = true
         pawn:SetRopeClimbing(false)
-        net:SendToServerWithKey("C2S_RopeInput","release",rise.serial,rise.attempt,0)
+        net:SendToServerWithKey("C2S_RopeInput","release",rise.serial,rise.attempt,0,0)
         return
     end
-    rise.direction = direction
-    pawn:SetRopeClimbing(true,direction)
-    net:SendToServerWithKey("C2S_RopeInput","move",rise.serial,rise.attempt,direction)
+    YXRopeClimbingComponent.ApplyRopeInput(rise,pawn,input,turn)
+    net:SendToServerWithKey("C2S_RopeInput","move",rise.serial,rise.attempt,input,turn)
 end
 
 -- 复用 Pawn Tick。远端模拟角色只消费动画复制，不重复扫描或驱动移动。
@@ -580,6 +630,7 @@ function YXRopeClimbingComponent:UpdateClimbing(dt,controller)
     rise.lastUpdateAt = now
     if not UGCGameSystem.IsServer() then self:UpdateRopeInput(rise,pawn) end
     if rise.bStopped then return end
+    if rise.turn ~= 0 then pawn:UpdateRopeFacing(self.RopeController,rise.turn,deltaSeconds) end
     if rise.direction == 0 then
         rise.lastDirection = 0
         return
@@ -591,7 +642,7 @@ function YXRopeClimbingComponent:UpdateClimbing(dt,controller)
         rise.lastDirection = rise.direction
     end
     local speed = rise.direction > 0 and rise.riseSpeed or descentSpeed
-    local z = rise.plannedZ + rise.direction*speed*deltaSeconds
+    local z = rise.plannedZ + rise.direction*rise.speedScale*speed*deltaSeconds
     if rise.direction > 0 then z = math.min(z,rise.targetZ) end
     local distance = z-location.Z
     local bBlocked = false

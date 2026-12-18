@@ -12,14 +12,6 @@ local defaultTextureTileCells = 10
 local woundSection = 7
 local timingClockLibrary
 local monitoredServerTerrains = 0
-local lastConfiguredAbilityLevel = 5
-local faceTexture = {
-    [woundSection] = "WoundedTexture",
-    [0] = "InteriorTexture",
-    "SurfaceMinXTexture", "SurfaceMaxXTexture", "SurfaceMinYTexture",
-    "SurfaceMaxYTexture", "SurfaceBottomTexture", "SurfaceTopTexture",
-}
-
 local surfaceFields = {
     "SurfaceMinX", "SurfaceMaxX", "SurfaceMinY", "SurfaceMaxY", "SurfaceBottom", "SurfaceTop",
 }
@@ -77,7 +69,8 @@ function Runtime.Create(actor)
     local bIsServer = UGCGameSystem.IsServer()
     local bRenderMeshes = not bIsServer
     local bVertexHealthEnabled = actor.bEnableVertexHealth == true
-    local bDrawWounds = bRenderMeshes and bVertexHealthEnabled and UE.IsValid(actor.WoundedTexture)
+    local bDrawWounds = bRenderMeshes and bVertexHealthEnabled
+        and (UE.IsValid(actor.WoundedMaterial) or UE.IsValid(actor.WoundedTexture))
     local vertexMaxHealth = bIsServer and bVertexHealthEnabled
         and (Grid.PositiveInt(actor.VertexMaxHealth) or 1) or nil
     local brushRadiusMultiplier = actor.BrushRadiusMultiplier
@@ -173,25 +166,30 @@ end
 
 -- 仅供本模块使用
 function Runtime.GetSectionMaterial(state, section)
-    local texture = state.actor[faceTexture[section]]
-    if not UE.IsValid(texture) then
-        if not UE.IsValid(state.defaultMaterial) then
-            state.defaultMaterial = UE.LoadObject(defaultMaterialPath)
-        end
-        return state.defaultMaterial
-    end
+    local cached = state.materials[section]
+    if cached and UE.IsValid(cached.value) then return cached.value, cached.bUseTangents end
 
-    local material = state.materials[section]
-    if not UE.IsValid(material) then
-        if not UE.IsValid(state.textureMaterial) then
-            state.textureMaterial = UE.LoadObject(texturedMaterialPath)
+    local name = section == 0 and "Interior" or section == woundSection and "Wounded" or surfaceFields[section]
+    local material = state.actor[name .. "Material"]
+    local bUseTangents = UE.IsValid(material)
+    if not bUseTangents then
+        local texture = state.actor[name .. "Texture"]
+        if UE.IsValid(texture) then
+            if not UE.IsValid(state.textureMaterial) then
+                state.textureMaterial = UE.LoadObject(texturedMaterialPath)
+            end
+            material = KismetMaterialLibrary.CreateDynamicMaterialInstance(state.actor, state.textureMaterial)
+            assert(UE.IsValid(material), "SDF terrain texture material unavailable")
+            material:SetTextureParameterValue("Texture", texture)
+        else
+            if not UE.IsValid(state.defaultMaterial) then
+                state.defaultMaterial = UE.LoadObject(defaultMaterialPath)
+            end
+            material = state.defaultMaterial
         end
-        material = KismetMaterialLibrary.CreateDynamicMaterialInstance(state.actor, state.textureMaterial)
-        assert(UE.IsValid(material), "SDF terrain texture material unavailable")
-        material:SetTextureParameterValue("Texture", texture)
-        state.materials[section] = material
     end
-    return material
+    state.materials[section] = {value=material, bUseTangents=bUseTangents}
+    return material, bUseTangents
 end
 
 -- 仅供本模块使用
@@ -219,7 +217,20 @@ function Runtime.ProjectTexture(tile, point, axis)
     return {X=x*scale, Y=y*scale}
 end
 
--- 仅供本模块使用
+-- 仅供本模块使用。沿投影 UV 的 +U 求切线，反向面翻转副切线，让法线贴图的 +V 与投影一致。
+function Runtime.ProjectTangent(normal, axis)
+    local x, y, z = normal.X, normal.Y, normal.Z
+    local bFlip = (axis == 1 and x < 0) or (axis == 2 and y > 0) or (axis == 3 and z < 0)
+    -- V 轴叉乘法线，按 UV 朝向调整符号。选面使用投影面积最大的轴。
+    local tx, ty, tz = -y, x, 0
+    if axis == 3 then tx, ty, tz = z, 0, -x end
+    local length = math.sqrt(tx*tx + ty*ty + tz*tz)
+    if length < 1e-8 then return {TangentX={X=1,Y=0,Z=0}, bFlipTangentY=false} end
+    local scale = (bFlip and -1 or 1) / length
+    return {TangentX={X=tx*scale,Y=ty*scale,Z=tz*scale}, bFlipTangentY=bFlip}
+end
+
+-- 仅供本模块按材质段提交显示网格。
 function Runtime.SubmitRenderedSections(state, target, geometry)
     local sections = {}
     local faces, indices = geometry.faces, geometry.indices
@@ -243,6 +254,9 @@ function Runtime.SubmitRenderedSections(state, target, geometry)
         local section = sections[sectionIndex]
         if not section then
             section = Mesh.NewGeometry()
+            local material, bUseTangents = Runtime.GetSectionMaterial(state, sectionIndex)
+            section.material = material
+            if bUseTangents and not target.bSkipTangents then section.tangents = {} end
             section.vertexMaps = {}
             sections[sectionIndex] = section
         end
@@ -260,7 +274,11 @@ function Runtime.SubmitRenderedSections(state, target, geometry)
                 vertexMap[vertex] = index
                 local point = geometry.vertices[vertex]
                 section.vertices[index + 1] = point
-                section.normals[index + 1] = geometry.normals[vertex]
+                local normal = geometry.normals[vertex]
+                section.normals[index + 1] = normal
+                if section.tangents then
+                    section.tangents[index + 1] = Runtime.ProjectTangent(normal, axis)
+                end
                 section.uv[index + 1] = Runtime.ProjectTexture(state.textureTile, point, axis)
             end
             section.indices[#section.indices + 1] = index
@@ -273,7 +291,7 @@ function Runtime.SubmitRenderedSections(state, target, geometry)
         if section then
             Mesh.Submit(target, section, face)
             if not active[face] then
-                target.component:SetMaterial(face, Runtime.GetSectionMaterial(state, face))
+                target.component:SetMaterial(face, section.material)
             end
             active[face] = true
         elseif active[face] then
@@ -508,21 +526,10 @@ function Runtime.BuildPendingChunk(state, chunk, changedRows, profile, job)
     return triangles
 end
 
-function Runtime.ResolveWeaponAbilityLevel(weapon, maxAbilityLevel)
-    local abilityLevel = Grid.PositiveInt(weapon.SdfDigAbilityLevel) or 1
-    local maxLevel = Grid.PositiveInt(maxAbilityLevel)
-    return maxLevel and math.min(abilityLevel, maxLevel) or abilityLevel
-end
-
--- 仅供本模块读取配置行，缺档时沿用最近的较低有效等级。
-function Runtime.ReadAbilityLevelValue(dataTable, rowName, abilityLevel, validate)
-    if not UE.IsValid(dataTable) then return end
-    local row = UGCGameSystem.GetDataTableDataByRowName(dataTable, rowName)
-    if not row then return end
-    for level = abilityLevel, 1, -1 do
-        local value = validate(row["Lv" .. level])
-        if value then return value end
-    end
+function Runtime.ResolveShovelLevel(attacker)
+    if not UGCGameSystem.IsServer() then return end
+    local playerState = UGCGameSystem.GetPlayerStateByPlayerPawn(attacker)
+    return UE.IsValid(playerState) and Grid.PositiveInt(playerState.ShovelLevel) or 1
 end
 
 -- 仅供本模块校验表中的额外笔刷放大倍率。
@@ -530,17 +537,47 @@ function Runtime.ValidBrushMultiplier(value)
     if Grid.IsFinite(value) and value >= 1 then return value end
 end
 
-function Runtime.ResolveWeaponDigSettings(weapon, abilityLevel)
+-- 仅供本模块使用。按等级降序查找，伤害和倍率各自沿用最近的低等级有效值。
+function Runtime.ReadShovelLevels(dataTable)
     if not UGCGameSystem.IsServer() then return end
-    abilityLevel = math.min(Grid.PositiveInt(abilityLevel) or 1, lastConfiguredAbilityLevel)
-    local rowName = weapon.SdfDigConfigRow
-    local damage, multiplier
-    if type(rowName) == "string" and rowName ~= "" then
-        damage = Runtime.ReadAbilityLevelValue(weapon.SdfVoxelDamageTable, rowName, abilityLevel, Grid.PositiveInt)
-        multiplier = Runtime.ReadAbilityLevelValue(weapon.SdfBrushMultiplierTable, rowName, abilityLevel, Runtime.ValidBrushMultiplier)
+    if not UE.IsValid(dataTable) then return end
+    local rows = UGCGameSystem.GetDataTableData(dataTable)
+    if not rows then return end
+    local levels = {}
+    for name, row in pairs(rows) do
+        local level = Grid.PositiveInt(row.Level)
+        local damage = Grid.PositiveInt(row.VoxelDamage)
+        local brush = Runtime.ValidBrushMultiplier(row.BrushMultiplier)
+        if level and (damage or brush) then
+            levels[#levels + 1] = {name=tostring(name), level=level, vertexDamage=damage, brushMultiplier=brush}
+        end
     end
+    if #levels == 0 then return end
+    table.sort(levels, function(a, b)
+        if a.level == b.level then return a.name < b.name end
+        return a.level > b.level
+    end)
+    return levels
+end
 
-    return {vertexDamage=damage or defaultVertexDamage, brushMultiplier=multiplier or 1}
+function Runtime.ResolveShovelDigSettings(level)
+    if not UGCGameSystem.IsServer() then return end
+    local game = UGCGameSystem.GetGameState()
+    local damage, brush
+    if UE.IsValid(game) then
+        if not game.SdfShovelLevels then
+            game.SdfShovelLevels = Runtime.ReadShovelLevels(game.ShovelLevelTable)
+        end
+        level = Grid.PositiveInt(level) or 1
+        for _, row in ipairs(game.SdfShovelLevels or {}) do
+            if row.level <= level then
+                damage = damage or row.vertexDamage
+                brush = brush or row.brushMultiplier
+                if damage and brush then break end
+            end
+        end
+    end
+    return {vertexDamage=damage or defaultVertexDamage, brushMultiplier=brush or 1}
 end
 
 -- 仅供本模块使用。按门槛降序整理，重复门槛优先取行名靠前的有效行。
@@ -1483,13 +1520,13 @@ function Runtime.IsValidShovelContact(point, normal)
 end
 
 -- Called by a shovel skill after its server-side sweep reports a blocking hit.
-function Runtime.TryShovelDig(attacker, shovel, chunkActor, point, normal, swing, digSettings, profile)
+function Runtime.TryShovelDig(attacker, shovel, chunkActor, point, normal, swing, shovelLevel, profile)
     if not UGCGameSystem.IsServer() then return false end
     if not UE.IsValid(chunkActor) then return false,"invalid_hit_actor" end
     local terrain = UGCActorComponentUtility.GetOwner(chunkActor)
     if not UE.IsValid(terrain) or not terrain.QueueSdfShovelHit then return false,"hit_other_actor" end
     if profile then profile.bHit = terrain.bEnableSdfTiming == true and terrain.bMonitorSdfHit ~= false end
-    return terrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, normal, swing, digSettings, profile)
+    return terrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, normal, swing, shovelLevel, profile)
 end
 
 function Runtime.Destroy(state)

@@ -27,7 +27,7 @@ UGCPlayerController.LeaveRunningMachineDelegate = Delegate.New()
 function UGCPlayerController:BeginDigHold()
     if UGCGameSystem.IsServer() or self.DigHold then return end
     local pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
-    if not UE.IsValid(pawn) then return end
+    if not UE.IsValid(pawn) or pawn:IsShovelSwingBlocked() then return end
     local item = UGCWeaponManagerSystem.GetCurrentWeapon(pawn)
     if not UE.IsValid(item) then return end
     local path = UGCGameSystem.GetUGCResourcesFullPath("Asset/Blueprint/Prefabs/Skills/SdfShovelSwing.SdfShovelSwing_C")
@@ -61,7 +61,7 @@ function UGCPlayerController:UpdateDigHold(hold)
     local skill = UGCObjectUtility.GetObjectFromWeakObjectPtr(hold.Skill)
     if not UE.IsValid(pawn) or not UE.IsValid(item) or not UE.IsValid(skill)
         or skill:GetOwnerActor() ~= pawn or UGCWeaponManagerSystem.GetCurrentWeapon(pawn) ~= item
-        or self:IsGameplayPawnDead(pawn) then
+        or self:IsGameplayPawnDead(pawn) or pawn:IsShovelSwingBlocked() then
         self:EndDigHold()
         return
     end
@@ -492,21 +492,21 @@ function UGCPlayerController:OnRopeAction(action,bIsRelease)
 end
 
 -- C2S 由 YX_RPCComponent 校验发送者，组件复核序号和空间条件。
-function UGCPlayerController:HandleRopeInput(action,serial,attempt,direction)
+function UGCPlayerController:HandleRopeInput(action,serial,attempt,input,turn)
     if not UGCGameSystem.IsServer() then return end
     local climbing = self:GetRopeComponent()
-    if climbing then climbing:HandleRopeInput(action,serial,attempt,direction) end
+    if climbing then climbing:HandleRopeInput(action,serial,attempt,input,turn) end
 end
 
 -- S2C 开始通知只对专服发起攀爬时的 Pawn 生效。
-function UGCPlayerController:RPC_BeginSdfRopeRise(serial,attempt,targetZ,terrain,ropeX,ropeY,direction,riseSpeed,pawn)
+function UGCPlayerController:RPC_BeginSdfRopeRise(serial,attempt,targetZ,terrain,ropeX,ropeY,input,riseSpeed,pawn)
     if UGCGameSystem.IsServer() then return end
     if self ~= UGCGameSystem.GetLocalPlayerController() or attempt <= (self.LastRopeAttempt or 0) then return end
     if not UE.IsValid(pawn) or UGCGameSystem.GetPlayerPawnByPlayerController(self) ~= pawn then return end
     local climbing = self:GetRopeComponent()
     if not climbing then return end
     self.LastRopeAttempt = attempt
-    climbing:BeginSdfRopeRise(serial,attempt,targetZ,terrain,ropeX,ropeY,direction,riseSpeed)
+    climbing:BeginSdfRopeRise(serial,attempt,targetZ,terrain,ropeX,ropeY,input,riseSpeed)
 end
 
 -- S2C 仅当前轮次可开始脱困下落。

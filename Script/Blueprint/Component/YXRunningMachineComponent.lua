@@ -909,6 +909,7 @@ function YXRunningMachineComponent:TryStartRunning()
         return false
     end
 
+    if Pawn.ShovelStagger then return false end
     local Machine = self:FindMyMachineInRange()
     if Machine == nil then
         -- 区分两种情况：范围内一台机器都没有 / 有机器但都不属于自己
@@ -1314,7 +1315,8 @@ function YXRunningMachineComponent:StopRunning(Reason)
     ugcprint("[YXRunningMachineComponent] 停止跑步, 原因=" .. tostring(Reason))
 
     local Machine = self.ActiveMachine
-    local bMoveOut = Reason ~= "pawn_dead" and Reason ~= "switch_machine"
+    -- 击飞时只松开吸附，保留命中位置和真实的离开碰撞事件。
+    local bMoveOut = Reason ~= "pawn_dead" and Reason ~= "switch_machine" and Reason ~= "shovel_hit"
 
     self:StopMachineTimer()
 

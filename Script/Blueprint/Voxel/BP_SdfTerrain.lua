@@ -1,4 +1,17 @@
 ---@class BP_SdfTerrain_C:AActor
+---@field SdfTiledPreview UProceduralMeshComponent
+---@field DigEdgeZ4 UStaticMeshComponent
+---@field DigEdgeZ3 UStaticMeshComponent
+---@field DigEdgeZ2 UStaticMeshComponent
+---@field DigEdgeZ1 UStaticMeshComponent
+---@field DigEdgeY4 UStaticMeshComponent
+---@field DigEdgeY3 UStaticMeshComponent
+---@field DigEdgeY2 UStaticMeshComponent
+---@field DigEdgeY1 UStaticMeshComponent
+---@field DigEdgeX4 UStaticMeshComponent
+---@field DigEdgeX3 UStaticMeshComponent
+---@field DigEdgeX2 UStaticMeshComponent
+---@field DigEdgeX1 UStaticMeshComponent
 ---@field RopeTriggerBox UBoxComponent
 ---@field LandingSearchBox UBoxComponent
 ---@field SdfFacePreviewTop UStaticMeshComponent
@@ -26,6 +39,20 @@
 ---@field CellsZ int32
 ---@field EdgeColor FLinearColor
 ---@field TextureTileCells int32
+---@field SurfaceMaxXTexture UTexture2D
+---@field SurfaceMinXTexture UTexture2D
+---@field SurfaceMinYTexture UTexture2D
+---@field SurfaceMaxYTexture UTexture2D
+---@field SurfaceTopTexture UTexture2D
+---@field SurfaceBottomTexture UTexture2D
+---@field InteriorTexture UTexture2D
+---@field SurfaceMinXMaterial UMaterialInterface
+---@field SurfaceMaxXMaterial UMaterialInterface
+---@field SurfaceMinYMaterial UMaterialInterface
+---@field SurfaceMaxYMaterial UMaterialInterface
+---@field SurfaceBottomMaterial UMaterialInterface
+---@field SurfaceTopMaterial UMaterialInterface
+---@field InteriorMaterial UMaterialInterface
 ---@field bDisableHitQueue bool
 ---@field SdfOptimizationMode int32
 ---@field SdfWorkBudgetMs float
@@ -36,13 +63,6 @@
 ---@field bSurfaceMaxY bool
 ---@field bSurfaceTop bool
 ---@field bSurfaceBottom bool
----@field SurfaceMaxXTexture UTexture2D
----@field SurfaceMinXTexture UTexture2D
----@field SurfaceMinYTexture UTexture2D
----@field SurfaceMaxYTexture UTexture2D
----@field SurfaceTopTexture UTexture2D
----@field SurfaceBottomTexture UTexture2D
----@field InteriorTexture UTexture2D
 ---@field BrushClass UClass
 ---@field BrushRadiusMultiplier float
 ---@field SurfaceDigEffects ULuaArrayHelper<UParticleSystem>
@@ -60,6 +80,28 @@
 ---@field bEnableSdfTiming bool
 ---@field bEnableSdfInterpolation bool
 ---@field bEnableSdfCollisionUnion bool
+---@field bMonitorSdfHit bool
+---@field bMonitorSdfSchedule bool
+---@field bMonitorSdfSurface bool
+---@field bMonitorSdfZeroFallback bool
+---@field bMonitorSdfFixed bool
+---@field bMonitorSdfSubmission bool
+---@field bMonitorSdfSync bool
+---@field GuardianArrowArea BP_Area_Base_C
+---@field GuardianArrowFieldName FString
+---@field GuardianArrowComponentClass UClass
+---@field AreaDigEffects ULuaArrayHelper<UParticleSystem>
+---@field AreaDigEffectOffset FVector
+---@field DamageOnlyDigEffects ULuaArrayHelper<UParticleSystem>
+---@field bEnableDigRegion bool
+---@field DigRegionCellsX int32
+---@field DigRegionCellsY int32
+---@field DigRegionCellsZ int32
+---@field DigRegionOffsetX int32
+---@field DigRegionOffsetY int32
+---@field DigRegionOffsetZ int32
+---@field DigRegionEdgeColor FLinearColor
+---@field WoundedMaterial UMaterialInterface
 --Edit Below--
 local BP_SdfTerrain = {}
 
@@ -405,7 +447,7 @@ function BP_SdfTerrain:QueuePreparedSdfHit(operation, worldRadius)
     return true, "queued"
 end
 
-function BP_SdfTerrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, normal, swing, digSettings, profile)
+function BP_SdfTerrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, normal, swing, shovelLevel, profile)
     if not UGCGameSystem.IsServer() or not self:HasAuthority() then return false end
     if not Query.IsChunkActor(self, chunkActor) then return false,"hit_other_actor" end
     local shovelClasses = self.AllowedShovelClasses
@@ -427,7 +469,7 @@ function BP_SdfTerrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, no
     if not Runtime.IsValidShovelContact(point, normal) then return false,"invalid_contact" end
 
     -- 队列只保存本次参数，装备和属性的后续变化留给下一次命中。
-    digSettings = digSettings or Runtime.ResolveWeaponDigSettings(shovel, 1)
+    local digSettings = Runtime.ResolveShovelDigSettings(shovelLevel or Runtime.ResolveShovelLevel(attacker))
     local state = self.SdfRuntime
     local strengthSettings = Runtime.ResolveStrengthDigSettings(attacker)
     local vertexDamage = state.vertexMaxHealth
