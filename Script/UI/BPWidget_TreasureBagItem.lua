@@ -1,8 +1,9 @@
 ---@class BPWidget_TreasureBagItem_C:UUserWidget
 ---@field Button_Item UButton
+---@field Image_Base UImage
 ---@field Image_Icon UImage
+---@field Image_NameBar UImage
 ---@field TextBlock_Name UTextBlock
----@field TextBlock_Placeholder UTextBlock
 --Edit Below--
 local BPWidget_TreasureBagItem = {}
 
@@ -38,7 +39,6 @@ function BPWidget_TreasureBagItem:SetItem(Data, Config, Bag, BagSlot, Icon)
         self.Image_Icon:SetBrushFromTexture(Icon, false)
     end
     self.Image_Icon:SetVisibility(bHasIcon and V.HitTestInvisible or V.Collapsed)
-    self.TextBlock_Placeholder:SetVisibility(bHasIcon and V.Collapsed or V.HitTestInvisible)
 end
 
 return BPWidget_TreasureBagItem
