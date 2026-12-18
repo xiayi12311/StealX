@@ -33,7 +33,7 @@ BP_OriginalTreasure_Base.STATE_SHOWCASE = 4
 BP_OriginalTreasure_Base.TreasureTablePath = GameData.TreasureTablePath
 BP_OriginalTreasure_Base.TreasureSizeTablePath = 'Asset/Data/Table/YX_TreasureSizeTable.YX_TreasureSizeTable'
 
--- 宝物的类（固定这一个）：沿用原始宝物的网格，鉴定后切换材质
+-- 宝物蓝图类固定，鉴定后的模型和材质由宝物表决定。
 -- 改宝物蓝图位置时同步改这里
 BP_OriginalTreasure_Base.TreasureClassPath = 'Asset/Blueprint/YXBlueprint/Treasure/BP_Treasure_Base.BP_Treasure_Base_C'
 
@@ -971,7 +971,7 @@ function BP_OriginalTreasure_Base:GetTreasureClass()
     return self.TreasureClass
 end
 
---- 生成宝物（类固定为 TreasureClassPath，沿用原始网格），并写入归属 OwnerKey
+--- 生成宝物（类固定为 TreasureClassPath），并写入归属 OwnerKey
 --- 网格换不上不影响生成：宝物蓝图自带默认网格，先保证原始宝物能被兑现
 --- 执行端：仅服务端
 ---@return AActor|nil 生成的宝物，失败返回 nil

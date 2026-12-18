@@ -31,7 +31,7 @@ function UGCGameData.TreasureAssetPath(Path)
     return P
 end
 
--- 兼容数据表返回的 Lua 数组和引擎 TArray，缺少第三项时不越界。
+-- 兼容数据表返回的 Lua 数组和引擎 TArray，读取可选项时不越界。
 function UGCGameData.TreasureArrayItem(Values, Index)
     if not Values then return nil end
     if Values.Num and Values.Get then
@@ -67,9 +67,19 @@ function UGCGameData.LoadTreasureAsset(Path)
     return Asset
 end
 
+-- 原始宝物用第 1 个模型。鉴定后普通款和隐藏款共用第 2 个模型，未配置则沿用第 1 个。
+function UGCGameData.GetTreasureMeshPath(Config, bOriginalTreasure)
+    local Paths = Config.MeshPath
+    if not bOriginalTreasure then
+        local Finished = UGCGameData.TreasureAssetPath(UGCGameData.TreasureArrayItem(Paths, 2))
+        if Finished then return Finished end
+    end
+    return UGCGameData.TreasureAssetPath(UGCGameData.TreasureArrayItem(Paths, 1))
+end
+
 function UGCGameData.ApplyTreasureAppearance(Component, Config, bOriginalTreasure, Hidden)
     if not Component or not Config then return end
-    local Path = UGCGameData.TreasureAssetPath(Config.MeshPath)
+    local Path = UGCGameData.GetTreasureMeshPath(Config, bOriginalTreasure)
     local Mesh = UGCGameData.LoadTreasureAsset(Path)
     if not Mesh then return end
     local Index = UGCGameData.TreasureAppearanceIndex(Config, bOriginalTreasure, Hidden)

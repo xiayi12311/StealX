@@ -10,6 +10,7 @@
 local UGCPlayerController = {}
 UGCPlayerController.HeldOriginalTreasureSlot = 0
 local Delegate = require("common.Delegate")
+local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 local GuardianArrow = UGCGameSystem.UGCRequire("Script.UI.RopeGuardianArrow")
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
@@ -863,7 +864,7 @@ function UGCPlayerController:GM_DumpTreasureTable()
     local RowCount = 0
     for RowName, Row in pairs(TableData) do
         RowCount = RowCount + 1
-        ugcprint(string.format("[GM][宝物表] 行=%s AreaID=%s TypeID=%s DropWeight=%s Quality=%s AuthenticateTime=%s Name=%s MeshPath=%s",
+        ugcprint(string.format("[UGCPlayerController][宝物表] 行=%s AreaID=%s TypeID=%s DropWeight=%s Quality=%s AuthenticateTime=%s Name=%s 原始模型=%s 鉴定后模型=%s",
             tostring(RowName),
             tostring(Row.AreaID),
             tostring(Row.TypeID or Row.ID),
@@ -871,7 +872,8 @@ function UGCPlayerController:GM_DumpTreasureTable()
             tostring(Row.Quality),
             tostring(Row.AuthenticateTime),
             tostring(Row.Name),
-            tostring(Row.MeshPath)))
+            tostring(GameData.GetTreasureMeshPath(Row, true)),
+            tostring(GameData.GetTreasureMeshPath(Row, false))))
     end
 
     ugcprint("[GM] 宝物表行数=" .. RowCount)
