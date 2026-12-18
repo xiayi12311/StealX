@@ -347,6 +347,13 @@ end
 -- 销毁时可能已解除附着，记录成功抱起的角色，放置和销毁只扣一次。
 function BP_Treasure_Base:ReleaseCarryPose()
     if not UGCGameSystem.IsServer() then return end
+    -- 换抱会先绑定新宝物，旧对象销毁时不能清掉新宝物的收回按钮。
+    local PC = self.BagHolderController
+    self.BagHolderController = nil
+    if UE.IsValid(PC) and PC.HeldBagTreasureActor == self then
+        PC.HeldBagTreasureActor = nil
+        PC.HeldBagTreasure = { Slot = 0 }
+    end
     local Pawn = self.CarryPawn
     self.CarryPawn = nil
     if Pawn and UGCObjectUtility.IsObjectValid(Pawn) then
@@ -354,7 +361,25 @@ function BP_Treasure_Base:ReleaseCarryPose()
     end
 end
 
--- 鉴定完成直接抱起，展台取回则必须与当前占用者一致。
+-- 从背包抱出和从展台取回都走这里，只有当前玩家本人存档里的成品可以收回。
+function BP_Treasure_Base:BindHeldBagTreasure(Key)
+    if not UGCGameSystem.IsServer() then return end
+    local Entry = self.ArchiveEntry
+    local State = self.ArchiveState
+    if not Entry or Entry.TableID ~= 0 or not UE.IsValid(State) then return end
+    local PC = UGCGameSystem.GetPlayerControllerByPlayerKey(Key)
+    if not UE.IsValid(PC) or UGCGameSystem.GetPlayerStateByPlayerController(PC) ~= State then return end
+    for Slot, Item in ipairs(State.TreasureBag or {}) do
+        if Item == Entry then
+            self.BagHolderController = PC
+            PC.HeldBagTreasureActor = self
+            PC.HeldBagTreasure = { Slot = Slot, TypeID = Item.TypeID, Scale = Item.Scale, Hidden = Item.Hidden }
+            return
+        end
+    end
+end
+
+-- 展台取回必须与当前占用者一致。
 function BP_Treasure_Base:PickUpByPawn(Pawn, Table)
     if not UGCGameSystem.IsServer() then return false end
     if not Pawn or not UGCObjectUtility.IsObjectValid(Pawn) or self:IsHeld() then return false end
@@ -399,6 +424,7 @@ function BP_Treasure_Base:PickUpByPawn(Pawn, Table)
     self.HolderKey = Key
     self.TreasureState = self.STATE_HELD
     self.CarryPawn = Pawn
+    self:BindHeldBagTreasure(Key)
     Pawn:ChangeHeldTreasureCount(1)
     self:RefreshPresentation()
     return true

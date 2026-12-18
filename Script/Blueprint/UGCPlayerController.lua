@@ -9,6 +9,8 @@
 --Edit Below--
 local UGCPlayerController = {}
 UGCPlayerController.HeldOriginalTreasureSlot = 0
+-- 成品背包按页读取，快捷收回只需同步本人手持的这一格。
+UGCPlayerController.HeldBagTreasure = { Slot = 0 }
 local Delegate = require("common.Delegate")
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
@@ -167,7 +169,18 @@ end
 
 function UGCPlayerController:GetReplicatedProperties()
     return "GuardianArrowState", "bGuardianChaseWarning", "NewPlayerGuideState", "WorldGuidePrivateCompleted",
-        "OriginalTreasureBag", "HeldOriginalTreasureSlot"
+        "OriginalTreasureBag", "HeldOriginalTreasureSlot", "HeldBagTreasure"
+end
+
+function UGCPlayerController:GetHeldBagTreasureChanged()
+    if UGCGameSystem.IsServer() then return end
+    if not self.HeldBagTreasureChanged then self.HeldBagTreasureChanged = Delegate.New() end
+    return self.HeldBagTreasureChanged
+end
+
+function UGCPlayerController:OnRep_HeldBagTreasure()
+    if UGCGameSystem.IsServer() then return end
+    self:GetHeldBagTreasureChanged():Broadcast(self.HeldBagTreasure)
 end
 
 function UGCPlayerController:OnRep_HeldOriginalTreasureSlot()
@@ -321,7 +334,7 @@ function UGCPlayerController:C2S_CarryOriginalTreasure(Position, TypeID, Scale, 
     if not UE.IsValid(State) or not State.bArchiveInited or not UE.IsValid(OriginalTreasures)
         or not Key or Key <= 0 or UGCGameSystem.GetPlayerKeyByPlayerState(State) ~= Key
         or type(Position) ~= "number" or Position < 1 or Position % 1 ~= 0
-        or type(bReturn) ~= "boolean" or not OriginalTreasures:PassActionInterval() then
+        or type(bReturn) ~= "boolean" or not OriginalTreasures:PassActionInterval(bReturn) then
         ugcprint("[UGCPlayerController] 拒绝背包操作，身份、格子或频率异常 PlayerKey=" .. tostring(Key))
         return
     end
@@ -401,7 +414,7 @@ function UGCPlayerController:C2S_CarryTreasure(Slot, TypeID, Scale, Hidden, bRet
     local State, Key = self:GetTreasureBagState()
     if not State or type(Slot) ~= "number" or Slot < 1 or Slot % 1 ~= 0 or Slot > #State.TreasureBag
         or type(bReturn) ~= "boolean" or not UE.IsValid(self.YXOriginalTreasureComponent)
-        or not self.YXOriginalTreasureComponent:PassActionInterval() then
+        or not self.YXOriginalTreasureComponent:PassActionInterval(bReturn) then
         ugcprint("[UGCPlayerController] 拒绝成品背包操作，身份、格子或频率异常 Slot=" .. tostring(Slot))
         return
     end

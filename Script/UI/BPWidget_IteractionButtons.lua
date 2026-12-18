@@ -9,6 +9,8 @@
 ---@field Button_StopRunning UButton
 ---@field Button_StowDumbbell UButton
 ---@field Button_Take UButton
+---@field Button_TakeBack UButton
+---@field CanvasPanel_TakeBack UCanvasPanel
 ---@field ProgressBar_Pick UProgressBar
 ---@field Text_SdfRope UTextBlock
 ---@field TextBlock_3 UTextBlock
@@ -33,6 +35,11 @@ BPWidget_IteractionButtons.ProgressInterval = 0.05
 function BPWidget_IteractionButtons:Construct()
 	if UGCGameSystem.IsServer() then return end
 	self:LuaInit()
+	local PC = self:GetInteractionController()
+	if UE.IsValid(PC) then
+		self.HeldBagTreasureChanged = PC:GetHeldBagTreasureChanged()
+		self.HeldBagTreasureChanged:Add(self.RefreshTakeBack, self)
+	end
 	local PutInText = UGCWidgetUtility.GetSubWidget(self, "TextBlock_5")
 	if UE.IsValid(PutInText) then PutInText:SetText("收入背包") end
 	self.Button_StowDumbbell.OnClicked:Add(self.OnStowDumbbell, self)
@@ -47,6 +54,11 @@ end
 -- function BPWidget_IteractionButtons:Tick(MyGeometry, InDeltaTime)
 -- end
 function BPWidget_IteractionButtons:Destruct()
+	if UGCGameSystem.IsServer() then return end
+	if self.HeldBagTreasureChanged then
+		self.HeldBagTreasureChanged:Remove(self.RefreshTakeBack, self)
+		self.HeldBagTreasureChanged = nil
+	end
 	self.Button_StowDumbbell.OnClicked:Remove(self.OnStowDumbbell, self)
 	self:BindStrengthTrainingDelegate(nil)
 	self:StopTimers()
@@ -71,6 +83,7 @@ function BPWidget_IteractionButtons:LuaInit()
 	self.Button_Display.OnClicked:Add(self.Button_Display_OnClicked, self);
 	self.Button_Take.OnClicked:Add(self.Button_Take_OnClicked, self);
 	self.Button_StopRunning.OnClicked:Add(self.Button_StopRunning_OnClicked, self);
+	self.Button_TakeBack.OnClicked:Add(self.Button_TakeBack_OnClicked, self);
 	-- [Editor Generated Lua] BindingEvent End;
 	self:CancelOriginalTreasureHold()
 	self:RefreshState()
@@ -142,7 +155,40 @@ function BPWidget_IteractionButtons:Button_StopRunning_OnClicked()
 	end
 	GameState.YX_RPCComponent:SendToServerWithKey("C2S_StopRunning")
 end
+function BPWidget_IteractionButtons:Button_TakeBack_OnClicked()
+	if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
+	local PC, Slot, Item, bOriginal = self:GetTakeBackItem()
+	if not Item then return end
+	if self.HoldState then self:CancelOriginalTreasureHold() end
+	if bOriginal then
+		UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CarryOriginalTreasure", Slot, Item.TypeID, Item.Scale, true)
+	else
+		UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CarryTreasure", Slot, Item.TypeID, Item.Scale, Item.Hidden, true)
+	end
+end
+
 -- [Editor Generated Lua] function define End;
+
+-- 野外直接拾取的原始宝物没有背包格子，不显示收回。
+function BPWidget_IteractionButtons:GetTakeBackItem()
+	if UGCGameSystem.IsServer() then return end
+	local PC = self:GetInteractionController()
+	if not UE.IsValid(PC) then return end
+	local Slot = PC.HeldOriginalTreasureSlot or 0
+	if Slot > 0 then
+		return PC, Slot, PC.OriginalTreasureBag and PC.OriginalTreasureBag[Slot], true
+	end
+	local Item = PC.HeldBagTreasure
+	if Item and (Item.Slot or 0) > 0 then return PC, Item.Slot, Item, false end
+end
+
+-- 独立于交互切换器，可与「鉴定」或「展示」同时出现。
+function BPWidget_IteractionButtons:RefreshTakeBack()
+	if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
+	local _, _, Item = self:GetTakeBackItem()
+	local V = ESlateVisibility
+	self.CanvasPanel_TakeBack:SetVisibility(Item and V.SelfHitTestInvisible or V.Collapsed)
+end
 
 function BPWidget_IteractionButtons:OnStowDumbbell()
 	local _, Controller, Pawn, _, BarMode = self:GetTrainingButtonMode()
@@ -261,7 +307,8 @@ function BPWidget_IteractionButtons:BindStrengthTrainingDelegate(Delegate)
 end
 -- 按当前交互状态刷新显示与切换项
 function BPWidget_IteractionButtons:RefreshState()
-	if UGCGameSystem.IsServer() then return end
+	if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
+	self:RefreshTakeBack()
 	local State = self:GetInteractionState()
 	local bShowcase = State == "PutIn" or State == "ShowcasePending"
 	local TrainingMode, _, _, TrainingDelegate, BarMode = self:GetTrainingButtonMode()

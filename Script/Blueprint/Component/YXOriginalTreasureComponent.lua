@@ -197,18 +197,21 @@ end
 --- C2S 请求可被客户端刷包，服务端按 ActionInterval 限制同一玩家的操作频率
 --- 执行端：仅服务端
 ---@return boolean 通过节流（可以执行）为 true
-function YXOriginalTreasureComponent:PassActionInterval()
+function YXOriginalTreasureComponent:PassActionInterval(bReturn)
+    if not UGCGameSystem.IsServer() then return false end
     local Now = UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())
     if Now == nil then
         return true
     end
 
-    local Last = tonumber(self.LastActionTime)
+    -- 刚抱起就点击收回也应生效，连续收回请求仍单独限频。
+    local TimeField = bReturn and "LastBagReturnTime" or "LastActionTime"
+    local Last = tonumber(self[TimeField])
     if Last ~= nil and Now - Last < (tonumber(self.ActionInterval) or 0.2) then
         return false
     end
 
-    self.LastActionTime = Now
+    self[TimeField] = Now
     return true
 end
 
