@@ -2,15 +2,15 @@
 ---@field Button_Cancel UButton
 ---@field Button_Carry UButton
 ---@field Button_Close UButton
----@field Button_Raw UButton
+---@field Button_OriginalTreasure UButton
 ---@field Button_Return UButton
 ---@field Button_Treasure UButton
 ---@field CanvasPanel_Detail UCanvasPanel
----@field CanvasPanel_Raw UCanvasPanel
----@field CanvasPanel_RawEmpty UCanvasPanel
+---@field CanvasPanel_OriginalTreasure UCanvasPanel
+---@field CanvasPanel_OriginalTreasureEmpty UCanvasPanel
 ---@field CanvasPanel_Treasure UCanvasPanel
 ---@field CanvasPanel_TreasureEmpty UCanvasPanel
----@field Grid_Raw UUniformGridPanel
+---@field Grid_OriginalTreasure UUniformGridPanel
 ---@field Grid_Treasure UUniformGridPanel
 ---@field Image_Accent UImage
 ---@field Image_DetailFrame UImage
@@ -20,14 +20,14 @@
 ---@field Image_PopupBody UImage
 ---@field Image_PopupEdge UImage
 ---@field Image_PopupLine UImage
----@field Image_RawLeft UImage
----@field Image_RawRight UImage
----@field Image_RawSelected UImage
+---@field Image_OriginalTreasureLeft UImage
+---@field Image_OriginalTreasureRight UImage
+---@field Image_OriginalTreasureSelected UImage
 ---@field Image_TreasureLeft UImage
 ---@field Image_TreasureRight UImage
 ---@field Image_TreasureSelected UImage
 ---@field Image_Well UImage
----@field ScrollBox_Raw UScrollBox
+---@field ScrollBox_OriginalTreasure UScrollBox
 ---@field ScrollBox_Treasure UScrollBox
 ---@field TextBlock_Carry UTextBlock
 ---@field TextBlock_DetailMissing UTextBlock
@@ -37,13 +37,13 @@
 --Edit Below--
 local BPWidget_TreasureBag = {}
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
-local TreasureTablePath = "Asset/Data/Table/YX_TreasureTable.YX_TreasureTable"
+local TreasureTablePath = GameData.TreasureTablePath
 local ItemClassPath = "Asset/UI/BPWidget_TreasureBagItem.BPWidget_TreasureBagItem_C"
 local Columns = 5
 
 function BPWidget_TreasureBag:Construct()
     if UGCGameSystem.IsServer() then return end
-    self.Button_Raw.OnClicked:Add(self.ShowRaw, self)
+    self.Button_OriginalTreasure.OnClicked:Add(self.ShowOriginalTreasure, self)
     self.Button_Treasure.OnClicked:Add(self.ShowTreasure, self)
     self.Button_Close.OnClicked:Add(self.CloseBag, self)
     self.Button_Cancel.OnClicked:Add(self.HideDetail, self)
@@ -57,21 +57,21 @@ function BPWidget_TreasureBag:OnOpen()
     if not UE.IsValid(PC) then return end
     self:OnClose()
     self.OriginalTreasureBagChanged = PC:GetOriginalTreasureBagChanged()
-    self.OriginalTreasureBagChanged:Add(self.RefreshRawBag, self)
-    self:RefreshRawBag(PC.OriginalTreasureBag)
-    self:ShowRaw()
+    self.OriginalTreasureBagChanged:Add(self.RefreshOriginalTreasureBag, self)
+    self:RefreshOriginalTreasureBag(PC.OriginalTreasureBag)
+    self:ShowOriginalTreasure()
 end
 
 function BPWidget_TreasureBag:OnClose()
     if UGCGameSystem.IsServer() then return end
     self:HideDetail()
     if self.OriginalTreasureBagChanged then
-        self.OriginalTreasureBagChanged:Remove(self.RefreshRawBag, self)
+        self.OriginalTreasureBagChanged:Remove(self.RefreshOriginalTreasureBag, self)
         self.OriginalTreasureBagChanged = nil
     end
 end
 
-function BPWidget_TreasureBag:RefreshRawBag(Items)
+function BPWidget_TreasureBag:RefreshOriginalTreasureBag(Items)
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     self:ClearItems(true)
     for Position, Item in ipairs(Items or {}) do
@@ -82,7 +82,7 @@ end
 function BPWidget_TreasureBag:Destruct()
     if UGCGameSystem.IsServer() then return end
     self:OnClose()
-    self.Button_Raw.OnClicked:Remove(self.ShowRaw, self)
+    self.Button_OriginalTreasure.OnClicked:Remove(self.ShowOriginalTreasure, self)
     self.Button_Treasure.OnClicked:Remove(self.ShowTreasure, self)
     self.Button_Close.OnClicked:Remove(self.CloseBag, self)
     self.Button_Cancel.OnClicked:Remove(self.HideDetail, self)
@@ -94,17 +94,17 @@ function BPWidget_TreasureBag:HideDetail()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     self.Selection = nil
     self.CanvasPanel_Detail:SetVisibility(ESlateVisibility.Collapsed)
-    self.Grid_Raw:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
+    self.Grid_OriginalTreasure:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
     self.Grid_Treasure:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
 end
 
-function BPWidget_TreasureBag:ShowDetail(Data, Config, Position)
+function BPWidget_TreasureBag:ShowDetail(Data, Config, Position, Icon)
     if UGCGameSystem.IsServer() then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
     if not UE.IsValid(PC) then return end
     local V = ESlateVisibility
-    local bHasIcon = UE.IsValid(Config.Image)
-    if bHasIcon then self.Image_DetailIcon:SetBrushFromTexture(Config.Image, false) end
+    local bHasIcon = UE.IsValid(Icon)
+    if bHasIcon then self.Image_DetailIcon:SetBrushFromTexture(Icon, false) end
     self.Image_DetailIcon:SetVisibility(bHasIcon and V.HitTestInvisible or V.Collapsed)
     self.TextBlock_DetailMissing:SetVisibility(bHasIcon and V.Collapsed or V.HitTestInvisible)
     self.TextBlock_DetailName:SetText(Config.Name)
@@ -117,7 +117,7 @@ function BPWidget_TreasureBag:ShowDetail(Data, Config, Position)
     local Info = Position and string.format("缩放 ×%.2f", Data.Scale) or "该物品暂不可抱起"
     self.TextBlock_DetailScale:SetText(Info)
     -- 弹窗在上层时，底下的滚动列表不能再收到物品点击。
-    self.Grid_Raw:SetVisibility(V.HitTestInvisible)
+    self.Grid_OriginalTreasure:SetVisibility(V.HitTestInvisible)
     self.Grid_Treasure:SetVisibility(V.HitTestInvisible)
     self.CanvasPanel_Detail:SetVisibility(V.SelfHitTestInvisible)
 end
@@ -150,7 +150,7 @@ function BPWidget_TreasureBag:RequestCarry(Position, Data, bReturn)
     self:CloseBag()
 end
 
-function BPWidget_TreasureBag:ShowRaw()
+function BPWidget_TreasureBag:ShowOriginalTreasure()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     self:SelectTab(true)
 end
@@ -160,19 +160,19 @@ function BPWidget_TreasureBag:ShowTreasure()
     self:SelectTab(false)
 end
 
-function BPWidget_TreasureBag:SelectTab(bRaw)
+function BPWidget_TreasureBag:SelectTab(bOriginalTreasure)
     if UGCGameSystem.IsServer() then return end
     self:HideDetail()
     local V = ESlateVisibility
-    self.CanvasPanel_Raw:SetVisibility(bRaw and V.SelfHitTestInvisible or V.Collapsed)
-    self.CanvasPanel_Treasure:SetVisibility(bRaw and V.Collapsed or V.SelfHitTestInvisible)
-    self.Image_RawSelected:SetVisibility(bRaw and V.HitTestInvisible or V.Collapsed)
-    self.Image_TreasureSelected:SetVisibility(bRaw and V.Collapsed or V.HitTestInvisible)
+    self.CanvasPanel_OriginalTreasure:SetVisibility(bOriginalTreasure and V.SelfHitTestInvisible or V.Collapsed)
+    self.CanvasPanel_Treasure:SetVisibility(bOriginalTreasure and V.Collapsed or V.SelfHitTestInvisible)
+    self.Image_OriginalTreasureSelected:SetVisibility(bOriginalTreasure and V.HitTestInvisible or V.Collapsed)
+    self.Image_TreasureSelected:SetVisibility(bOriginalTreasure and V.Collapsed or V.HitTestInvisible)
     self:RefreshEmptyState()
 end
 
--- 两类物品共用同一套数据。默认添加到 Grid_Treasure，传 true 添加到 Grid_Raw。
-function BPWidget_TreasureBag:AddItem(Data, bRaw, BagSlot)
+-- 两类物品共用同一套数据。默认添加到 Grid_Treasure，传 true 添加到 Grid_OriginalTreasure。
+function BPWidget_TreasureBag:AddItem(Data, bOriginalTreasure, BagSlot)
     if UGCGameSystem.IsServer() then return end
     local TypeID = type(Data) == "table" and tonumber(Data.TypeID) or tonumber(Data)
     local Index = GameData.GetTreasureIndex(TreasureTablePath)
@@ -193,21 +193,23 @@ function BPWidget_TreasureBag:AddItem(Data, bRaw, BagSlot)
     end
     local Item = UserWidget.NewWidgetObjectBP(PC, self.ItemClass)
     if not UE.IsValid(Item) then return end
-    local Grid = bRaw and self.Grid_Raw or self.Grid_Treasure
+    local Grid = bOriginalTreasure and self.Grid_OriginalTreasure or self.Grid_Treasure
     local Position = Grid:GetChildrenCount()
     local Slot = Grid:AddChildToUniformGrid(Item)
     if not Slot then return end
     Slot:SetRow(math.floor(Position / Columns))
     Slot:SetColumn(Position % Columns)
-    Item:SetItem(type(Data) == "table" and Data or { TypeID = TypeID }, Config, self, BagSlot)
+    local Entry = type(Data) == "table" and Data or { TypeID = TypeID }
+    local Appearance = GameData.TreasureAppearanceIndex(Config, bOriginalTreasure, Entry.Hidden)
+    Item:SetItem(Entry, Config, self, BagSlot, GameData.TreasureArrayItem(Config.Image, Appearance))
     self:RefreshEmptyState()
     return Item
 end
 
-function BPWidget_TreasureBag:ClearItems(bRaw)
+function BPWidget_TreasureBag:ClearItems(bOriginalTreasure)
     if UGCGameSystem.IsServer() then return end
     self:HideDetail()
-    local Grid = bRaw and self.Grid_Raw or self.Grid_Treasure
+    local Grid = bOriginalTreasure and self.Grid_OriginalTreasure or self.Grid_Treasure
     Grid:ClearChildren()
     self:RefreshEmptyState()
 end
@@ -216,7 +218,7 @@ end
 function BPWidget_TreasureBag:RefreshEmptyState()
     if UGCGameSystem.IsServer() then return end
     local V = ESlateVisibility
-    self.CanvasPanel_RawEmpty:SetVisibility(self.Grid_Raw:GetChildrenCount() == 0
+    self.CanvasPanel_OriginalTreasureEmpty:SetVisibility(self.Grid_OriginalTreasure:GetChildrenCount() == 0
         and V.HitTestInvisible or V.Collapsed)
     self.CanvasPanel_TreasureEmpty:SetVisibility(self.Grid_Treasure:GetChildrenCount() == 0
         and V.HitTestInvisible or V.Collapsed)

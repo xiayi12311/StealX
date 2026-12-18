@@ -20,21 +20,22 @@ end
 function BPWidget_TreasureBagItem:OpenDetail()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     if UE.IsValid(self.Bag) then
-        self.Bag:ShowDetail(self.ItemData, self.Config, self.BagSlot)
+        self.Bag:ShowDetail(self.ItemData, self.Config, self.BagSlot, self.ItemIcon)
     end
 end
 
-function BPWidget_TreasureBagItem:SetItem(Data, Config, Bag, BagSlot)
+function BPWidget_TreasureBagItem:SetItem(Data, Config, Bag, BagSlot, Icon)
     if UGCGameSystem.IsServer() then return end
     self.Bag = Bag
     self.BagSlot = BagSlot
     self.Config = Config
     self.ItemData = Data
+    self.ItemIcon = Icon
     self.TextBlock_Name:SetText(Config.Name)
     local V = ESlateVisibility
-    local bHasIcon = UE.IsValid(Config.Image)
+    local bHasIcon = UE.IsValid(Icon)
     if bHasIcon then
-        self.Image_Icon:SetBrushFromTexture(Config.Image, false)
+        self.Image_Icon:SetBrushFromTexture(Icon, false)
     end
     self.Image_Icon:SetVisibility(bHasIcon and V.HitTestInvisible or V.Collapsed)
     self.TextBlock_Placeholder:SetVisibility(bHasIcon and V.Collapsed or V.HitTestInvisible)

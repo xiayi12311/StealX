@@ -30,10 +30,10 @@ BP_OriginalTreasure_Base.STATE_HATCHED = 3
 BP_OriginalTreasure_Base.STATE_SHOWCASE = 4
 
 -- 宝物表和尺寸表路径
-BP_OriginalTreasure_Base.TreasureTablePath = 'Asset/Data/Table/YX_TreasureTable.YX_TreasureTable'
+BP_OriginalTreasure_Base.TreasureTablePath = GameData.TreasureTablePath
 BP_OriginalTreasure_Base.TreasureSizeTablePath = 'Asset/Data/Table/YX_TreasureSizeTable.YX_TreasureSizeTable'
 
--- 宝物的类（固定这一个）：外观网格不在代码里配，由宝物表 TreasurePath 按原始宝物类型指定
+-- 宝物的类（固定这一个）：沿用原始宝物的网格，鉴定后切换材质
 -- 改宝物蓝图位置时同步改这里
 BP_OriginalTreasure_Base.TreasureClassPath = 'Asset/Blueprint/YXBlueprint/Treasure/BP_Treasure_Base.BP_Treasure_Base_C'
 
@@ -91,16 +91,12 @@ BP_OriginalTreasure_Base.ClientIncubateRemain = nil
 -- 鉴定进度标牌当前是否可见（仅客户端；用于幂等，避免每帧重复设置组件可见性）
 BP_OriginalTreasure_Base.bProgressWidgetVisible = nil
 
--- 原始宝物的静态网格路径（来自宝物表 MeshPath）：换网格本身不参与网络复制，
--- 所以路径走复制属性，服务端写入后客户端在 OnRep_OriginalTreasureMeshPath 里各自设置一次
-BP_OriginalTreasure_Base.OriginalTreasureMeshPath = ""
+-- 鉴定前只复制类型，Hidden 仅保留在服务端。
+BP_OriginalTreasure_Base.OriginalTreasureAppearanceTypeID = 0
 
 -- 原始宝物的外观缩放（由服务端从尺寸表抽取，XYZ 统一）：Actor 缩放同样不参与网络复制，
 -- 数值走复制属性，客户端在 OnRep_OriginalTreasureScale 里各自应用
 BP_OriginalTreasure_Base.OriginalTreasureScale = 1
-
--- 网格缓存：路径 -> UStaticMesh，同一路径只 LoadObject 一次
-BP_OriginalTreasure_Base.MeshCache = {}
 
 --- 引擎回调：服务端读宝物表配置并置为 Free 状态；客户端补一次网格与缩放（初始复制不一定触发 OnRep）
 --- 执行端：双端可用
@@ -181,13 +177,13 @@ end
 --- 执行端：双端可用（引擎在类注册时调用）
 ---@return string 复制属性名列表
 function BP_OriginalTreasure_Base:GetReplicatedProperties()
-    return "OriginalTreasureState", "IncubateTime", "HolderKey", "OriginalTreasureMeshPath", "OriginalTreasureScale", "IncubateOwnerKey", "ShakeSeq", "bShowcaseActive"
+    return "OriginalTreasureState", "IncubateTime", "HolderKey", "OriginalTreasureAppearanceTypeID", "OriginalTreasureScale", "IncubateOwnerKey", "ShakeSeq", "bShowcaseActive"
 end
 
 -- ⭐ 表数据 ⭐
 --- 新生成时随机尺寸，背包取出时恢复存档尺寸。
 --- 执行端：仅服务端
-function BP_OriginalTreasure_Base:LoadConfig(SavedScale, TypeID)
+function BP_OriginalTreasure_Base:LoadConfig(SavedScale, TypeID, SavedHidden)
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -202,9 +198,16 @@ function BP_OriginalTreasure_Base:LoadConfig(SavedScale, TypeID)
     end
 
     -- 换抱时先确认新模型可用，失败则保留旧物品的类型、模型和大小。
-    local bApplied = self:SetOriginalTreasureMeshPath(Config.MeshPath)
+    local bApplied = self:ApplyOriginalTreasureMesh(Config)
     if SavedScale and not bApplied then return false end
     self.TypeID = TypeID
+    self.OriginalTreasureAppearanceTypeID = TypeID
+    -- 取出和换抱时沿用服务端背包中的款式。
+    if SavedScale then
+        self.Hidden = SavedHidden
+    else
+        self.Hidden = GameData.HasHiddenTreasure(Config) and UGCMathUtility.RandomFloat() < 0.1 and 1 or 0
+    end
     self.Config = Config
     self:SetOriginalTreasureScale(SavedScale or self:RollTreasureScale())
     return true
@@ -229,91 +232,22 @@ end
 --- 原始宝物的 BeginPlay 早于外部对 TypeID 的赋值，光靠 BeginPlay 里的 LoadConfig 读不到配置
 --- 执行端：仅服务端
 ---@param TypeID number 原始宝物类型 ID（宝物表的 TypeID / ID）
-function BP_OriginalTreasure_Base:InitOriginalTreasureType(TypeID, SavedScale)
+function BP_OriginalTreasure_Base:InitOriginalTreasureType(TypeID, SavedScale, SavedHidden)
     if not UGCGameSystem.IsServer() then
         return
     end
 
-    return self:LoadConfig(SavedScale, TypeID)
+    return self:LoadConfig(SavedScale, TypeID, SavedHidden)
 end
 
--- ⭐ 外观：按宝物表 MeshPath 换静态网格 ⭐
---- 换网格（SetStaticMesh）不参与网络复制，所以路径本身走复制属性 OriginalTreasureMeshPath：
---- 服务端写路径并先在本端换好，客户端收到后在 OnRep_OriginalTreasureMeshPath 里各自换一次
---- 规范化资源路径：表里可以直接粘编辑器复制出来的引用文本，三种写法都支持
----   1) UGCGameSystem.GetUGCResourcesFullPath('Asset/Mesh/Aote/aoteman_0.aoteman_0')
----   2) '/Game/Arts_Timeliness/CG007_GZchick/Blueprints/eggstaticmesh.eggstaticmesh'
----   3) Asset/Mesh/Aote/aoteman_0.aoteman_0（项目习惯的相对路径）
---- 带引号的一律先取出引号内的路径本体（顺带兼容 Blueprint'/Game/...' 这类带类名前缀的复制引用），
---- 再按是否以 / 开头区分：/Game/... 是和平精英目录资源、原样使用；其余按本工程资源补前缀
---- 仅在服务端写入同步属性前规范化一次。
----@param Path string|nil 表里填的原始路径
----@return string|nil 规范化后的完整路径，空/无效返回 nil
-function BP_OriginalTreasure_Base.NormalizeAssetPath(Path)
-    if not UGCGameSystem.IsServer() then return nil end
-    if Path == nil then
-        return nil
+function BP_OriginalTreasure_Base:ApplyOriginalTreasureMesh(Config)
+    if not Config then
+        if (tonumber(self.OriginalTreasureAppearanceTypeID) or 0) <= 0 then return false end
+        local Index = GameData.GetTreasureIndex(self.TreasureTablePath)
+        Config = Index and Index.ByType[self.OriginalTreasureAppearanceTypeID]
     end
-
-    -- 去掉首尾空白（复制粘贴经常带空格）
-    local P = string.gsub(tostring(Path), "^%s*(.-)%s*$", "%1")
-
-    -- 复制引用文本：取引号里的路径本体，丢掉外面的表达式外壳或类名前缀
-    local Quoted = string.match(P, "['\"]([^'\"]+)['\"]")
-    if Quoted ~= nil then
-        P = string.gsub(Quoted, "^%s*(.-)%s*$", "%1")
-    end
-
-    if P == "" or P == "None" then
-        return nil
-    end
-
-    if string.sub(P, 1, 1) ~= "/" then
-        P = UGCGameSystem.GetUGCResourcesFullPath(P)
-    end
-
-    return P
-end
-
---- 写入原始宝物的网格路径并立即在本端换好；表里没配则什么都不做（保持蓝图默认网格）
---- 执行端：仅服务端
----@param MeshPath string|nil 宝物表 MeshPath
----@return boolean 换网格成功为 true
-function BP_OriginalTreasure_Base:SetOriginalTreasureMeshPath(MeshPath)
-    if not UGCGameSystem.IsServer() then
-        return false
-    end
-
-    local Path = BP_OriginalTreasure_Base.NormalizeAssetPath(MeshPath)
-    if Path == nil then
-        return false
-    end
-
-    if not self:ApplyOriginalTreasureMesh(Path) then return false end
-    self.OriginalTreasureMeshPath = Path
-    return true
-end
-
---- 换网格（服务端/客户端都会调用）：同一路径只加载一次，换完做枢轴校正
---- 执行端：双端可用
----@return boolean 换网格成功为 true
-function BP_OriginalTreasure_Base:ApplyOriginalTreasureMesh(Path)
-    Path = Path or self.OriginalTreasureMeshPath
-    if self.StaticMesh == nil or not Path or Path == "" then
-        return false
-    end
-
-    local Mesh = BP_OriginalTreasure_Base.MeshCache[Path]
-    if Mesh == nil then
-        Mesh = UGCObjectUtility.LoadObject(Path)
-        if not UGCObjectUtility.IsObjectValid(Mesh) then
-            ugcprint("[BP_OriginalTreasure_Base] 加载原始宝物网格失败: " .. Path)
-            return false
-        end
-        BP_OriginalTreasure_Base.MeshCache[Path] = Mesh
-    end
-
-    self.StaticMesh:SetStaticMesh(Mesh)
+    local Mesh = GameData.ApplyTreasureAppearance(self.StaticMesh, Config, true)
+    if not Mesh then return false end
     self:AlignMeshToPivot(Mesh)
     return true
 end
@@ -344,9 +278,9 @@ function BP_OriginalTreasure_Base:AlignMeshToPivot(Mesh)
     return true
 end
 
---- 网格路径同步过来后换网格
+--- 类型同步后应用原始外观
 --- 执行端：仅客户端（复制属性回调）
-function BP_OriginalTreasure_Base:OnRep_OriginalTreasureMeshPath()
+function BP_OriginalTreasure_Base:OnRep_OriginalTreasureAppearanceTypeID()
     if UGCGameSystem.IsServer() then return end
     self:ApplyOriginalTreasureMesh()
     self:ApplyOriginalTreasureScale()
@@ -1010,7 +944,7 @@ function BP_OriginalTreasure_Base:GetTreasureClass()
     return self.TreasureClass
 end
 
---- 生成宝物（类固定为 TreasureClassPath，外观网格取宝物表 TreasurePath），并写入归属 OwnerKey
+--- 生成宝物（类固定为 TreasureClassPath，沿用原始网格），并写入归属 OwnerKey
 --- 网格换不上不影响生成：宝物蓝图自带默认网格，先保证原始宝物能被兑现
 --- 执行端：仅服务端
 ---@return AActor|nil 生成的宝物，失败返回 nil
@@ -1053,15 +987,7 @@ function BP_OriginalTreasure_Base:SpawnTreasure()
         Treasure:SetTreasureScale(Scale)
     end
 
-    -- 外观：按宝物表 TreasurePath 换网格（路径本身走宝物的复制属性，客户端各自应用）
-    local TreasurePath = self.Config.TreasurePath
-    if Treasure.SetTreasureMeshPath ~= nil then
-        if TreasurePath == nil or tostring(TreasurePath) == "" then
-            ugcprint("[BP_OriginalTreasure_Base] 宝物表 TreasurePath 未配置，宝物保持蓝图默认网格 TypeID=" .. tostring(self.TypeID))
-        else
-            Treasure:SetTreasureMeshPath(TreasurePath)
-        end
-    end
+    Treasure:SetTreasureAppearance(self.TypeID, self.Hidden)
 
     -- 记下来：后面「收入展馆」要把它交到玩家手里抱着
     self.HatchedTreasure = Treasure

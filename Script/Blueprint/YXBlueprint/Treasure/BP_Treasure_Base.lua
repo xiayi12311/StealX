@@ -2,17 +2,15 @@
 ---@field StaticMesh UStaticMeshComponent
 ---@field DefaultSceneRoot USceneComponent
 --Edit Below--
--- 鉴定后生成的宝物：类固定就是本蓝图，外观网格在生成时由外部（宝物表 TreasurePath）指定。
--- 换网格（SetStaticMesh）不参与网络复制，所以路径本身走复制属性 TreasureMeshPath：
--- 服务端写入路径并在本端先换好，客户端在 OnRep_TreasureMeshPath 里各自换一次。
 local BP_Treasure_Base = {}
+local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 
 -- 归属玩家 Key（鉴定者，0 = 未知）：仅服务端写入，不参与复制
 BP_Treasure_Base.OwnerKey = 0
 BP_Treasure_Base.CoinsPerSecond = 0
 
--- 外观网格路径（复制属性）
-BP_Treasure_Base.TreasureMeshPath = ""
+-- 鉴定后才一起公开类型和款式。
+BP_Treasure_Base.TreasureAppearance = {}
 
 -- 外观缩放（继承原始宝物的随机尺寸，XYZ 统一）：Actor 缩放不参与网络复制，
 -- 数值走复制属性，客户端在 OnRep_TreasureScale 里各自应用
@@ -32,9 +30,6 @@ BP_Treasure_Base.CarryOffsetZ = 100
 
 -- 展台名称仅用于核对复制后的附着目标，空串表示未陈列。
 BP_Treasure_Base.DisplayTableName = ""
-
--- 网格缓存：路径 -> UStaticMesh，同一路径只 LoadObject 一次
-BP_Treasure_Base.MeshCache = {}
 
 local CoinItemID = 8310002
 local SettlementSeconds = 5
@@ -83,14 +78,12 @@ function BP_Treasure_Base:OnRep_IncomeTextData()
     if self.IncomeTextChanged then self.IncomeTextChanged:Broadcast(self.IncomeTextData) end
 end
 
---- 引擎回调：按已同步过来的路径补一次网格（客户端初始复制不一定触发 OnRep，这里兜底）
+--- 引擎回调：按已同步的款式补一次外观（客户端初始复制不一定触发 OnRep，这里兜底）
 --- 执行端：双端可用
 function BP_Treasure_Base:ReceiveBeginPlay()
     BP_Treasure_Base.SuperClass.ReceiveBeginPlay(self)
 
-    if self.TreasureMeshPath ~= nil and tostring(self.TreasureMeshPath) ~= "" then
-        self:ApplyTreasureMesh(self.TreasureMeshPath)
-    end
+    self:ApplyTreasureAppearance()
 
     -- 缩放同理：初始复制不一定触发 OnRep，这里按已同步的值补一次
     self:RefreshPresentation()
@@ -126,7 +119,7 @@ end
 --- 执行端：双端可用（引擎在类注册时调用）
 ---@return string 复制属性名列表
 function BP_Treasure_Base:GetReplicatedProperties()
-    return "TreasureMeshPath", "TreasureScale", "TreasureState", "HolderKey",
+    return "TreasureAppearance", "TreasureScale", "TreasureState", "HolderKey",
         "DisplayTableName", "IncomeTextData"
 end
 
@@ -136,114 +129,23 @@ function BP_Treasure_Base:GetAvailableServerRPCs()
     return
 end
 
--- ⭐ 外观：按外部传入的路径换静态网格 ⭐
--- 宝物表里的路径可能是三种写法，统一在这里规范化：
---   1) '/Game/Arts_Timeliness/.../CG013_2th_chicken_01.CG013_2th_chicken_01'（编辑器复制出来的引用，带引号）
---   2) /Game/...（和平精英目录资源，原样使用）
---   3) Asset/Mesh/X/X.X（项目习惯的相对路径，补工程前缀）
-
--- 宝物表旧路径修正：宝物网格已从 Asset/Mesh/Ding 迁到 Asset/Art/Treasure/Ding（对象名大小写也不同），
--- 表里仍写旧路径时按映射改到现有资源；宝物表更新后可删掉这张表
-local LegacyAssetPathMap = {
-    ["Asset/Mesh/Ding/DIng_2.Ding_2"] = "Asset/Art/Treasure/Ding/Ding_2.Ding_2",
-    ["Asset/Mesh/Ding/Ding_original.Ding_original"] = "Asset/Art/Treasure/Ding/Ding_original.Ding_original",
-}
-
---- 规范化资源路径
---- 执行端：双端可用（服务端写入与客户端应用都走这里）
----@param Path string|nil 表里填的原始路径
----@return string|nil 规范化后的完整路径，空/无效返回 nil
-local function NormalizeAssetPath(Path)
-    if Path == nil then
-        return nil
-    end
-
-    -- 去掉首尾空白（复制粘贴经常带空格）
-    local P = string.gsub(tostring(Path), "^%s*(.-)%s*$", "%1")
-
-    -- 复制引用文本：取引号里的路径本体，丢掉外面的表达式外壳或类名前缀
-    local Quoted = string.match(P, "['\"]([^'\"]+)['\"]")
-    if Quoted ~= nil then
-        P = string.gsub(Quoted, "^%s*(.-)%s*$", "%1")
-    end
-
-    if P == "" or P == "None" then
-        return nil
-    end
-
-    -- 旧目录/旧大小写的路径改到现有资源路径（相对与绝对写法都兼容）
-    local NewPath = LegacyAssetPathMap[P]
-    if NewPath == nil then
-        for OldPath, MappedPath in pairs(LegacyAssetPathMap) do
-            local Suffix = "/" .. OldPath
-            if string.sub(P, -#Suffix) == Suffix then
-                NewPath = MappedPath
-                break
-            end
-        end
-    end
-    if NewPath ~= nil then
-        P = NewPath
-    end
-
-    if string.sub(P, 1, 1) ~= "/" then
-        P = UGCGameSystem.GetUGCResourcesFullPath(P)
-    end
-
-    return P
+function BP_Treasure_Base:SetTreasureAppearance(TypeID, Hidden)
+    if not UGCGameSystem.IsServer() then return end
+    self.TreasureAppearance = { TypeID = TypeID, Hidden = Hidden }
+    self:ApplyTreasureAppearance()
 end
 
---- 写入外观网格路径并立即在本端换好；路径无效则什么都不做（保持蓝图默认网格）
---- 执行端：仅服务端
----@param MeshPath string|nil 网格资源路径
----@return boolean 换网格成功为 true
-function BP_Treasure_Base:SetTreasureMeshPath(MeshPath)
-    if not UGCGameSystem.IsServer() then
-        return false
-    end
-
-    local Path = NormalizeAssetPath(MeshPath)
-    if Path == nil then
-        return false
-    end
-
-    self.TreasureMeshPath = Path
-    return self:ApplyTreasureMesh(Path)
+function BP_Treasure_Base:ApplyTreasureAppearance()
+    local Data = self.TreasureAppearance
+    if not Data or not Data.TypeID then return end
+    local Index = GameData.GetTreasureIndex(GameData.TreasureTablePath)
+    local Config = Index and Index.ByType[Data.TypeID]
+    GameData.ApplyTreasureAppearance(self.StaticMesh, Config, false, Data.Hidden)
 end
 
---- 换网格（服务端/客户端都会调用）：同一路径只加载一次，失败不再重试
---- 执行端：双端可用
----@param MeshPath string|nil 网格资源路径
----@return boolean 换网格成功为 true
-function BP_Treasure_Base:ApplyTreasureMesh(MeshPath)
-    if self.StaticMesh == nil then
-        return false
-    end
-
-    local Path = NormalizeAssetPath(MeshPath)
-    if Path == nil then
-        return false
-    end
-
-    local Mesh = BP_Treasure_Base.MeshCache[Path]
-    if Mesh == nil then
-        Mesh = UGCObjectUtility.LoadObject(Path)
-        if not UGCObjectUtility.IsObjectValid(Mesh) then
-            ugcprint("[BP_Treasure_Base] 加载宝物网格失败: " .. Path)
-            return false
-        end
-        BP_Treasure_Base.MeshCache[Path] = Mesh
-    end
-
-    self.StaticMesh:SetStaticMesh(Mesh)
-    return true
-end
-
---- 网格路径同步过来后换网格
---- 执行端：仅客户端（复制属性回调）
-function BP_Treasure_Base:OnRep_TreasureMeshPath()
+function BP_Treasure_Base:OnRep_TreasureAppearance()
     if UGCGameSystem.IsServer() then return end
-    self:ApplyTreasureMesh(self.TreasureMeshPath)
+    self:ApplyTreasureAppearance()
     self:RefreshPresentation()
 end
 

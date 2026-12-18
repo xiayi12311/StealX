@@ -21,10 +21,10 @@ function BP_Area_Lobby:OnPlayerEnter(PlayerKey)
     if not UE.IsValid(PC) or not UE.IsValid(PC.YXOriginalTreasureComponent) then return end
     local OriginalTreasure = PC.YXOriginalTreasureComponent:FindMyHeldOriginalTreasure()
     if not UE.IsValid(OriginalTreasure) then return end
-    self:TryStoreRawTreasure(UGCGameSystem.GetPlayerPawnByPlayerController(PC), OriginalTreasure)
+    self:TryStoreOriginalTreasure(UGCGameSystem.GetPlayerPawnByPlayerController(PC), OriginalTreasure)
 end
 
-function BP_Area_Lobby:TryStoreRawTreasure(Pawn, OriginalTreasure)
+function BP_Area_Lobby:TryStoreOriginalTreasure(Pawn, OriginalTreasure)
     if not UGCGameSystem.IsServer() then return end
     if not UE.IsValid(Pawn) or not UE.IsValid(OriginalTreasure) or OriginalTreasure.bStoredInBag or OriginalTreasure.bStoringInBag
         or not OriginalTreasure:IsHeld() or OriginalTreasure:GetAttachParentActor() ~= Pawn then return end
@@ -34,12 +34,12 @@ function BP_Area_Lobby:TryStoreRawTreasure(Pawn, OriginalTreasure)
     if OriginalTreasure.BagSlot then return end
     if not State.bArchiveInited then
         -- 读档完成后仍在大厅且仍持有这一件才补交。
-        State.PendingRawTreasure = { Lobby = self, Pawn = Pawn, OriginalTreasure = OriginalTreasure }
+        State.PendingOriginalTreasure = { Lobby = self, Pawn = Pawn, OriginalTreasure = OriginalTreasure }
         return
     end
 
     OriginalTreasure.bStoringInBag = true
-    local bSaved = State:StoreRawTreasure(OriginalTreasure)
+    local bSaved = State:StoreOriginalTreasure(OriginalTreasure)
     OriginalTreasure.bStoringInBag = nil
     if bSaved then
         OriginalTreasure:SetHolderKey(0)

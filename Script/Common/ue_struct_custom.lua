@@ -6,6 +6,11 @@
 ---@field  int32
 ---@field  FString
 
+---@class YX_SdfStrengthStruct
+---@field  FString
+---@field  int32
+---@field  float
+
 ---@class ST_SdfBrushMultiplierRow
 ---@field  float
 ---@field  float
@@ -27,6 +32,21 @@
 ---@class ST_WorldGuidePoint
 ---@field  bool
 ---@field  FVector
+
+---@class YX_TreasureStruct
+---@field TypeID int32
+---@field Name FString
+---@field Quality int32
+---@field Desc FString
+---@field AuthenticateTime int32
+---@field  int32
+---@field IndexSpeedReward int32
+---@field IndexCoinsReward int32
+---@field DropWeight int32
+---@field AreaID int32
+---@field MeshPath FString
+---@field TexturePath FString[]
+---@field Image UTexture2D[]
 
 ---@class YX_Area
 ---@field ID int32
@@ -58,11 +78,6 @@
 ---@class YX_Resource
 ---@field Resource table<FString,YX_ResourceRow>
 
----@class YX_RopeSpeedStruct
----@field  int32
----@field  float
----@field  float
-
 ---@class YX_RunningMachineStruct
 ---@field ID int32
 ---@field Name FString
@@ -91,19 +106,5 @@
 ---@field MaxSize float
 ---@field MinSize float
 ---@field Weight float
-
----@class YX_TreasureStruct
----@field TypeID int32
----@field Name FString
----@field Quality int32
----@field Desc FString
----@field AuthenticateTime int32
----@field  int32
----@field IndexSpeedReward int32
----@field IndexCoinsReward int32
----@field DropWeight int32
----@field AreaID int32
----@field MeshPath FString
----@field TreasurePath FString
----@field Image UTexture2D
+---@field MoveSpeedMultiplier float
 

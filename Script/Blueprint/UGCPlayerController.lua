@@ -102,7 +102,7 @@ function UGCPlayerController:ReceiveBeginPlay()
             function(...) self:OnBackpackGamePartLoaded(...) end)
         local State = UGCGameSystem.GetPlayerStateByPlayerController(self)
         if UE.IsValid(State) and State.bArchiveInited then
-            self.OriginalTreasureBag = State.OriginalTreasureBag
+            self.OriginalTreasureBag = State:GetPublicOriginalTreasures()
         end
         NewGuide.Register(State,false,self)
         self.GuardianArrowState = 0
@@ -762,7 +762,7 @@ function UGCPlayerController:GM_DumpTreasureTable()
     local RowCount = 0
     for RowName, Row in pairs(TableData) do
         RowCount = RowCount + 1
-        ugcprint(string.format("[GM][宝物表] 行=%s AreaID=%s TypeID=%s DropWeight=%s Quality=%s AuthenticateTime=%s Name=%s TreasurePath=%s",
+        ugcprint(string.format("[GM][宝物表] 行=%s AreaID=%s TypeID=%s DropWeight=%s Quality=%s AuthenticateTime=%s Name=%s MeshPath=%s",
             tostring(RowName),
             tostring(Row.AreaID),
             tostring(Row.TypeID or Row.ID),
@@ -770,7 +770,7 @@ function UGCPlayerController:GM_DumpTreasureTable()
             tostring(Row.Quality),
             tostring(Row.AuthenticateTime),
             tostring(Row.Name),
-            tostring(Row.TreasurePath)))
+            tostring(Row.MeshPath)))
     end
 
     ugcprint("[GM] 宝物表行数=" .. RowCount)

@@ -491,7 +491,7 @@ function YXOriginalTreasureComponent:CarryBagTreasure(PC, Position, Entry, bRetu
             return "手持状态已变化，请重试"
         end
         if Held.BagSlot == Position then return end
-        if not Held:InitOriginalTreasureType(Entry.TypeID, Entry.Scale) then return "换抱失败，仍保留原物品" end
+        if not Held:InitOriginalTreasureType(Entry.TypeID, Entry.Scale, Entry.Hidden) then return "换抱失败，仍保留原物品" end
         Held.BagSlot = Position
         PC.HeldOriginalTreasureSlot = Position
         return
@@ -505,7 +505,7 @@ function YXOriginalTreasureComponent:CarryBagTreasure(PC, Position, Entry, bRetu
     local OriginalTreasure = UGCActorComponentUtility.SpawnActor(UGCGameSystem.GetGameState(), Class, Location,
         { Roll = 0, Pitch = 0, Yaw = 0 }, Vector.New(Entry.Scale, Entry.Scale, Entry.Scale), nil)
     if not UE.IsValid(OriginalTreasure) then return "无法生成原始宝物" end
-    if not OriginalTreasure:InitOriginalTreasureType(Entry.TypeID, Entry.Scale) or not OriginalTreasure:PickUpByPawn(Pawn) then
+    if not OriginalTreasure:InitOriginalTreasureType(Entry.TypeID, Entry.Scale, Entry.Hidden) or not OriginalTreasure:PickUpByPawn(Pawn) then
         UGCActorComponentUtility.DestroyActor(OriginalTreasure)
         return "抱起失败，物品仍在背包中"
     end

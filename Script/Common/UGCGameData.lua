@@ -2,6 +2,87 @@ UGCGameData = {}
 -- 同一份宝物表同时供生成点按区域抽取、原始宝物按类型读取。只缓存成功加载的配置。
 local TreasureIndexes = {}
 local SizePools = {}
+local TreasureAssets = {}
+UGCGameData.TreasureTablePath = "Asset/Data/Table/YX_TreasureTable.YX_TreasureTable"
+
+-- 兼容编辑器复制引用、完整路径及工程相对路径。
+function UGCGameData.TreasureAssetPath(Path)
+    if Path == nil then
+        return nil
+    end
+
+    -- 去掉首尾空白（复制粘贴经常带空格）
+    local P = string.gsub(tostring(Path), "^%s*(.-)%s*$", "%1")
+
+    -- 复制引用文本：取引号里的路径本体，丢掉外面的表达式外壳或类名前缀
+    local Quoted = string.match(P, "['\"]([^'\"]+)['\"]")
+    if Quoted ~= nil then
+        P = string.gsub(Quoted, "^%s*(.-)%s*$", "%1")
+    end
+
+    if P == "" or P == "None" then
+        return nil
+    end
+
+    if string.sub(P, 1, 1) ~= "/" then
+        P = UGCGameSystem.GetUGCResourcesFullPath(P)
+    end
+
+    return P
+end
+
+-- 兼容数据表返回的 Lua 数组和引擎 TArray，缺少第三项时不越界。
+function UGCGameData.TreasureArrayItem(Values, Index)
+    if not Values then return nil end
+    if Values.Num and Values.Get then
+        if Index > Values:Num() then return nil end
+        return Values:Get(Index)
+    end
+    return Values[Index]
+end
+
+function UGCGameData.HasHiddenTreasure(Config)
+    local Paths = Config and Config.TexturePath
+    return UGCGameData.TreasureAssetPath(UGCGameData.TreasureArrayItem(Paths, 3)) ~= nil
+end
+
+-- 材质与图标共用同一套下标。
+function UGCGameData.TreasureAppearanceIndex(Config, bOriginalTreasure, Hidden)
+    if bOriginalTreasure then return 1 end
+    if tonumber(Hidden) == 1 and UGCGameData.HasHiddenTreasure(Config) then return 3 end
+    return 2
+end
+
+function UGCGameData.LoadTreasureAsset(Path)
+    if not Path then return end
+    local Asset = TreasureAssets[Path]
+    if not UE.IsValid(Asset) then
+        Asset = UGCObjectUtility.LoadObject(Path)
+        if not UGCObjectUtility.IsObjectValid(Asset) then
+            ugcprint("[UGCGameData] 宝物资源加载失败 Path=" .. Path)
+            return
+        end
+        TreasureAssets[Path] = Asset
+    end
+    return Asset
+end
+
+function UGCGameData.ApplyTreasureAppearance(Component, Config, bOriginalTreasure, Hidden)
+    if not Component or not Config then return end
+    local Path = UGCGameData.TreasureAssetPath(Config.MeshPath)
+    local Mesh = UGCGameData.LoadTreasureAsset(Path)
+    if not Mesh then return end
+    local Index = UGCGameData.TreasureAppearanceIndex(Config, bOriginalTreasure, Hidden)
+    local MaterialPath = UGCGameData.TreasureAssetPath(UGCGameData.TreasureArrayItem(Config.TexturePath, Index))
+    -- 首项与网格相同时使用网格自带材质，清除换抱前的覆盖。
+    local Material
+    if MaterialPath and MaterialPath ~= Path then
+        Material = UGCGameData.LoadTreasureAsset(MaterialPath)
+    end
+    Component:SetStaticMesh(Mesh)
+    Component:SetMaterial(0, Material)
+    return Mesh
+end
 
 function UGCGameData.GetTreasureIndex(Path)
     if TreasureIndexes[Path] then return TreasureIndexes[Path] end
