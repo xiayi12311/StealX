@@ -5,3 +5,6 @@ AGENTS.md
 # 编辑器工作区文件（含本机 workspaceId），不纳入版本管理
 workspace.code-workspace
 .workbuddy/
+
+# 编辑器打包时自动生成的待删除文件清单，不纳入版本管理
+DeleteFiles.txt
