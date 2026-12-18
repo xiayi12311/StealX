@@ -250,7 +250,7 @@ function YX_RPCComponent:C2S_FinishHatchOriginalTreasure(InSenderKey)
     PC.YXOriginalTreasureComponent:TryFinishHatchOriginalTreasure()
 end
 
--- C2S：请求收入展馆（把视角切回角色并在切换结束后销毁展演原始宝物，服务端执行）
+-- C2S：请求收入背包（结束展演并回镜，不自动抱起，服务端执行）
 function YX_RPCComponent:C2S_EndHatchShowcase(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)

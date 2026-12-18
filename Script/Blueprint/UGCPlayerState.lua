@@ -14,6 +14,8 @@ local StrengthRetryInterval = 2
 local StrengthRetryLimit = 3
 
 local OriginalTreasureBagKey = "OriginalTreasureBag"
+local IncubatingKey = "IncubatingTreasures"
+local TreasureBagKey = "TreasureBag"
 UGCPlayerState.PlayerStrength = ""
 UGCPlayerState.StrengthTrainingState = ""
 
@@ -212,6 +214,7 @@ function UGCPlayerState:InitArchiveWhenReady(Elapsed)
     if self:IsArchiveReady() and self:InitArchive() then
         self.bArchiveInited = true
         self:LoadOriginalTreasures()
+        self:LoadAppraisalArchive()
         self:LoadPanelSpeed()
         self:LoadStrength()
         ugcprint("[YXArchive] 存档就绪")
@@ -319,23 +322,163 @@ function UGCPlayerState:LoadOriginalTreasures()
     self:SyncOriginalTreasures()
 end
 
--- 手持期间保留存档，交给鉴定流程时再扣除对应格子。
-function UGCPlayerState:ConsumeBagTreasure(OriginalTreasure)
-    if not UGCGameSystem.IsServer() then return false end
-    if not self.bArchiveInited or not UE.IsValid(OriginalTreasure) or not OriginalTreasure.BagSlot
-        or not OriginalTreasure:IsHeld() or not OriginalTreasure:IsHeldByKey(UGCGameSystem.GetPlayerKeyByPlayerState(self))
-        or OriginalTreasure.BagController ~= UGCGameSystem.GetPlayerControllerByPlayerState(self) then return false end
-    local Entry = self.OriginalTreasureBag and self.OriginalTreasureBag[OriginalTreasure.BagSlot]
-    if not Entry or Entry.TypeID ~= OriginalTreasure.TypeID or Entry.Scale ~= OriginalTreasure.OriginalTreasureScale
-        or Entry.Hidden ~= OriginalTreasure.Hidden then return false end
-    local Items = {}
-    for i, Item in ipairs(self.OriginalTreasureBag) do
-        if i ~= OriginalTreasure.BagSlot then Items[#Items + 1] = Item end
+-- 两组存档都从 TypeID、Scale、Hidden 开始，循环写入一维数组。
+-- IncubatingTreasures 每 7 项一件：再存服务器截止时间（Unix 秒）、相对领地中心的 X/Y/Z。
+-- 到期未点击完成的仍保留在这里。TreasureBag 每 4 项一件：第 4 项为展台 TableID，0 表示收在背包。
+-- Actor、Controller 和运行时 PlayerKey 不入档。相同类型和尺寸的宝物通过各自的记录区分。
+function UGCPlayerState.PackAppraisalItems(Items, bIncubating)
+    local Saved = {}
+    for _, Item in ipairs(Items) do
+        local N = #Saved
+        Saved[N + 1], Saved[N + 2], Saved[N + 3] = Item.TypeID, Item.Scale, Item.Hidden
+        if bIncubating then
+            Saved[N + 4] = Item.FinishAt
+            Saved[N + 5], Saved[N + 6], Saved[N + 7] = Item.X, Item.Y, Item.Z
+        else
+            Saved[N + 4] = Item.TableID
+        end
     end
-    if not self:SaveDataByKey(OriginalTreasureBagKey, UGCPlayerState.PackOriginalTreasures(Items)) then return false end
-    self.OriginalTreasureBag = Items
-    self:SyncOriginalTreasures()
+    return Saved
+end
+
+function UGCPlayerState.UnpackAppraisalItems(Saved, bIncubating)
+    if type(Saved) ~= "table" then return end
+    local Values, Count = {}, 0
+    for Key, Value in pairs(Saved) do
+        local I = tonumber(Key)
+        if not I or I < 1 or I % 1 ~= 0 or Values[I] ~= nil then return end
+        Values[I] = Value
+        Count = Count + 1
+    end
+    local Width = bIncubating and 7 or 4
+    if Count % Width ~= 0 then return end
+    local Items = {}
+    for I = 1, Count, Width do
+        local Item = UGCPlayerState.MakeOriginalTreasure(Values[I], Values[I + 1], Values[I + 2])
+        if not Item then return end
+        if bIncubating then
+            for J = I + 3, I + 6 do
+                local Value = tonumber(Values[J])
+                if not Value or not (math.abs(Value) < math.huge) then return end
+                Values[J] = Value
+            end
+            Item.FinishAt = Values[I + 3]
+            Item.X, Item.Y, Item.Z = Values[I + 4], Values[I + 5], Values[I + 6]
+        else
+            Item.TableID = tonumber(Values[I + 3])
+            if not Item.TableID or Item.TableID < 0 or Item.TableID % 1 ~= 0 then return end
+        end
+        Items[#Items + 1] = Item
+    end
+    return Items
+end
+
+function UGCPlayerState:LoadAppraisalArchive()
+    if not UGCGameSystem.IsServer() then return end
+    self.IncubatingTreasures = UGCPlayerState.UnpackAppraisalItems(self:GetDataByKey(IncubatingKey, {}), true)
+    self.TreasureBag = UGCPlayerState.UnpackAppraisalItems(self:GetDataByKey(TreasureBagKey, {}), false)
+    if not self.IncubatingTreasures or not self.TreasureBag then
+        ugcprint("[UGCPlayerState] 鉴定或成品存档异常，停止转移 UID=" .. tostring(self:GetArchiveUID()))
+        return
+    end
+    local PC = UGCGameSystem.GetPlayerControllerByPlayerState(self)
+    if UE.IsValid(PC) and UE.IsValid(PC.YXOriginalTreasureComponent) then
+        PC.YXOriginalTreasureComponent:RestoreAppraisalArchive(self)
+    end
+end
+
+-- 跨两个存档键转移时从最新整档复制其他字段，一次提交，避免只扣除或只发放。
+function UGCPlayerState:SaveAppraisalTransfer(Pending, OtherKey, OtherItems)
+    if not UGCGameSystem.IsServer() then return false end
+    local Saved = UGCPlayerState.PackAppraisalItems(Pending, true)
+    if not OtherKey then
+        return self:IsSingleSaveSizeEnough(Saved) and self:IsTotalSizeEnough(IncubatingKey, Saved)
+            and self:SaveDataByKey(IncubatingKey, Saved)
+    end
+    local UID = self:GetArchiveUID()
+    local Current = UID and UGCPlayerStateSystem.GetPlayerArchiveData(UID)
+    if type(Current) ~= "table" or Current[ARCHIVE_VERSION_KEY] ~= ARCHIVE_VERSION then return false end
+    local Data = {}
+    for Key, Value in pairs(Current) do Data[Key] = Value end
+    Data[IncubatingKey], Data[OtherKey] = Saved, OtherItems
+    return self:IsSingleSaveSizeEnough(Data) and self:SaveArchiveTable(Data)
+end
+
+-- 放下前确认存档成功。野外直接鉴定只增加进行中记录，背包鉴定同时扣掉对应格子。
+function UGCPlayerState:BeginTreasureAppraisal(Actor, Offset, Duration)
+    if not UGCGameSystem.IsServer() then return false end
+    if not self.bArchiveInited or not self.IncubatingTreasures or not self.TreasureBag
+        or not UE.IsValid(Actor) or Actor.AppraisalEntry or not Actor:IsHeld()
+        or not Actor:IsHeldByKey(UGCGameSystem.GetPlayerKeyByPlayerState(self)) then return false end
+    local Entry = UGCPlayerState.MakeOriginalTreasure(Actor.TypeID, Actor.OriginalTreasureScale, Actor.Hidden)
+    local Now = UGCTimeSystem.Now()
+    if not Entry or not Now or Now <= 0 then return false end
+    local Items, Packed
+    if Actor.BagSlot then
+        local Item = self.OriginalTreasureBag and self.OriginalTreasureBag[Actor.BagSlot]
+        if Actor.BagController ~= UGCGameSystem.GetPlayerControllerByPlayerState(self)
+            or not Item or Item.TypeID ~= Entry.TypeID or Item.Scale ~= Entry.Scale or Item.Hidden ~= Entry.Hidden then return false end
+        Items = {}
+        for I, Value in ipairs(self.OriginalTreasureBag) do
+            if I ~= Actor.BagSlot then Items[#Items + 1] = Value end
+        end
+        Packed = UGCPlayerState.PackOriginalTreasures(Items)
+    end
+    Entry.FinishAt = Now + Duration
+    Entry.X, Entry.Y, Entry.Z = Offset.X, Offset.Y, Offset.Z
+    local Pending = {}
+    for I, Item in ipairs(self.IncubatingTreasures) do Pending[I] = Item end
+    Pending[#Pending + 1] = Entry
+    if not self:SaveAppraisalTransfer(Pending, Items and OriginalTreasureBagKey, Packed) then return false end
+    self.IncubatingTreasures = Pending
+    Actor.AppraisalEntry = Entry
+    Entry.Actor = Actor
+    if Items then
+        self.OriginalTreasureBag = Items
+        self:SyncOriginalTreasures()
+    end
     return true
+end
+
+-- 展演生成成功后立即入档。即使在点「收入背包」前掉线，重登也只有一件成品。
+function UGCPlayerState:CompleteTreasureAppraisal(Actor, Treasure)
+    if not UGCGameSystem.IsServer() then return false end
+    local Entry = Actor.AppraisalEntry
+    if not Entry or Entry.Actor ~= Actor or not self.IncubatingTreasures or not self.TreasureBag
+        or Actor.IncubateOwnerKey ~= UGCGameSystem.GetPlayerKeyByPlayerState(self) then return false end
+    local Pending, Items = {}, {}
+    for _, Item in ipairs(self.IncubatingTreasures) do
+        if Item ~= Entry then Pending[#Pending + 1] = Item end
+    end
+    if #Pending ~= #self.IncubatingTreasures - 1 then return false end
+    for I, Item in ipairs(self.TreasureBag) do Items[I] = Item end
+    local Result = { TypeID = Entry.TypeID, Scale = Entry.Scale, Hidden = Entry.Hidden, TableID = 0 }
+    Items[#Items + 1] = Result
+    if not self:SaveAppraisalTransfer(Pending, TreasureBagKey, UGCPlayerState.PackAppraisalItems(Items, false)) then return false end
+    self.IncubatingTreasures, self.TreasureBag = Pending, Items
+    Entry.Actor = nil
+    Result.Actor = Treasure
+    Treasure.ArchiveEntry = Result
+    Treasure.ArchiveState = self
+    Actor.CompletedEntry = Result
+    return true
+end
+
+function UGCPlayerState:SaveTreasureDisplay(Entry, TableID)
+    if not UGCGameSystem.IsServer() then return false end
+    if not self.TreasureBag or not Entry then return false end
+    for I, Item in ipairs(self.TreasureBag) do
+        if Item == Entry then
+            if Item.TableID == TableID then return true end
+            local Saved = UGCPlayerState.PackAppraisalItems(self.TreasureBag, false)
+            Saved[I * 4] = TableID
+            if not self:IsSingleSaveSizeEnough(Saved) or not self:IsTotalSizeEnough(TreasureBagKey, Saved)
+                or not self:SaveDataByKey(TreasureBagKey, Saved) then return false end
+            Item.TableID = TableID
+            return true
+        end
+    end
+    return false
 end
 
 -- 写成功后才替换缓存，失败时旧存档和手持物都保留。

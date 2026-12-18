@@ -3,13 +3,15 @@
 ---@field DefaultSceneRoot USceneComponent
 ---@field TerritoryID int32
 ---@field Level int32
+---@field DisplayTables ULuaArrayHelper<BP_DisplayTable_Base_C>
 --Edit Below--
+local BP_Territory_Base = {}
+
 -- 领地 Actor（场景中预摆放）：代表一块可被某个玩家认领的领地。
 -- 归属（OwnerKey：0 = 未认领，其余为玩家 Key）通过属性同步给客户端；
 -- 客户端据此找到「自己的领地」，服务端据此判断能否鉴定。
 -- 领地编号 TerritoryID（1~8）在编辑器里逐块配置，认领时按编号从小到大分配。
 -- 范围：由蓝图上的碰撞盒子 Box 决定，可直接在地图中摆放调整（取盒子的水平 X/Y 足迹，忽略 Z 高度与盒子旋转）。
-local BP_Territory_Base = {}
 
 -- 归属玩家 Key（复制属性；0 = 未认领）
 BP_Territory_Base.OwnerKey = 0
@@ -51,6 +53,25 @@ end
 function BP_Territory_Base:IsOwnedByKey(PlayerKey)
     local Owner = self:GetOwnerKey()
     return Owner ~= 0 and Owner == tonumber(PlayerKey)
+end
+
+-- 展台归属只认本基地 DisplayTables 中的实例。不同基地可复用同一套 TableID。
+function BP_Territory_Base:GetConfiguredDisplayTables()
+    local List = {}
+    local Tables = self.DisplayTables
+    if not Tables then return List end
+    for I = 1, Tables:Num() do
+        local Stand = Tables:Get(I)
+        if UE.IsValid(Stand) then List[#List + 1] = Stand end
+    end
+    return List
+end
+
+function BP_Territory_Base:HasDisplayTable(Stand)
+    for _, Candidate in ipairs(self:GetConfiguredDisplayTables()) do
+        if Candidate == Stand then return true end
+    end
+    return false
 end
 
 -- 归属同步回调（客户端）

@@ -84,6 +84,13 @@ function UGCGameData.ApplyTreasureAppearance(Component, Config, bOriginalTreasur
     return Mesh
 end
 
+-- 展台蓝图的 TableID 为 int32。0 留给未陈列或未编号的宝物。
+function UGCGameData.GetDisplayTableID(Stand)
+    local ID = tonumber(Stand.TableID)
+    if ID and ID > 0 and ID % 1 == 0 then return ID end
+    return 0
+end
+
 function UGCGameData.GetTreasureIndex(Path)
     if TreasureIndexes[Path] then return TreasureIndexes[Path] end
 

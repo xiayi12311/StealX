@@ -65,6 +65,9 @@ end
 function BPWidget_TreasureBag:OnClose()
     if UGCGameSystem.IsServer() then return end
     self:HideDetail()
+    local PC = UGCGameSystem.GetLocalPlayerController()
+    if UE.IsValid(PC) and PC.TreasureBagView == self then PC.TreasureBagView = nil end
+    self.TreasureRequest = nil
     if self.OriginalTreasureBagChanged then
         self.OriginalTreasureBagChanged:Remove(self.RefreshOriginalTreasureBag, self)
         self.OriginalTreasureBagChanged = nil
@@ -108,7 +111,7 @@ function BPWidget_TreasureBag:ShowDetail(Data, Config, Position, Icon)
     self.Image_DetailIcon:SetVisibility(bHasIcon and V.HitTestInvisible or V.Collapsed)
     self.TextBlock_DetailMissing:SetVisibility(bHasIcon and V.Collapsed or V.HitTestInvisible)
     self.TextBlock_DetailName:SetText(Config.Name)
-    local Held = PC.HeldOriginalTreasureSlot or 0
+    local Held = self.bOriginalTreasureTab and (PC.HeldOriginalTreasureSlot or 0) or (self.HeldTreasureSlot or 0)
     local bHeld = Position ~= nil and Held == Position
     self.Selection = { Position = Position, Data = Data, Held = Held }
     self.Button_Carry:SetIsEnabled(Position ~= nil and not bHeld)
@@ -135,7 +138,14 @@ function BPWidget_TreasureBag:ReturnHeld()
     local Choice = self.Selection
     if not Choice or Choice.Held <= 0 then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
-    if not UE.IsValid(PC) or Choice.Held ~= PC.HeldOriginalTreasureSlot then return end
+    if not UE.IsValid(PC) then return end
+    if not self.bOriginalTreasureTab then
+        if self.HeldTreasureSlot == Choice.Held and self.HeldTreasureData then
+            self:RequestCarry(Choice.Held, self.HeldTreasureData, true)
+        end
+        return
+    end
+    if Choice.Held ~= PC.HeldOriginalTreasureSlot then return end
     local Data = PC.OriginalTreasureBag and PC.OriginalTreasureBag[Choice.Held]
     if Data then self:RequestCarry(Choice.Held, Data, true) end
 end
@@ -145,8 +155,11 @@ function BPWidget_TreasureBag:RequestCarry(Position, Data, bReturn)
     local PC = UGCGameSystem.GetLocalPlayerController()
     if not UE.IsValid(PC) then return end
     self:HideDetail()
-    UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CarryOriginalTreasure",
-        Position, Data.TypeID, Data.Scale, bReturn)
+    if self.bOriginalTreasureTab then
+        UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CarryOriginalTreasure", Position, Data.TypeID, Data.Scale, bReturn)
+    else
+        UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CarryTreasure", Position, Data.TypeID, Data.Scale, Data.Hidden, bReturn)
+    end
     self:CloseBag()
 end
 
@@ -157,13 +170,49 @@ end
 
 function BPWidget_TreasureBag:ShowTreasure()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
+    local PC = UGCGameSystem.GetLocalPlayerController()
+    if not UE.IsValid(PC) then return end
     self:SelectTab(false)
+    self:ClearItems(false)
+    self.HeldTreasureSlot, self.HeldTreasureData = 0, nil
+    PC.TreasureBagView = self
+    PC.TreasureRequestSerial = (PC.TreasureRequestSerial or 0) % 2147483647 + 1
+    self.TreasureRequest = PC.TreasureRequestSerial
+    self.NextTreasureSlot = 1
+    UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_RequestTreasurePage", self.TreasureRequest, 1)
+end
+
+-- 分页时保留服务端格子号。关闭、切页或重新打开后丢弃旧响应。
+function BPWidget_TreasureBag:ReceiveTreasurePage(Request, First, NextSlot, Rows)
+    if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
+    if self.bOriginalTreasureTab or self.TreasureRequest ~= Request or self.NextTreasureSlot ~= First then return end
+    local PC = UGCGameSystem.GetLocalPlayerController()
+    if not UE.IsValid(PC) or PC.TreasureBagView ~= self then return end
+    self.NextTreasureSlot = NextSlot
+    for Row in string.gmatch(Rows or "", "[^;]+") do
+        local Slot, TypeID, Scale, Hidden, Held = string.match(Row, "^(%d+),(%d+),([^,]+),([01]),([01])$")
+        if Slot then
+            local Data = { TypeID = tonumber(TypeID), Scale = tonumber(Scale), Hidden = tonumber(Hidden) }
+            if Held == "1" then
+                self.HeldTreasureSlot, self.HeldTreasureData = tonumber(Slot), Data
+                if self.Selection then
+                    self.Selection.Held = self.HeldTreasureSlot
+                    self.Button_Return:SetIsEnabled(true)
+                end
+            end
+            self:AddItem(Data, false, tonumber(Slot))
+        end
+    end
+    if NextSlot > 0 then
+        UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_RequestTreasurePage", Request, NextSlot)
+    end
 end
 
 function BPWidget_TreasureBag:SelectTab(bOriginalTreasure)
     if UGCGameSystem.IsServer() then return end
     self:HideDetail()
     local V = ESlateVisibility
+    self.bOriginalTreasureTab = bOriginalTreasure
     self.CanvasPanel_OriginalTreasure:SetVisibility(bOriginalTreasure and V.SelfHitTestInvisible or V.Collapsed)
     self.CanvasPanel_Treasure:SetVisibility(bOriginalTreasure and V.Collapsed or V.SelfHitTestInvisible)
     self.Image_OriginalTreasureSelected:SetVisibility(bOriginalTreasure and V.HitTestInvisible or V.Collapsed)

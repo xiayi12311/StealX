@@ -1,15 +1,16 @@
 ---@class BP_DisplayTable_Base_C:AActor
+---@field Right_03 UArrowComponent
+---@field Right_02 UArrowComponent
+---@field Right_01 UArrowComponent
+---@field Left_03 UArrowComponent
+---@field Left_02 UArrowComponent
+---@field Left_01 UArrowComponent
 ---@field Box UBoxComponent
 ---@field STCustomMesh USTCustomMeshComponent
 ---@field DefaultSceneRoot USceneComponent
----@field LeftVisitCount integer
----@field Left_01 UArrowComponent
----@field Left_02 UArrowComponent
----@field Left_03 UArrowComponent
----@field RightVisitCount integer
----@field Right_01 UArrowComponent
----@field Right_02 UArrowComponent
----@field Right_03 UArrowComponent
+---@field LeftVisitCount int32
+---@field RightVisitCount int32
+---@field TableID int32
 --Edit Below--
 ---@type BP_DisplayTable_Base_C
 local BP_DisplayTable_Base = {}

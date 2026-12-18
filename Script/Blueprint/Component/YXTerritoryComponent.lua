@@ -29,7 +29,7 @@ function YXTerritoryComponent:ReceiveBeginPlay()
         self.ClaimAttempts = 0
         -- 循环定时器：尝试认领领地，成功或达到上限后自行停止（不使用 Tick）
         self.ClaimTimerHandle = UGCTimerUtility.CreateLuaTimer(self.ClaimRetryInterval, function()
-            self:OnClaimTick()
+            if UE.IsValid(self) then self:OnClaimTick() end
         end, true)
     else
         -- 循环定时器：定期在屏幕上打印「是否处于自己的领地中」（不使用 Tick）
@@ -169,6 +169,11 @@ function YXTerritoryComponent:ClaimTerritory()
 
     if Best:ClaimByKey(PlayerKey) then
         self.MyTerritory = Best
+        local PC = self:GetOwner()
+        local State = UGCGameSystem.GetPlayerStateByPlayerController(PC)
+        if UE.IsValid(State) and UE.IsValid(PC.YXOriginalTreasureComponent) then
+            PC.YXOriginalTreasureComponent:RestoreAppraisalArchive(State)
+        end
         ugcprint("[YXTerritoryComponent] 玩家 " .. tostring(PlayerKey) .. " 认领领地成功 TerritoryID=" .. tostring(BestID))
     end
 end

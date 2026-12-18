@@ -1,6 +1,5 @@
 ---@class YX_DisplayTableComponent_C:ActorComponent
 --Edit Below--
----@type YX_DisplayTableComponent_C
 local YX_DisplayTableComponent = {}
 
 YX_DisplayTableComponent.DisplayTableCacheInterval = 0.2
@@ -121,10 +120,25 @@ function YX_DisplayTableComponent:IsPawnInsideBox(Table, PawnLoc)
     return DX <= Extent.X and DY <= Extent.Y and DZ <= Extent.Z
 end
 
---- 本玩家脚下（Box 内）最近的展台
+-- 服务端取已认领的基地，客户端按同步的归属查找。未分配或归属尚未同步时不允许摆放。
+function YX_DisplayTableComponent:GetPlacementTerritory()
+    local PC = self:GetOwner()
+    if not UE.IsValid(PC) or not UE.IsValid(PC.YXTerritoryComponent) then return end
+    local Key = UGCGameSystem.GetPlayerKeyByPlayerController(PC)
+    if not Key or Key <= 0 then return end
+    local Territory
+    if UGCGameSystem.IsServer() then
+        Territory = PC.YXTerritoryComponent:GetMyTerritory()
+    else
+        Territory = PC.YXTerritoryComponent:FindTerritoryByOwnerKey(Key)
+    end
+    if UE.IsValid(Territory) and Territory:IsOwnedByKey(Key) then return Territory end
+end
+
+--- 本玩家脚下（Box 内）最近的展台，摆放时只选自己基地内的空展台。
 --- 执行端：双端可用
 ---@return AActor|nil 站着的展台，没站在展台里返回 nil
-function YX_DisplayTableComponent:FindNearbyDisplayTable()
+function YX_DisplayTableComponent:FindNearbyDisplayTable(bForPlacement)
     local PC = self:GetOwner()
     local Pawn = PC and UGCGameSystem.GetPlayerPawnByPlayerController(PC)
     if Pawn == nil then
@@ -136,14 +150,20 @@ function YX_DisplayTableComponent:FindNearbyDisplayTable()
         return nil
     end
 
-    local List = self:GetDisplayTableList()
-    if List == nil then
-        return nil
+    local List
+    if bForPlacement then
+        local Territory = self:GetPlacementTerritory()
+        if not Territory then return nil end
+        List = Territory:GetConfiguredDisplayTables()
+    else
+        -- 从展台取回仍按原有交互范围查找。
+        List = self:GetDisplayTableList()
     end
 
-    local Nearest, NearestDist = nil, nil
+    local Nearest, NearestDist
     for _, Table in ipairs(List) do
-        if UGCObjectUtility.IsObjectValid(Table) and self:IsPawnInsideBox(Table, PawnLoc) then
+        local bCandidate = UGCObjectUtility.IsObjectValid(Table) and self:IsPawnInsideBox(Table, PawnLoc)
+        if bCandidate and (not bForPlacement or not self:GetDisplayedTreasure(Table)) then
             local Dist = 0
             local TableLoc = UGCActorComponentUtility.GetActorLocation(Table)
             if TableLoc ~= nil then

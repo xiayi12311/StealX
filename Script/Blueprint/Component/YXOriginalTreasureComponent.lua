@@ -4,7 +4,7 @@ local YXOriginalTreasureComponent = {}
 
 -- 宝物鉴定系统组件（挂在 PlayerController 上）：负责拾取/放下/触发鉴定/完成鉴定/鉴定展演。
 -- 鉴定展演（完成鉴定的相机演出）是纯客户端表现：点按钮 → 相机移到原始宝物的 +Y 前方看向原始宝物 →
--- 宝物出现后按钮切换成「收入展馆」→ 点它把相机与视角归位。
+-- 宝物出现后按钮切换成「收入背包」→ 点它把相机与视角归位。
 -- 所有会改变原始宝物状态的逻辑只在服务端执行；交互按键/射线与 GM 指令均可驱动。
 -- 鉴定规则：只能在「持有者自己的领地」范围内鉴定——玩家在自家领地内点交互按钮「鉴定」时触发。
 -- 持有关系以原始宝物同步的 HolderKey 为准，客户端只复用同一时刻的交互查询。
@@ -49,6 +49,7 @@ function YXOriginalTreasureComponent:ReceiveEndPlay()
         -- 玩家离开/掉线/PC 销毁时释放持有的原始宝物，避免原始宝物被“幽灵持有”而无人可拾
         self:InterruptShowcase()
         self:ReleaseHeldOriginalTreasureOnLeave()
+        self:ClearAppraisalActors()
     elseif self:IsLocalPlayerComponent() then
         -- 连接关闭时最后一条解锁消息可能无法送达。
         local GameState = UGCGameSystem.GetGameState()
@@ -448,6 +449,10 @@ function YXOriginalTreasureComponent:DropOriginalTreasureOnDeath(DeathPawn)
     end
 
     self:InterruptShowcase()
+    local PC = self:GetOwnerController()
+    if UE.IsValid(PC) and UE.IsValid(PC.YX_TreasureComponent) then
+        PC.YX_TreasureComponent:ReturnHeldOnDeath(DeathPawn)
+    end
     local OriginalTreasure = self:FindMyHeldOriginalTreasure()
     if OriginalTreasure == nil then
         return
@@ -627,6 +632,88 @@ function YXOriginalTreasureComponent:TryDropOriginalTreasure()
     OriginalTreasure:DropByPawn(Pawn)
 end
 
+-- 与领地碰撞判定共用盒子中心和世界轴，换领地后按相对位置恢复。
+function YXOriginalTreasureComponent:GetAppraisalOrigin()
+    if not UGCGameSystem.IsServer() then return end
+    local PC = self:GetOwnerController()
+    if not UE.IsValid(PC) or not UE.IsValid(PC.YXTerritoryComponent) then return end
+    local Territory = PC.YXTerritoryComponent:GetMyTerritory()
+    if not UE.IsValid(Territory) or not UE.IsValid(Territory.Box) then return end
+    local Transform = UGCActorComponentUtility.GetSceneComponentWorldTransform(Territory.Box)
+    if not Transform then return end
+    local Center = UGCMathUtility.BreakTransform(Transform)
+    return Center, Territory
+end
+
+function YXOriginalTreasureComponent:SaveAppraisalStart(State, Actor, Ground)
+    if not UGCGameSystem.IsServer() then return false end
+    local Center, Territory = self:GetAppraisalOrigin()
+    if not Center or not Territory:IsOwnedByKey(self:GetOwnerPlayerKey()) then return false end
+    local Offset = Vector.New(Ground.X - Center.X, Ground.Y - Center.Y, Ground.Z - Center.Z)
+    if not State:BeginTreasureAppraisal(Actor, Offset, Actor:CalcIncubateTime()) then return false end
+    self:TrackAppraisalActor(Actor)
+    return true
+end
+
+function YXOriginalTreasureComponent:TrackAppraisalActor(Actor)
+    if not UGCGameSystem.IsServer() then return end
+    self.AppraisalActors = self.AppraisalActors or {}
+    self.AppraisalActors[Actor] = true
+    Actor.AppraisalComponent = self
+end
+
+function YXOriginalTreasureComponent:ClearAppraisalActors()
+    if not UGCGameSystem.IsServer() then return end
+    local Actors = self.AppraisalActors
+    self.AppraisalActors = nil
+    for Actor in pairs(Actors or {}) do
+        if UE.IsValid(Actor) and Actor.AppraisalComponent == self then
+            local Entry = Actor.ArchiveEntry or Actor.AppraisalEntry
+            if Entry and Entry.Actor == Actor then Entry.Actor = nil end
+            UGCActorComponentUtility.DestroyActor(Actor)
+        end
+    end
+end
+
+-- 存档就绪、领地认领两条路径都可触发。先到的一方等待另一方，重复调用不再生成。
+function YXOriginalTreasureComponent:RestoreAppraisalArchive(State)
+    if not UGCGameSystem.IsServer() then return end
+    if not State.IncubatingTreasures or not State.TreasureBag then return end
+    local Center, Territory = self:GetAppraisalOrigin()
+    local PC = self:GetOwnerController()
+    local Key = self:GetOwnerPlayerKey()
+    if not Center or not Key or Key <= 0 or not Territory:IsOwnedByKey(Key)
+        or UGCGameSystem.GetPlayerKeyByPlayerState(State) ~= Key then return end
+    -- 重连若沿用 PlayerState，旧控制器的 EndPlay 可能晚于新控制器认领领地。
+    local Previous = State.AppraisalComponent
+    if UE.IsValid(Previous) and Previous ~= self then
+        Previous:ClearAppraisalActors()
+    end
+    State.AppraisalComponent = self
+    local Now = UGCTimeSystem.Now()
+    for _, Item in ipairs(State.IncubatingTreasures) do
+        if not UE.IsValid(Item.Actor) and Now and Now > 0 then
+            local Pos = Vector.New(Center.X + Item.X, Center.Y + Item.Y, Center.Z + Item.Z)
+            if not Territory:IsPointInside(Pos) then Pos = Vector.New(Center.X, Center.Y, Pos.Z) end
+            local Class = self:GetOriginalTreasureClass()
+            local Actor = Class and UGCActorComponentUtility.SpawnActor(UGCGameSystem.GetGameState(), Class, Pos,
+                { Roll = 0, Pitch = 0, Yaw = 0 }, Vector.New(Item.Scale, Item.Scale, Item.Scale), nil)
+            if UE.IsValid(Actor) and Actor:InitOriginalTreasureType(Item.TypeID, Item.Scale, Item.Hidden) then
+                Item.Actor = Actor
+                Actor.AppraisalEntry = Item
+                self:TrackAppraisalActor(Actor)
+                Actor:StartIncubate(Key, math.max(0, Item.FinishAt - Now))
+            else
+                if UE.IsValid(Actor) then UGCActorComponentUtility.DestroyActor(Actor) end
+                ugcprint("[YXOriginalTreasureComponent] 恢复鉴定失败 TypeID=" .. tostring(Item.TypeID))
+            end
+        end
+    end
+    if UE.IsValid(PC.YX_TreasureComponent) then
+        PC.YX_TreasureComponent:RestoreDisplayedTreasures(State, Territory)
+    end
+end
+
 -- ⭐ 在自家领地内鉴定（仅服务端，交互按钮「鉴定」触发）⭐
 --- 把当前携带的原始宝物放到脚下并开始鉴定；落点必须在玩家自己的领地范围内，否则拒绝（原始宝物仍拿在手上）
 --- 执行端：仅服务端（交互按钮「鉴定」触发）
@@ -720,10 +807,10 @@ end
 
 -- ⭐ 鉴定展演（客户端只负责状态）：相机由服务端切到原始宝物上自带的 Camera，客户端不做任何相机操作 ⭐
 -- 服务端流程：点完成鉴定 → SetUpSubViewTargetServer 切到原始宝物的相机 → 摇晃演出 → 宝物生成 + 原始宝物隐藏
---            → 点「收入展馆」→ 视角切回角色 → 等切换结束才销毁原始宝物
+--            → 点「收入背包」→ 视角切回角色 → 等切换结束才销毁原始宝物
 -- 客户端只做两件事：
 --   1) 点了「完成鉴定」后短时间把该按钮藏掉（原始宝物此时还是 Hatched，不藏会重复提示）
---   2) 原始宝物进入 Showcase 状态（宝物已出、原始宝物已隐藏）后显示「收入展馆」
+--   2) 原始宝物进入 Showcase 状态（宝物已出、原始宝物已隐藏）后显示「收入背包」
 
 -- 「演出中」抑制窗口（秒）：点完完成鉴定后这么久内不再显示「完成鉴定」
 YXOriginalTreasureComponent.ShowcaseSuppressTime = 5
@@ -769,7 +856,7 @@ function YXOriginalTreasureComponent:HasPendingShowcase()
     return true
 end
 
---- 点「收入展馆」：请求服务端把视角切回玩家，并在切回结束后销毁原始宝物
+--- 点「收入背包」：请求服务端把视角切回玩家，并在切回结束后销毁原始宝物
 --- 执行端：仅客户端
 function YXOriginalTreasureComponent:StopHatchShowcase()
     if UGCGameSystem.IsServer() then return end
@@ -784,7 +871,7 @@ function YXOriginalTreasureComponent:StopHatchShowcase()
     GameState.YX_RPCComponent:SendToServerWithKey("C2S_EndHatchShowcase")
 end
 
--- ⭐ 收入展馆（仅服务端，交互按钮「收入展馆」触发）⭐
+-- ⭐ 收入背包（仅服务端，交互按钮「收入背包」触发）⭐
 --- 优先交付当前展演的宝物，异常中断后可就近重试。
 --- 执行端：仅服务端
 function YXOriginalTreasureComponent:TryEndHatchShowcase()
@@ -792,7 +879,7 @@ function YXOriginalTreasureComponent:TryEndHatchShowcase()
         return
     end
     if not self:PassActionInterval() then
-        ugcprint("[YXOriginalTreasureComponent] 操作过于频繁，忽略本次收入展馆")
+        ugcprint("[YXOriginalTreasureComponent] 操作过于频繁，忽略本次收入背包")
         return
     end
 
@@ -800,7 +887,7 @@ function YXOriginalTreasureComponent:TryEndHatchShowcase()
     if UE.IsValid(OriginalTreasure) then
         -- 已锁定的展演只接受原主人的收尾请求，不改领附近另一件原始宝物。
         if tonumber(OriginalTreasure.IncubateOwnerKey) ~= self:GetOwnerPlayerKey() or not OriginalTreasure:IsShowcase() then
-            ugcprint("[YXOriginalTreasureComponent] 拒绝收入展馆，当前展演归属或状态不符")
+            ugcprint("[YXOriginalTreasureComponent] 拒绝收入背包，当前展演归属或状态不符")
             return
         end
         local Pawn = self:GetOwnerPawn()
@@ -816,7 +903,7 @@ function YXOriginalTreasureComponent:TryEndHatchShowcase()
         OriginalTreasure = self:FindNearestShowcaseOriginalTreasure()
     end
     if OriginalTreasure == nil then
-        ugcprint("[YXOriginalTreasureComponent] 附近没有处于展演的原始宝物，无法收入展馆")
+        ugcprint("[YXOriginalTreasureComponent] 附近没有处于展演的原始宝物，无法收入背包")
         return
     end
 

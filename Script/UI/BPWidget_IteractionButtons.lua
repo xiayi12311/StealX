@@ -7,6 +7,7 @@
 ---@field Button_SdfRope UButton
 ---@field Button_Steal UButton
 ---@field Button_StopRunning UButton
+---@field Button_StowDumbbell UButton
 ---@field Button_Take UButton
 ---@field ProgressBar_Pick UProgressBar
 ---@field Text_SdfRope UTextBlock
@@ -16,11 +17,11 @@
 local BPWidget_IteractionButtons = { bInitDoOnce = false }
 -- 交互按钮 UI：控制原始宝物的拾取、放下、鉴定与完成鉴定
 --   WidgetSwitcher_PickDrop：index 0 = 偷取(pick)，index 1 = 放下(drop)，index 2 = 鉴定(incubate)，
---                            index 3 = 完成鉴定(finish hatch)，index 4 = 收入展馆(put in)，
+--                            index 3 = 完成鉴定(finish hatch)，index 4 = 收入背包(put in)，
 --                            index 5 = 展示(display)，index 6 = 拿起(take)
 --   抱着宝物站在展台里 → 显示 展示（把宝物摆到展台上）；站在有展品的展台里 → 显示 拿起；
 --   鉴定展演中（相机已拉到原始宝物前、宝物还没出） → 不显示按钮；
---   宝物已出现、等玩家收进展馆 → 优先显示收入展馆，抱起成功后归位；
+--   宝物已出现、等玩家收进背包 → 优先显示收入背包，收好后归位；
 --   附近有自己待领取的原始宝物 → 显示 完成鉴定（点击后开始宝物展演）；
 --   持有原始宝物且在自己领地内 → 显示 鉴定；持有原始宝物但在野外区域 → 显示 放下；
 --   持有原始宝物且身处大厅区域 → 不显示任何按钮（大厅内不放原始宝物）；
@@ -30,7 +31,10 @@ BPWidget_IteractionButtons.RefreshInterval = 0.1
 -- 长按进度刷新间隔（秒）
 BPWidget_IteractionButtons.ProgressInterval = 0.05
 function BPWidget_IteractionButtons:Construct()
+	if UGCGameSystem.IsServer() then return end
 	self:LuaInit()
+	local PutInText = UGCWidgetUtility.GetSubWidget(self, "TextBlock_5")
+	if UE.IsValid(PutInText) then PutInText:SetText("收入背包") end
 	self.Button_StowDumbbell.OnClicked:Add(self.OnStowDumbbell, self)
 	if self.Button_SdfRope then self.Button_SdfRope:SetVisibility(ESlateVisibility.Collapsed) end
 	self:RefreshState()
@@ -98,8 +102,9 @@ function BPWidget_IteractionButtons:Button_FinishAuthenticate_OnClicked()
 	local GameState = UGCGameSystem.GetGameState()
 	GameState.YX_RPCComponent:SendToServerWithKey("C2S_FinishHatchOriginalTreasure")
 end
--- 「收入展馆」按钮：把展演相机归位，并把宝物抱起来
+-- 「收入背包」按钮：结束展演，宝物留在背包，玩家手动选择抱起
 function BPWidget_IteractionButtons:Button_PutIn_OnClicked()
+	if UGCGameSystem.IsServer() then return end
 	local controller = self:GetInteractionController()
 	local originalTreasureComponent = controller and controller.YXOriginalTreasureComponent
 	if UE.IsValid(originalTreasureComponent) then

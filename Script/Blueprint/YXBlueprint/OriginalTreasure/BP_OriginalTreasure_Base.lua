@@ -16,7 +16,7 @@ local BP_OriginalTreasure_Base = {}
 --   Incubating(2) 在自家领地内放下后开始鉴定，放下后不可取回
 --   Hatched(3)    鉴定计时结束，围观教授立即消失、原始宝物留在原地；鉴定者靠近点「完成鉴定」
 --                 才兑现成宝物（原始宝物此时不可拾取、不可再次鉴定）
---   Showcase(4)   展演中：宝物已生成、原始宝物已隐藏，等玩家点「收入展馆」把视角归位后再销毁
+--   Showcase(4)   展演中：宝物已生成、原始宝物已隐藏，等玩家点「收入背包」把视角归位后再销毁
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
 
@@ -26,7 +26,7 @@ BP_OriginalTreasure_Base.STATE_HELD = 1
 BP_OriginalTreasure_Base.STATE_INCUBATING = 2
 -- 鉴定计时结束，等待鉴定者点「完成鉴定」领取：不可拾取、不可再鉴定
 BP_OriginalTreasure_Base.STATE_HATCHED = 3
--- 展演中：宝物已生成、原始宝物已隐藏，等玩家点「收入展馆」把视角归位后再销毁
+-- 展演中：宝物已生成、原始宝物已隐藏，等玩家点「收入背包」把视角归位后再销毁
 BP_OriginalTreasure_Base.STATE_SHOWCASE = 4
 
 -- 宝物表和尺寸表路径
@@ -156,7 +156,12 @@ end
 function BP_OriginalTreasure_Base:ReceiveEndPlay()
     self:StopIncubateTimer()
     if UGCGameSystem.IsServer() then
+        if UE.IsValid(self.AppraisalComponent) and self.AppraisalComponent.AppraisalActors then
+            self.AppraisalComponent.AppraisalActors[self] = nil
+        end
+        if self.AppraisalEntry and self.AppraisalEntry.Actor == self then self.AppraisalEntry.Actor = nil end
         self:ReleaseBagSlot()
+        if self.CompletedEntry then self:StoreShowcaseTreasure() end
         self:ResetShowcase()
     end
     self:SetHolderKey(0)
@@ -638,13 +643,21 @@ function BP_OriginalTreasure_Base:DropByPawn(Pawn, bSkipSettle)
         return
     end
 
-    if self.BagSlot then
-        -- 私人物品只允许交付给鉴定流程，普通放下请求不改变持有状态。
-        if not bSkipSettle then return false end
-        local State = UGCGameSystem.GetPlayerStateByPlayerPawn(Pawn)
-        if not UE.IsValid(State) or not State:ConsumeBagTreasure(self) then
-            if UE.IsValid(self.BagController) and UE.IsValid(self.BagController.YXWidgetMangerComponent) then
-                self.BagController.YXWidgetMangerComponent:ShowTipsUI_Server("背包保存失败，请重试鉴定")
+    if self.BagSlot and not bSkipSettle then return false end
+    local PawnLoc = Pawn and UGCActorComponentUtility.GetActorLocation(Pawn)
+    local Ground
+    if PawnLoc then
+        local HalfHeight = UGCPawnAttrSystem.GetStandHalfHeight(Pawn) or 88
+        Ground = Vector.New(PawnLoc.X, PawnLoc.Y, PawnLoc.Z - HalfHeight + (tonumber(self.DropGroundOffsetZ) or 0))
+    end
+    if bSkipSettle then
+        local State = Ground and UGCGameSystem.GetPlayerStateByPlayerPawn(Pawn)
+        local PC = UE.IsValid(State) and UGCGameSystem.GetPlayerControllerByPlayerState(State) or nil
+        local Component = UE.IsValid(PC) and PC.YXOriginalTreasureComponent or nil
+        if not UE.IsValid(Component) or not Component:SaveAppraisalStart(State, self, Ground) then
+            ugcprint("[BP_OriginalTreasure_Base] 鉴定写档失败，保留手持 TypeID=" .. tostring(self.TypeID))
+            if UE.IsValid(PC) and UE.IsValid(PC.YXWidgetMangerComponent) then
+                PC.YXWidgetMangerComponent:ShowTipsUI_Server("背包保存失败，请重试鉴定")
             end
             return false
         end
@@ -655,15 +668,7 @@ function BP_OriginalTreasure_Base:DropByPawn(Pawn, bSkipSettle)
         UGCActorComponentUtility.DetachFromParent(Root, true, false)
     end
 
-    if Pawn then
-        local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
-        if PawnLoc then
-            -- 角色原点在胶囊体中心，减去站立半高得到脚下地面高度
-            local HalfHeight = UGCPawnAttrSystem.GetStandHalfHeight(Pawn) or 88
-            local GroundZ = PawnLoc.Z - HalfHeight + (tonumber(self.DropGroundOffsetZ) or 0)
-            UGCActorComponentUtility.SetActorLocation(self, Vector.New(PawnLoc.X, PawnLoc.Y, GroundZ))
-        end
-    end
+    if Ground then UGCActorComponentUtility.SetActorLocation(self, Ground) end
 
     self:SetHolderKey(0)
     self:SetState(self.STATE_FREE)
@@ -839,7 +844,7 @@ end
 --- 到时后进入等待玩家完成鉴定的状态。
 --- 执行端：仅服务端
 ---@param OwnerKey number 鉴定者（领地主人）的玩家 Key，用于给宝物记录归属
-function BP_OriginalTreasure_Base:StartIncubate(OwnerKey)
+function BP_OriginalTreasure_Base:StartIncubate(OwnerKey, Remaining)
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -850,7 +855,11 @@ function BP_OriginalTreasure_Base:StartIncubate(OwnerKey)
     end
 
     self.IncubateOwnerKey = tonumber(OwnerKey) or 0
-    local IncubateTime = self:CalcIncubateTime()
+    local IncubateTime = Remaining
+    if not IncubateTime and self.AppraisalEntry then
+        IncubateTime = math.max(0, self.AppraisalEntry.FinishAt - UGCTimeSystem.Now())
+    end
+    IncubateTime = IncubateTime or self:CalcIncubateTime()
     self.IncubateTime = IncubateTime
     self:SetState(self.STATE_INCUBATING)
     ugcprint("[BP_OriginalTreasure_Base] 开始鉴定，鉴定时间=" .. tostring(IncubateTime) .. " 秒，OwnerKey=" .. tostring(self.IncubateOwnerKey))
@@ -989,7 +998,16 @@ function BP_OriginalTreasure_Base:SpawnTreasure()
 
     Treasure:SetTreasureAppearance(self.TypeID, self.Hidden)
 
-    -- 记下来：后面「收入展馆」要把它交到玩家手里抱着
+    -- 先落档保护断线，展演结束前不允许从背包再次取出。
+    local State = UGCGameSystem.GetPlayerStateByPlayerController(self.ShowcaseController)
+    if not UE.IsValid(State) or not State:CompleteTreasureAppraisal(self, Treasure) then
+        UGCActorComponentUtility.DestroyActor(Treasure)
+        ugcprint("[BP_OriginalTreasure_Base] 成品写档失败，保留待领取记录 TypeID=" .. tostring(self.TypeID))
+        return nil
+    end
+
+    -- 场景模型仅供展演，收进背包时移除。
+    self.ShowcaseController.YXOriginalTreasureComponent:TrackAppraisalActor(Treasure)
     self.HatchedTreasure = Treasure
 
     return Treasure
@@ -1044,7 +1062,7 @@ function BP_OriginalTreasure_Base:StopHatchTimer()
 end
 
 --- 完成鉴定：切相机 → 播摇晃演出 → 演出结束后隐藏原始宝物、生成宝物（原始宝物不销毁）
---- 原始宝物留给「收入展馆」收尾：点击后视角归位，切换结束才销毁
+--- 原始宝物留给「收入背包」收尾：点击后视角归位，切换结束才销毁
 --- 只有鉴定者会走到这里（交互按钮的可见性与服务端入口都按 IncubateOwnerKey 过滤）
 --- 执行端：仅服务端
 ---@return boolean 已开始完成鉴定流程为 true
@@ -1141,7 +1159,7 @@ function BP_OriginalTreasure_Base:FinishAuthenticationSequence()
         return
     end
 
-    -- 宝物已经出现：原始宝物先隐藏（不销毁），等玩家点「收入展馆」、视角归位后再销毁
+    -- 宝物已经出现：原始宝物先隐藏（不销毁），等玩家点「收入背包」、视角归位后再销毁
     UGCActorComponentUtility.SetActorVisible(self, false)
     self:SetState(self.STATE_SHOWCASE)
 end
@@ -1199,35 +1217,25 @@ function BP_OriginalTreasure_Base:ResetShowcase()
     self.ShowcasePawn = nil
 end
 
---- 正常回镜结束或玩家中途离开时，只有已交付的原始宝物可以销毁。
+-- 成品在生成成功时已写档，只移除展演模型，不再生成物品或触发抱持。
+function BP_OriginalTreasure_Base:StoreShowcaseTreasure()
+    if not UGCGameSystem.IsServer() then return end
+    local Treasure = self.HatchedTreasure
+    self.HatchedTreasure = nil
+    if self.CompletedEntry and self.CompletedEntry.Actor == Treasure then
+        self.CompletedEntry.Actor = nil
+    end
+    if UE.IsValid(Treasure) then UGCActorComponentUtility.DestroyActor(Treasure) end
+end
+
+-- 回镜、死亡、断线共用。成品尚未生成时仍保留待领取状态。
 function BP_OriginalTreasure_Base:FinishShowcase()
     if not UGCGameSystem.IsServer() then return end
     self:ResetShowcase()
-    if self.bTreasureDelivered then
+    if self.CompletedEntry then
+        self:StoreShowcaseTreasure()
         UGCActorComponentUtility.DestroyActor(self)
     end
-end
-
-function BP_OriginalTreasure_Base:GiveTreasureToOwner()
-    if not UGCGameSystem.IsServer() then
-        return false
-    end
-
-    local Treasure = self.HatchedTreasure
-    if Treasure == nil or not UGCObjectUtility.IsObjectValid(Treasure) then
-        return false
-    end
-
-    if Treasure.PickUpByPawn == nil then
-        return false
-    end
-
-    local OwnerKey = tonumber(self.IncubateOwnerKey) or 0
-    local PC = UGCGameSystem.GetPlayerControllerByPlayerKey(OwnerKey)
-    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(OwnerKey)
-    if not UE.IsValid(PC) or not UE.IsValid(Pawn) or PC:IsGameplayPawnDead(Pawn) then return false end
-    if self.bShowcaseActive and Pawn ~= self.ShowcasePawn then return false end
-    return Treasure:PickUpByPawn(Pawn) == true
 end
 
 --- 停止收尾计时器（视角归位后销毁原始宝物用）
@@ -1239,25 +1247,12 @@ function BP_OriginalTreasure_Base:StopShowcaseTimer()
     end
 end
 
---- 仅在宝物成功附着后进入回镜阶段。失败先解锁，保留展品供主人靠近重试。
+--- 点击收入背包后立即清除展演模型，回镜完成后释放操作。
 function BP_OriginalTreasure_Base:EndShowcase()
     if not UGCGameSystem.IsServer() then return false end
-    if not UE.IsValid(self) or not self:IsShowcase() or self.bTreasureDelivered then return false end
-
-    if not self:GiveTreasureToOwner() then
-        self:ResetShowcase()
-        if not UE.IsValid(self.HatchedTreasure) then
-            -- 展品已经失效，恢复原始宝物以便重新生成同一件宝物。
-            self.HatchedTreasure = nil
-            UGCActorComponentUtility.SetActorVisible(self, true)
-            self:SetState(self.STATE_HATCHED)
-        end
-        ugcprint("[BP_OriginalTreasure_Base] 宝物交付失败，保留原始宝物等待重试 OwnerKey=" .. tostring(self.IncubateOwnerKey))
-        return false
-    end
-
-    self.bTreasureDelivered = true
-    self.HatchedTreasure = nil
+    if not UE.IsValid(self) or not self:IsShowcase() or not self.CompletedEntry or self.bStoredInBag then return false end
+    self.bStoredInBag = true
+    self:StoreShowcaseTreasure()
     local Pawn = self.ShowcasePawn
     local Blend = tonumber(self.ShowcaseBlendTime) or 0
     if self.bShowcaseActive and UE.IsValid(Pawn) and Blend > 0 then

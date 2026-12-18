@@ -307,7 +307,8 @@ function UGCPlayerController:RefreshGuardianArrowOwnership()
 end
 
 function UGCPlayerController:GetAvailableServerRPCs()
-    return "GM_Function", "RPC_RequestSdfHistory", "RPC_SetStrengthTraining", "C2S_CarryOriginalTreasure"
+    return "GM_Function", "RPC_RequestSdfHistory", "RPC_SetStrengthTraining", "C2S_CarryOriginalTreasure",
+        "C2S_RequestTreasurePage", "C2S_CarryTreasure"
 end
 
 -- 客户端只指定选择，实际生成数据以所属 PlayerState 的存档为准。
@@ -332,6 +333,86 @@ function UGCPlayerController:C2S_CarryOriginalTreasure(Position, TypeID, Scale, 
     local Reason = OriginalTreasures:CarryBagTreasure(self, Position, Entry, bReturn)
     if Reason then
         ugcprint("[UGCPlayerController] 拒绝背包操作 PlayerKey=" .. Key .. " 原因=" .. Reason)
+        if UE.IsValid(self.YXWidgetMangerComponent) then self.YXWidgetMangerComponent:ShowTipsUI_Server(Reason) end
+    end
+end
+
+-- 成品只在打开「宝物」页签时按页读取，不把完整背包加入初始属性同步。
+local TreasurePageSize = 20
+
+function UGCPlayerController:GetTreasureBagState()
+    if not UGCGameSystem.IsServer() then return end
+    local State = UGCGameSystem.GetPlayerStateByPlayerController(self)
+    local Key = UGCGameSystem.GetPlayerKeyByPlayerController(self)
+    if UE.IsValid(State) and State.bArchiveInited and State.TreasureBag and Key and Key > 0
+        and UGCGameSystem.GetPlayerKeyByPlayerState(State) == Key and UE.IsValid(self.YX_TreasureComponent) then
+        return State, Key
+    end
+end
+
+function UGCPlayerController:C2S_RequestTreasurePage(Request, First)
+    if not UGCGameSystem.IsServer() then return end
+    local State, Key = self:GetTreasureBagState()
+    if not State or type(Request) ~= "number" or Request < 1 or Request > 2147483647 or Request % 1 ~= 0
+        or type(First) ~= "number" or First < 1 or First > math.max(1, #State.TreasureBag)
+        or (First - 1) % TreasurePageSize ~= 0
+        or (First ~= 1 and (Request ~= self.TreasurePageRequest or First ~= self.NextTreasureSlot)) then
+        ugcprint("[UGCPlayerController] 拒绝成品背包分页请求，身份或页码异常 First=" .. tostring(First))
+        return
+    end
+    -- 后续页必须接上前一次响应，限制反复请求首页造成的突发流量。
+    if First == 1 then
+        local Now = UGCGameSystem.GetTimeSeconds(self)
+        if Now and Now < (self.TreasurePageWindowEnd or 0) then
+            if self.TreasurePageStarts >= 6 then
+                ugcprint("[UGCPlayerController] 成品背包请求过于频繁 PlayerKey=" .. tostring(Key))
+                return
+            end
+        else
+            self.TreasurePageWindowEnd = (Now or 0) + 1
+            self.TreasurePageStarts = 0
+        end
+        self.TreasurePageStarts = self.TreasurePageStarts + 1
+    end
+    local Last = math.min(First + TreasurePageSize - 1, #State.TreasureBag)
+    local Rows = {}
+    for Slot = First, Last do
+        local Item = State.TreasureBag[Slot]
+        local bAvailable, bHeld = self.YX_TreasureComponent:GetBagItemStatus(Item, Key)
+        if bAvailable then
+            Rows[#Rows + 1] = string.format("%d,%d,%.17g,%d,%d", Slot, Item.TypeID, Item.Scale, Item.Hidden, bHeld and 1 or 0)
+        end
+    end
+    self.TreasurePageRequest = Request
+    self.NextTreasureSlot = Last < #State.TreasureBag and Last + 1 or 0
+    UnrealNetwork.CallUnrealRPC(self, self, "S2C_TreasurePage", Request, First, self.NextTreasureSlot, table.concat(Rows, ";"))
+end
+
+function UGCPlayerController:S2C_TreasurePage(Request, First, NextSlot, Rows)
+    if UGCGameSystem.IsServer() then return end
+    local View = self.TreasureBagView
+    if UE.IsValid(View) then View:ReceiveTreasurePage(Request, First, NextSlot, Rows) end
+end
+
+-- 格子始终取自服务端自己的背包，客户端的描述仅用于拒绝过期选择。
+function UGCPlayerController:C2S_CarryTreasure(Slot, TypeID, Scale, Hidden, bReturn)
+    if not UGCGameSystem.IsServer() then return end
+    local State, Key = self:GetTreasureBagState()
+    if not State or type(Slot) ~= "number" or Slot < 1 or Slot % 1 ~= 0 or Slot > #State.TreasureBag
+        or type(bReturn) ~= "boolean" or not UE.IsValid(self.YXOriginalTreasureComponent)
+        or not self.YXOriginalTreasureComponent:PassActionInterval() then
+        ugcprint("[UGCPlayerController] 拒绝成品背包操作，身份、格子或频率异常 Slot=" .. tostring(Slot))
+        return
+    end
+    local Item = State.TreasureBag[Slot]
+    if not Item or Item.TypeID ~= TypeID or Item.Hidden ~= Hidden or type(Scale) ~= "number"
+        or not (math.abs(Item.Scale - Scale) < 0.0001) then
+        ugcprint("[UGCPlayerController] 成品背包数据不匹配 PlayerKey=" .. Key .. " Slot=" .. Slot)
+        return
+    end
+    local Reason = self.YX_TreasureComponent:CarryBagTreasure(State, Item, bReturn)
+    if Reason then
+        ugcprint("[UGCPlayerController] 拒绝成品背包操作 PlayerKey=" .. Key .. " 原因=" .. Reason)
         if UE.IsValid(self.YXWidgetMangerComponent) then self.YXWidgetMangerComponent:ShowTipsUI_Server(Reason) end
     end
 end
