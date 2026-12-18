@@ -1,4 +1,4 @@
--- UGCGameState 统一加载。仅处理最多 48 位的非负十进制整数字符串。
+-- UGCGameState 统一加载。整数接口保持非负 48 位，Decimal 接口另保留小数部分。
 BigNumber = {}
 
 -- A bounded string also keeps the replicated attribute small.
@@ -11,22 +11,27 @@ function BigNumber.Normalize(Value)
     return Digits == "" and "0" or Digits
 end
 
--- 仅供本文件使用。科学计数法和百分数共用十进制移位，结果必须能精确表示为整数。
+-- 仅供本文件使用。拆成有效数字与十进制位移，指数受限后才允许补零。
+function BigNumber.DecimalParts(Value, Limit)
+    if type(Value) ~= "string" or #Value > Limit + 8 then return end
+    local Mantissa, Exponent = Value:match("^([0-9.]+)[eE]([+-]?[0-9]+)$")
+    if not Mantissa then Mantissa, Exponent = Value, "0" end
+    local Whole, Fraction = Mantissa:match("^([0-9]+)%.([0-9]+)$")
+    if not Whole then Whole, Fraction = Mantissa:match("^[0-9]+$"), "" end
+    if not Whole or #Whole + #Fraction > Limit or #Exponent > 3 then return end
+    local Digits = (Whole .. Fraction):gsub("^0+", "")
+    if Digits == "" then return "0", 0 end
+    return Digits, tonumber(Exponent) - #Fraction
+end
+
+-- 仅供本文件使用。配置和百分数移位后必须恰好是整数。
 function BigNumber.ParseScaledConfig(Value, Places)
     if type(Value) ~= "string" then return end
-    local Mantissa, Exponent = Value:match("^([0-9.]+)[eE]([+-]?[0-9]+)$")
-    if not Mantissa then
-        if Places == 0 then return BigNumber.Normalize(Value) end
-        Mantissa, Exponent = Value, "0"
-    end
-    local Whole, Fraction = Mantissa:match("^([0-9]+)%.([0-9]+)$")
-    if not Whole then
-        Whole, Fraction = Mantissa:match("^[0-9]+$"), ""
-    end
-    if not Whole or #Whole + #Fraction > MaxDigits or #Exponent > 3 then return end
-    local Digits = BigNumber.Normalize(Whole .. Fraction)
-    if Digits == "0" then return Digits end
-    local Shift = tonumber(Exponent) + Places - #Fraction
+    if Places == 0 and not Value:find("[eE]") then return BigNumber.Normalize(Value) end
+    local Digits, Shift = BigNumber.DecimalParts(Value, MaxDigits)
+    if not Digits then return end
+    if Digits == "0" then return "0" end
+    Shift = Shift + Places
     if #Digits + Shift > MaxDigits or #Digits + Shift < 1 then return end
     if Shift >= 0 then return Digits .. string.rep("0", Shift) end
     if Digits:sub(Shift):find("[^0]") then return end
@@ -55,6 +60,12 @@ function BigNumber.Add(Left, Right)
     Left, Right = BigNumber.Normalize(Left), BigNumber.Normalize(Right)
     if not Left or not Right then return end
 
+    local Sum = BigNumber.AddDigits(Left, Right)
+    if #Sum <= MaxDigits then return Sum end
+end
+
+-- 仅供本文件使用。小数对齐后按整数运算，恢复小数点再检查位数。
+function BigNumber.AddDigits(Left, Right)
     local Digits = {}
     local I, J, Carry = #Left, #Right, 0
     while I > 0 or J > 0 or Carry > 0 do
@@ -64,15 +75,20 @@ function BigNumber.Add(Left, Right)
         Digits[#Digits + 1] = string.char(48 + Sum % 10)
         I, J, Carry = I - 1, J - 1, math.floor(Sum / 10)
     end
-    if #Digits > MaxDigits then return end
     return table.concat(Digits):reverse()
 end
 
 -- 差值为负时返回 nil，扣到恰好为零时返回 "0"。
 function BigNumber.Subtract(Left, Right)
     Left, Right = BigNumber.Normalize(Left), BigNumber.Normalize(Right)
-    if not Left or not Right or #Left < #Right then return end
+    if not Left or not Right then return end
 
+    return BigNumber.SubtractDigits(Left, Right)
+end
+
+-- 仅供本文件使用。两端均为已校验的无符号数字串。
+function BigNumber.SubtractDigits(Left, Right)
+    if #Left < #Right then return end
     local Digits, Borrow = {}, 0
     for I = #Left, 1, -1 do
         local J = I - #Left + #Right
@@ -81,13 +97,13 @@ function BigNumber.Subtract(Left, Right)
         Digits[#Digits + 1] = string.char(48 + Diff + 10 * Borrow)
     end
     if Borrow ~= 0 then return end
-    return BigNumber.Normalize(table.concat(Digits):reverse())
+    local Result = table.concat(Digits):reverse():gsub("^0+", "")
+    return Result == "" and "0" or Result
 end
 
 -- 仅供本文件使用。逐位乘加，每步都在双精度整数安全区间内。先保留中间进位，除完万分比再检查位数。
 local MaxFactor = 900719925474099
-function BigNumber.ProductDigits(Value, Factor, Carry)
-    local Digits = BigNumber.Normalize(Value)
+function BigNumber.ProductDigits(Digits, Factor, Carry)
     if not Digits or type(Factor) ~= "number" or Factor < 0 or Factor > MaxFactor or Factor % 1 ~= 0 then return end
     if Factor == 0 or Digits == "0" then return string.format("%.0f", Carry) end
     local Result = {}
@@ -104,7 +120,7 @@ function BigNumber.ProductDigits(Value, Factor, Carry)
 end
 
 function BigNumber.MultiplyInt(Value, Factor)
-    local Product = BigNumber.ProductDigits(Value, Factor, 0)
+    local Product = BigNumber.ProductDigits(BigNumber.Normalize(Value), Factor, 0)
     if Product and #Product <= MaxDigits then return Product end
 end
 
@@ -120,10 +136,79 @@ end
 function BigNumber.MultiplyRatio(Value, Rate, Remainder)
     if Remainder == nil then Remainder = 0 end
     if type(Remainder) ~= "number" or Remainder < 0 or Remainder >= 10000 or Remainder % 1 ~= 0 then return end
-    local Product = BigNumber.ProductDigits(Value, Rate, Remainder)
+    local Product = BigNumber.ProductDigits(BigNumber.Normalize(Value), Rate, Remainder)
     if not Product or #Product > MaxDigits + 4 then return end
     local Whole = #Product > 4 and Product:sub(1, -5) or "0"
     return Whole, tonumber(Product:sub(-4))
+end
+
+-- 仅供本文件使用。速度存档与复制使用普通十进制，整数和小数部分各限 48 位。
+function BigNumber.DecimalText(Digits, Shift)
+    if Digits == "0" then return "0" end
+    local Point = #Digits + Shift
+    if Point > MaxDigits or Point <= -MaxDigits then return end
+    if Shift >= 0 then return Digits .. string.rep("0", Shift) end
+    local Whole = Point > 0 and Digits:sub(1, Point) or "0"
+    local Fraction = Point > 0 and Digits:sub(Point + 1) or string.rep("0", -Point) .. Digits
+    Fraction = Fraction:gsub("0+$", "")
+    if #Fraction > MaxDigits then return end
+    return Fraction == "" and Whole or Whole .. "." .. Fraction
+end
+
+-- 可读旧版科学计数法存档。仅增减量允许负号，非法值不替换已有余额。
+function BigNumber.ParseDecimal(Value, bSigned)
+    if type(Value) == "number" then Value = tostring(Value) end
+    if type(Value) ~= "string" or #Value > 2 * MaxDigits + 8 then return end
+    if #Value <= MaxDigits and Value:match("^%d+$") then return BigNumber.Normalize(Value) end
+    local Sign = Value:sub(1, 1)
+    if Sign == "-" and not bSigned then return end
+    if Sign == "-" or Sign == "+" then Value = Value:sub(2) end
+    if Value:match("^%.%d") then Value = "0" .. Value end
+    if Value:match("^%d+%.$") then Value = Value:sub(1, -2) end
+    local Digits, Shift = BigNumber.DecimalParts(Value, 2 * MaxDigits)
+    if not Digits then return end
+    local Text = BigNumber.DecimalText(Digits, Shift)
+    if Text and Sign == "-" and Text ~= "0" then return "-" .. Text end
+    return Text
+end
+
+-- 输入为 ParseDecimal 返回的余额和有符号增量。扣减至多归零，正向溢出返回 nil。
+function BigNumber.AdjustDecimal(Current, Delta)
+    if type(Current) ~= "string" or type(Delta) ~= "string" then return end
+    local bSubtract = Delta:sub(1, 1) == "-"
+    if bSubtract then Delta = Delta:sub(2) end
+    if not Current:find(".", 1, true) and not Delta:find(".", 1, true) then
+        if bSubtract then
+            local Order = BigNumber.Compare(Current, Delta)
+            if not Order then return end
+            if Order <= 0 then return "0" end
+            return BigNumber.Subtract(Current, Delta)
+        end
+        return BigNumber.Add(Current, Delta)
+    end
+    local Left, A = BigNumber.DecimalParts(Current, 2 * MaxDigits)
+    local Right, B = BigNumber.DecimalParts(Delta, 2 * MaxDigits)
+    if not Left or not Right then return end
+    if Right == "0" then return Current end
+    if Left == "0" then return bSubtract and "0" or Delta end
+    local Shift = math.min(A, B)
+    Left = Left .. string.rep("0", A - Shift)
+    Right = Right .. string.rep("0", B - Shift)
+    local Result
+    if bSubtract then
+        Result = BigNumber.SubtractDigits(Left, Right) or "0"
+    else
+        Result = BigNumber.AddDigits(Left, Right)
+    end
+    return BigNumber.DecimalText(Result, Shift)
+end
+
+-- 对十进制数乘以万分倍率，小数随总值一并保存，跨步、跨局均不丢余量。
+function BigNumber.MultiplyDecimalBP(Value, Rate)
+    local Digits, Shift = BigNumber.DecimalParts(Value, 2 * MaxDigits)
+    if not Digits then return end
+    local Product = BigNumber.ProductDigits(Digits, Rate, 0)
+    if Product then return BigNumber.DecimalText(Product, Shift - 4) end
 end
 
 -- 每局只整理一次单位表。按指数降序查找，表行顺序不影响结果。

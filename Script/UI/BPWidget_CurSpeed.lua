@@ -10,16 +10,30 @@ local BPWidget_CurSpeed = { bInitDoOnce = false }
 -- 低频轮询保证文字始终跟着真实数值
 local RefreshInterval = 0.2
 local SpeedScaleAttrName = "UGCGeneralMoveSpeedScale"
--- 飘字增量的小数位：面板速度增量可能是小数，直接 tostring 会露出精度尾巴
-local DisplayDecimals = 2
--- 仅本控件使用。整数保留复制的原始数字，含小数的面板速度沿用原有四舍五入规则。
-function BPWidget_CurSpeed.FormatPanelSpeed(Value)
-    local Digits = BigNumber.Normalize(Value)
-    if not Digits then
-        Digits = string.format("%.0f", math.floor((tonumber(Value) or 0) + 0.5))
+-- 仅本控件使用。总值按原规则四舍五入；单步飘字保留实际小数，避免把 2.5 显示为 3。
+function BPWidget_CurSpeed.FormatPanelSpeed(Value, bStep)
+    local Text = BigNumber.ParseDecimal(Value)
+    if not Text then return "--" end
+    local Whole, Fraction = Text:match("^(%d+)%.(%d+)$")
+    if not Whole then return BigNumber.Compact(Text) end
+    if bStep then
+        local Short = BigNumber.Compact(Whole)
+        if Short ~= Whole then return Short end
+        if #Fraction <= 4 then return Text end
+        -- 长尾小数仅缩短飘字，极小的正收益仍显示非零值。
+        local Part = Fraction:sub(1, 4):gsub("0+$", "")
+        if Part ~= "" then return Whole .. "." .. Part end
+        if Whole ~= "0" then return Whole end
+        local First = Fraction:find("[1-9]")
+        local Rest = Fraction:sub(First + 1, First + 2):gsub("0+$", "")
+        return Fraction:sub(First, First) .. (Rest ~= "" and "." .. Rest or "") .. "e-" .. First
     end
-    return BigNumber.Compact(Digits)
+    if Fraction:sub(1, 1) >= "5" then
+        Whole = BigNumber.Add(Whole, "1") or Whole
+    end
+    return BigNumber.Compact(Whole)
 end
+
 function BPWidget_CurSpeed:Construct()
     self.LastSpeedText = nil
     self.LastStrengthText = nil
@@ -59,10 +73,8 @@ end
 -- 当前面板速度：服务端已写进 PlayerState.PlayerPanelSpeed（复制属性），这里直接读
 function BPWidget_CurSpeed:GetPanelSpeed()
     local PlayerState = UGCGameSystem.GetLocalPlayerState()
-    if PlayerState == nil then
-        return 0
-    end
-    return tonumber(PlayerState.PlayerPanelSpeed) or 0
+    if not UE.IsValid(PlayerState) then return "0" end
+    return PlayerState.PlayerPanelSpeed or "0"
 end
 -- 当前最大加速度：读本机 Pawn 移动组件的 MaxAcceleration（不是复制属性，客户端拿到的就是本机值）
 -- 取不到时返回 nil，调用方保留上一次文字，避免闪出 0
@@ -180,13 +192,7 @@ function BPWidget_CurSpeed:OnRunningStep(Amount, bStrength)
         if not Exact or Exact == "0" then return end
         DeltaText = BigNumber.Compact(Exact) .. " 力量"
     else
-        local Delta = tonumber(Amount) or 0
-        if Delta >= 1 then
-            DeltaText = BPWidget_CurSpeed.FormatPanelSpeed(Delta)
-        else
-            DeltaText = string.format("%." .. DisplayDecimals .. "f", Delta)
-        end
-        DeltaText = DeltaText .. " 面板速度"
+        DeltaText = BPWidget_CurSpeed.FormatPanelSpeed(Amount, true) .. " 面板速度"
     end
     PlayerController.YXFloatTextComponent:ShowFloatText(" +" .. DeltaText)
     if not bStrength then

@@ -9,6 +9,7 @@ local UGCPlayerPawn = {
     MoveOrientRotationRate = 720,
     RunningMachineYaw = -1, -- 负值表示未上机，0 是有效朝向
     HeldTreasureCount = 0,
+    RunningTrackID = 0, -- 只同步外观 ID，收益由专服查表。
     RopeAnimState = 0, -- 0 脱离，1 悬停，2 升降
 }
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
@@ -33,6 +34,11 @@ function UGCPlayerPawn:ReceiveBeginPlay()
         NewGuide.OnPawnReady(self)
     end
 
+    if not UGCGameSystem.IsServer() then
+        self.RunningTrackChanged = UGCDelegateUtility.CreateLuaDelegate()
+        self.RunningTrackChanged:Add(self.RefreshRunningTrail, self)
+        self:RefreshRunningTrail()
+    end
     self:InitCarryAnim()
 
     UGCAttributeSystem.AddGameAttributeChangedDelegate(self, "UGCGeneralMoveSpeedScale", function()
@@ -144,6 +150,10 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
 end
 
 function UGCPlayerPawn:ReceiveEndPlay()
+    if self.RunningTrackChanged then
+        self.RunningTrackChanged:Remove(self.RefreshRunningTrail, self)
+        self.RunningTrackChanged = nil
+    end
     -- 持宝时跑步动画不创建刷新定时器，远端角色销毁也要按旧 Pawn 清理本地拖尾。
     if not UGCGameSystem.IsServer() then
         local PC = UGCGameSystem.GetLocalPlayerController()
@@ -184,7 +194,20 @@ function UGCPlayerPawn:RPC_RequestWorldGuideGoal(route, runId)
 end
 
 function UGCPlayerPawn:GetReplicatedProperties()
-    return "RopeAnimState", "RunningMachineYaw", "HeldTreasureCount"
+    return "RopeAnimState", "RunningMachineYaw", "HeldTreasureCount", "RunningTrackID"
+end
+
+function UGCPlayerPawn:OnRep_RunningTrackID()
+    if UGCGameSystem.IsServer() then return end
+    if self.RunningTrackChanged then self.RunningTrackChanged:Broadcast(self.RunningTrackID) end
+end
+
+-- 仅供本文件使用。远端玩家不一定公开 PlayerState，拖尾按可见角色上的 ID 更新。
+function UGCPlayerPawn:RefreshRunningTrail()
+    if UGCGameSystem.IsServer() then return end
+    local PC = UGCGameSystem.GetLocalPlayerController()
+    local Runner = UE.IsValid(PC) and PC.YXRunningMachineComponent or nil
+    if UE.IsValid(Runner) and Runner:IsPawnRunning(self) then Runner:UpdateRunningTrail(self, true) end
 end
 
 function UGCPlayerPawn:OnRep_HeldTreasureCount()

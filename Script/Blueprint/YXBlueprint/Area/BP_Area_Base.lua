@@ -5,16 +5,16 @@
 ---@field Guardian BP_Guardian_Base_C
 ---@field OriginalTreasureSpawns ULuaArrayHelper<BP_SpawnOriginalTreasureArea_Base_C>
 --Edit Below--
+local BP_Area_Base = {}
+local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
+
 -- 区域基类：只放各区域共用的能力——三维盒判定、进出重叠事件、读表、注册表与查询、进出提示。
 -- 野外区域（门卫 + 原始宝物点位）在 BP_Area_Field.lua；大厅区域（只做位置判断）在 BP_Area_Lobby.lua。
 -- 类型标记：AreaID = 0 表示大厅（YX_AreaTable 里 ID=0 那行），其余为野外区域。
 -- 判定：IsPointInside（X/Y/Z 三向，忽略盒子旋转），与 Box 重叠事件口径一致。
 -- 查询：类级方法统一用冒号调用；HasAnyArea 只算野外区域，是"玩家在关卡内"的唯一口径。
 -- 注册：Actor 在 ReceiveBeginPlay 自注册到 Registry，不做 GetAllActorsOfClass、不新增定时器。
-local BP_Area_Base = {}
-
--- 区域表路径（唯一一张表，行结构体 YX_AreaRow；按行内 ID 字段匹配，不依赖行名）
-BP_Area_Base.AreaTablePath = 'Asset/Data/Table/YX_AreaTable.YX_AreaTable'
+BP_Area_Base.AreaTablePath = GameData.AreaTablePath
 
 -- 玩家 Pawn 类路径：重叠时先判类型，不是玩家角色直接忽略，不去对非角色取 Key
 BP_Area_Base.PlayerPawnClassPath = 'Asset/Blueprint/UGCPlayerPawn.UGCPlayerPawn_C'
@@ -27,9 +27,6 @@ BP_Area_Base.EnableEnterTips = true
 
 -- 调试打印开关（验收完置 false，不删开关）
 BP_Area_Base.DebugPrint = false
-
--- 表缓存：AreaID(number) → 行；读失败不缓存，允许后续重试
-BP_Area_Base.AreaRowCache = nil
 
 -- 区域注册表：按 ReceiveBeginPlay 的注册顺序，读取时再筛有效性
 BP_Area_Base.AreaRegistry = {}
@@ -119,28 +116,14 @@ end
 --]]
 
 -- ⭐ 数据（表） ⭐
--- 读取区域表并缓存成 { AreaID = Row }；失败时不缓存，下次调用会重试
+-- 区域名称、门槛和持宝减速按同一份区域表读取。
 function BP_Area_Base:ReadAreaTable()
-    if BP_Area_Base.AreaRowCache ~= nil then
-        return BP_Area_Base.AreaRowCache
-    end
-
-    local TableData = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(BP_Area_Base.AreaTablePath))
-    if TableData == nil then
+    local Index = GameData.GetAreaIndex()
+    if not Index then
         self:LogArea("区域表读取失败: " .. BP_Area_Base.AreaTablePath)
         return nil
     end
-
-    local Cache = {}
-    for _, Row in pairs(TableData) do
-        local ID = tonumber(Row.ID)
-        if ID ~= nil then
-            Cache[ID] = Row
-        end
-    end
-
-    BP_Area_Base.AreaRowCache = Cache
-    return Cache
+    return Index.ByID
 end
 
 -- 取本区域对应的表行（可能为 nil：表里没配这个 AreaID）
