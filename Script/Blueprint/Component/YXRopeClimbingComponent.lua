@@ -162,7 +162,7 @@ function YXRopeClimbingComponent:FindRopeToAttach(pawn,bAirborne,groundZ)
     self.RopeExcluded = excluded
     local exited
     for serial, entry in pairs(excluded) do
-        local distanceSq = Rope.DistanceIfReachable(entry.actor,pawn,pawn.bCarryingOriginalEgg)
+        local distanceSq = Rope.DistanceIfReachable(entry.actor,pawn,pawn.bCarryingOriginalTreasure)
         if not distanceSq or (entry.lastDistanceSq and distanceSq < entry.lastDistanceSq) then
             if not distanceSq then
                 exited = exited or {}
@@ -235,7 +235,7 @@ function YXRopeClimbingComponent:HandleRopeInput(action,serial,attempt,direction
         self:ReportSdfRopeHold(serial,"rope_unavailable")
         return
     end
-    if not Rope.DistanceIfReachable(actor,pawn,pawn.bCarryingOriginalEgg,self.RopePath) then
+    if not Rope.DistanceIfReachable(actor,pawn,pawn.bCarryingOriginalTreasure,self.RopePath) then
         self:ReportSdfRopeHold(serial,"out_of_range")
         return
     end

@@ -152,10 +152,10 @@ function UGCPlayerPawn:ReceiveEndPlay()
             Runner:ApplyRunningAnim(self, false)
         end
     end
-    if self.OriginalEggHoldAnim then self:ClearOriginalEggHoldVisual() end
-    if self.HandOriginalEgg then self:RestoreHandOriginalEgg() end
+    if self.OriginalTreasureHoldAnim then self:ClearOriginalTreasureHoldVisual() end
+    if self.HandOriginalTreasure then self:RestoreHandOriginalTreasure() end
     UGCPlayerPawn.SuperClass.ReceiveEndPlay(self)
-    UGCGenericMessageSystem.UnListenUserDefinedMessage(self, "YX.OriginalEgg.HolderKeyChanged")
+    UGCGenericMessageSystem.UnListenUserDefinedMessage(self, "YX.OriginalTreasure.HolderKeyChanged")
 end
 
 function UGCPlayerPawn:GetAvailableServerRPCs()
@@ -199,7 +199,7 @@ function UGCPlayerPawn:ChangeHeldTreasureCount(Delta)
 end
 
 function UGCPlayerPawn:NeedsCarryPose()
-    return self.bCarryingOriginalEgg == true or self.HeldTreasureCount > 0
+    return self.bCarryingOriginalTreasure == true or self.HeldTreasureCount > 0
 end
 
 function UGCPlayerPawn:OnRep_RunningMachineYaw()
@@ -253,8 +253,8 @@ function UGCPlayerPawn:ChangeState(CurState)
         if PlayerKey then
             -- 死亡时若持有原始宝物，把原始宝物掉落在死亡位置（须早于角色销毁）
             local PlayerController = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
-            if PlayerController ~= nil and PlayerController.YXEggComponent ~= nil then
-                PlayerController.YXEggComponent:DropOriginalEggOnDeath(self)
+            if PlayerController ~= nil and PlayerController.YXOriginalTreasureComponent ~= nil then
+                PlayerController.YXOriginalTreasureComponent:DropOriginalTreasureOnDeath(self)
             end
             -- 死亡时若正在跑步机上累计：停止累计并结算（加不上的部分待补发），复活后补回永久速度
             if PlayerController ~= nil and PlayerController.YXRunningMachineComponent ~= nil then
@@ -279,14 +279,14 @@ function UGCPlayerPawn:InitCarryAnim()
         self.RopeClimbChanged:Add(self.ApplyCarryAnim, self)
         self:ApplyCarryAnim()
     end
-    local Message = "YX.OriginalEgg.HolderKeyChanged"
+    local Message = "YX.OriginalTreasure.HolderKeyChanged"
     UGCGenericMessageSystem.RegisterUserDefinedMessage(Message)
     UGCGenericMessageSystem.ListenUserDefinedGlobalMessage(self, Message, self,
-        function(...) self:OnOriginalEggHolderChanged(...) end)
+        function(...) self:OnOriginalTreasureHolderChanged(...) end)
 end
 
 -- 原始宝物广播了持有者变更：只看新旧持有者是不是自己，是就换动作
-function UGCPlayerPawn:OnOriginalEggHolderChanged(_, NewHolderKey, PreviousHolderKey)
+function UGCPlayerPawn:OnOriginalTreasureHolderChanged(_, NewHolderKey, PreviousHolderKey)
     if not UGCObjectUtility.IsObjectValid(self) then return end
     local New = tonumber(NewHolderKey) or 0
     local Prev = tonumber(PreviousHolderKey) or 0
@@ -302,15 +302,15 @@ function UGCPlayerPawn:OnOriginalEggHolderChanged(_, NewHolderKey, PreviousHolde
     end
     if not IsNewHolder and not IsPrevHolder then
         -- 其他玩家抢先拾取时，也要结束本地的临时挂接。
-        local Hand = self.HandOriginalEgg
-        if Hand and not Hand.bPuttingDown and UE.IsValid(Hand.OriginalEgg) and Hand.OriginalEgg:IsOccupied() then
-            self:StopOriginalEggHoldAnim()
+        local Hand = self.HandOriginalTreasure
+        if Hand and not Hand.bPuttingDown and UE.IsValid(Hand.OriginalTreasure) and Hand.OriginalTreasure:IsOccupied() then
+            self:StopOriginalTreasureHoldAnim()
         end
         return
     end
-    self.bCarryingOriginalEgg = IsNewHolder
-    if self.OriginalEggHoldAnim then
-        self:StopOriginalEggHoldAnim()
+    self.bCarryingOriginalTreasure = IsNewHolder
+    if self.OriginalTreasureHoldAnim then
+        self:StopOriginalTreasureHoldAnim()
     else
         self:ApplyCarryAnim()
     end
@@ -330,137 +330,137 @@ function UGCPlayerPawn:ApplyCarryPoseBlock()
     end
 end
 
-local OriginalEggHandSocket = "WeaponSocket_L"
+local OriginalTreasureHandSocket = "WeaponSocket_L"
 
-function UGCPlayerPawn.SetOriginalEggAbsoluteRotation(Model, Absolute)
+function UGCPlayerPawn.SetOriginalTreasureAbsoluteRotation(Model, Absolute)
     if UGCGameSystem.IsServer() then return end
     local Location = Model.bAbsoluteLocation
     local Scale = Model.bAbsoluteScale
     Model:SetAbsolute(Location == true or Location == 1, Absolute, Scale == true or Scale == 1)
 end
 
-function UGCPlayerPawn.LogOriginalEggAttachment(Stage, Model, Parent, Socket, Result)
+function UGCPlayerPawn.LogOriginalTreasureAttachment(Stage, Model, Parent, Socket, Result)
     local Ok, ActualParent, ActualSocket = pcall(function()
         return Model:GetAttachParent(), Model:GetAttachSocketName()
     end)
     if Result and Ok and ActualParent == Parent and ActualSocket == Socket then return end
-    ugcprint("[OriginalEggAttach] " .. Stage .. "异常 返回=" .. tostring(Result)
+    ugcprint("[OriginalTreasureAttach] " .. Stage .. "异常 返回=" .. tostring(Result)
         .. " 父组件匹配=" .. tostring(Ok and ActualParent == Parent)
         .. " 预期插槽=" .. tostring(Socket) .. " 实际插槽=" .. tostring(Ok and ActualSocket or "回读失败"))
 end
 
 -- 只移动模型，原始宝物的根组件仍留在服务端同步的位置。
-function UGCPlayerPawn:AttachOriginalEggToHand(OriginalEgg, bPuttingDown)
+function UGCPlayerPawn:AttachOriginalTreasureToHand(OriginalTreasure, bPuttingDown)
     if UGCGameSystem.IsServer() then return end
-    if not UE.IsValid(OriginalEgg) or not UE.IsValid(OriginalEgg.StaticMesh) then
-        ugcprint("[OriginalEggAttach] 跳过挂接：原始宝物或 StaticMesh 无效")
+    if not UE.IsValid(OriginalTreasure) or not UE.IsValid(OriginalTreasure.StaticMesh) then
+        ugcprint("[OriginalTreasureAttach] 跳过挂接：原始宝物或 StaticMesh 无效")
         return
     end
-    if not UE.IsValid(self.Mesh) or self.HandOriginalEgg then return end
+    if not UE.IsValid(self.Mesh) or self.HandOriginalTreasure then return end
     if bPuttingDown then
-        local HolderKey = tonumber(OriginalEgg.HolderKey) or 0
+        local HolderKey = tonumber(OriginalTreasure.HolderKey) or 0
         if HolderKey <= 0 or UGCGameSystem.GetPlayerPawnByPlayerKey(HolderKey) ~= self then return end
-    elseif OriginalEgg:IsOccupied() then
+    elseif OriginalTreasure:IsOccupied() then
         return
     end
-    local Model = OriginalEgg.StaticMesh
+    local Model = OriginalTreasure.StaticMesh
     local Parent = Model:GetAttachParent()
-    local Exists = UE.IsValid(Parent) and self.Mesh:DoesSocketExist(OriginalEggHandSocket)
+    local Exists = UE.IsValid(Parent) and self.Mesh:DoesSocketExist(OriginalTreasureHandSocket)
     if not Exists then
-        ugcprint("[OriginalEggAttach] " .. (UE.IsValid(Parent) and "插槽不可用 " .. OriginalEggHandSocket or "原父组件无效"))
+        ugcprint("[OriginalTreasureAttach] " .. (UE.IsValid(Parent) and "插槽不可用 " .. OriginalTreasureHandSocket or "原父组件无效"))
         return
     end
     local Socket = Model:GetAttachSocketName()
-    if Socket == OriginalEggHandSocket then return end
+    if Socket == OriginalTreasureHandSocket then return end
     local Transform = Model:GetRelativeTransform()
     local Absolute = Model.bAbsoluteRotation
     local Snap = EAttachmentRule.SnapToTarget
-    local Attached = Model:K2_AttachToComponent(self.Mesh, OriginalEggHandSocket, Snap, EAttachmentRule.KeepWorld, EAttachmentRule.KeepWorld, false)
-    UGCPlayerPawn.LogOriginalEggAttachment("挂接", Model, self.Mesh, OriginalEggHandSocket, Attached)
+    local Attached = Model:K2_AttachToComponent(self.Mesh, OriginalTreasureHandSocket, Snap, EAttachmentRule.KeepWorld, EAttachmentRule.KeepWorld, false)
+    UGCPlayerPawn.LogOriginalTreasureAttachment("挂接", Model, self.Mesh, OriginalTreasureHandSocket, Attached)
     if Attached then
-        OriginalEgg.HandPawn = self
-        self.HandOriginalEgg = {OriginalEgg = OriginalEgg, bPuttingDown = bPuttingDown, Model = Model, Parent = Parent, Socket = Socket, Transform = Transform,
+        OriginalTreasure.HandPawn = self
+        self.HandOriginalTreasure = {OriginalTreasure = OriginalTreasure, bPuttingDown = bPuttingDown, Model = Model, Parent = Parent, Socket = Socket, Transform = Transform,
             AbsoluteRotation = Absolute == true or Absolute == 1}
-        UGCPlayerPawn.SetOriginalEggAbsoluteRotation(Model, true)
+        UGCPlayerPawn.SetOriginalTreasureAbsoluteRotation(Model, true)
         Model:K2_SetWorldRotation(UGCMathUtility.MakeRotator(0, 0, 0), false, nil, true)
     end
 end
 
-function UGCPlayerPawn:ClearOriginalEggHoldVisual()
+function UGCPlayerPawn:ClearOriginalTreasureHoldVisual()
     if UGCGameSystem.IsServer() then return end
-    self.OriginalEggHoldRequest = nil
-    self.OriginalEggHoldAnim = nil
-    if self.RemoteOriginalEggTimer then
-        UGCTimerUtility.RemoveLuaTimer(self.RemoteOriginalEggTimer)
-        self.RemoteOriginalEggTimer = nil
+    self.OriginalTreasureHoldRequest = nil
+    self.OriginalTreasureHoldAnim = nil
+    if self.RemoteOriginalTreasureTimer then
+        UGCTimerUtility.RemoveLuaTimer(self.RemoteOriginalTreasureTimer)
+        self.RemoteOriginalTreasureTimer = nil
     end
-    if self.HandOriginalEgg then self:RestoreHandOriginalEgg() end
+    if self.HandOriginalTreasure then self:RestoreHandOriginalTreasure() end
 end
 
-function UGCPlayerPawn:RestoreHandOriginalEgg()
+function UGCPlayerPawn:RestoreHandOriginalTreasure()
     if UGCGameSystem.IsServer() then return end
-    local Hand = self.HandOriginalEgg
-    self.HandOriginalEgg = nil
+    local Hand = self.HandOriginalTreasure
+    self.HandOriginalTreasure = nil
     if not Hand then return end
-    if UE.IsValid(Hand.OriginalEgg) and Hand.OriginalEgg.HandPawn == self then Hand.OriginalEgg.HandPawn = nil end
-    if UE.IsValid(Hand.Model) then UGCPlayerPawn.SetOriginalEggAbsoluteRotation(Hand.Model, Hand.AbsoluteRotation) end
+    if UE.IsValid(Hand.OriginalTreasure) and Hand.OriginalTreasure.HandPawn == self then Hand.OriginalTreasure.HandPawn = nil end
+    if UE.IsValid(Hand.Model) then UGCPlayerPawn.SetOriginalTreasureAbsoluteRotation(Hand.Model, Hand.AbsoluteRotation) end
     if not UE.IsValid(Hand.Model) or not UE.IsValid(Hand.Parent) then
-        ugcprint("[OriginalEggAttach] 跳过恢复：模型或原父组件无效")
+        ugcprint("[OriginalTreasureAttach] 跳过恢复：模型或原父组件无效")
         return
     end
     local CurrentParent = Hand.Model:GetAttachParent()
     if CurrentParent ~= self.Mesh then
-        ugcprint("[OriginalEggAttach] 跳过恢复：当前父组件=" .. tostring(CurrentParent) .. " 预期=" .. tostring(self.Mesh))
+        ugcprint("[OriginalTreasureAttach] 跳过恢复：当前父组件=" .. tostring(CurrentParent) .. " 预期=" .. tostring(self.Mesh))
         return
     end
     local Keep = EAttachmentRule.KeepRelative
     local Restored = Hand.Model:K2_AttachToComponent(Hand.Parent, Hand.Socket, Keep, Keep, Keep, false)
-    UGCPlayerPawn.LogOriginalEggAttachment("恢复", Hand.Model, Hand.Parent, Hand.Socket, Restored)
+    UGCPlayerPawn.LogOriginalTreasureAttachment("恢复", Hand.Model, Hand.Parent, Hand.Socket, Restored)
     if Restored then
         Hand.Model:K2_SetRelativeTransform(Hand.Transform, false, nil, true)
-        if UE.IsValid(Hand.OriginalEgg) and Hand.OriginalEgg.GroundMeshOffset then
-            Hand.Model:K2_SetRelativeLocation(Hand.OriginalEgg.GroundMeshOffset, false, nil, true)
+        if UE.IsValid(Hand.OriginalTreasure) and Hand.OriginalTreasure.GroundMeshOffset then
+            Hand.Model:K2_SetRelativeLocation(Hand.OriginalTreasure.GroundMeshOffset, false, nil, true)
         end
     end
 end
 
-function UGCPlayerPawn:StartOriginalEggHoldAnim(Key, OriginalEgg)
+function UGCPlayerPawn:StartOriginalTreasureHoldAnim(Key, OriginalTreasure)
     if UGCGameSystem.IsServer() then return end
     if self.RopeAnimOn or not UE.IsValid(self.Mesh) then return end
     local Anim = self.ExtraAnimList and self.ExtraAnimList:Get(Key)
     if not UE.IsValid(Anim) then
-        ugcprint("[OriginalEgg] ExtraAnimList 未取到动画 " .. Key)
+        ugcprint("[OriginalTreasure] ExtraAnimList 未取到动画 " .. Key)
         return
     end
     local Duration = Anim:GetPlayLength() or Anim.SequenceLength
     if not Duration or Duration <= 0 then
-        ugcprint("[OriginalEgg] 无法读取动画时长 " .. Key)
+        ugcprint("[OriginalTreasure] 无法读取动画时长 " .. Key)
         return
     end
-    if self.OriginalEggHoldAnim then self:ClearOriginalEggHoldVisual() end
-    self.OriginalEggHoldAnim = Anim
+    if self.OriginalTreasureHoldAnim then self:ClearOriginalTreasureHoldVisual() end
+    self.OriginalTreasureHoldAnim = Anim
     self.CarryAnimOn = false
     self.Mesh:PlayAnimation(Anim, false)
     self.Mesh:SetPlayRate(1)
     -- 仅在拾取和放下动画期间让模型跟手，结束或取消后恢复到原始宝物的根组件。
-    if OriginalEgg and (Key == "EggPickUp" or Key == "EggPutDown") then
-        self:AttachOriginalEggToHand(OriginalEgg, Key == "EggPutDown")
+    if OriginalTreasure and (Key == "OriginalTreasurePickUp" or Key == "OriginalTreasurePutDown") then
+        self:AttachOriginalTreasureToHand(OriginalTreasure, Key == "OriginalTreasurePutDown")
     end
     -- 远端停止消息可能丢失，动画结束时自行还原。
     if self ~= UGCGameSystem.GetLocalPlayerPawn() then
-        self.RemoteOriginalEggTimer = UGCTimerUtility.CreateLuaTimer(Duration, function()
+        self.RemoteOriginalTreasureTimer = UGCTimerUtility.CreateLuaTimer(Duration, function()
             if not UE.IsValid(self) then return end
-            self.RemoteOriginalEggTimer = nil
-            self:StopOriginalEggHoldAnim()
+            self.RemoteOriginalTreasureTimer = nil
+            self:StopOriginalTreasureHoldAnim()
         end, false)
     end
     return Duration
 end
 
-function UGCPlayerPawn:StopOriginalEggHoldAnim()
+function UGCPlayerPawn:StopOriginalTreasureHoldAnim()
     if UGCGameSystem.IsServer() then return end
-    if not self.OriginalEggHoldAnim then return end
-    self:ClearOriginalEggHoldVisual()
+    if not self.OriginalTreasureHoldAnim then return end
+    self:ClearOriginalTreasureHoldVisual()
     self:ApplyCarryAnim(true)
 end
 
@@ -474,12 +474,12 @@ function UGCPlayerPawn:ApplyCarryAnim(ForceRestore)
         State = self.LocalRopeAnimState
     end
     local Climbing = State == 1 or State == 2
-    if self.OriginalEggHoldAnim and not Climbing then return end
+    if self.OriginalTreasureHoldAnim and not Climbing then return end
     if ForceRestore ~= true and not Climbing and not self.RopeAnimOn and bCarrying == (self.CarryAnimOn == true) then return end
     local Mesh = self.Mesh
     if Mesh == nil or not UGCObjectUtility.IsObjectValid(Mesh) then return end
     if Climbing then
-        if self.OriginalEggHoldAnim then self:ClearOriginalEggHoldVisual() end
+        if self.OriginalTreasureHoldAnim then self:ClearOriginalTreasureHoldVisual() end
         local Rate = State == 1 and 0 or 1
         if self.RopeAnimOn then
             Mesh:SetPlayRate(Rate)

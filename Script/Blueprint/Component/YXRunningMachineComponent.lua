@@ -257,8 +257,8 @@ local function CalcRunAnimRate(Pawn)
 end
 
 --- 角色是否正带着原始宝物：搬运表现由 UGCPlayerPawn 用单节点混合空间接管 Mesh，跑步机不能再动它
-function YXRunningMachineComponent.IsCarryingOriginalEgg(Pawn)
-    return Pawn ~= nil and Pawn.bCarryingOriginalEgg == true
+function YXRunningMachineComponent.IsCarryingOriginalTreasure(Pawn)
+    return Pawn ~= nil and Pawn.bCarryingOriginalTreasure == true
 end
 
 --- 角色当前是否在跑步机上（带原始宝物时跑步机不播动画，但这个标记仍在，Pawn 靠它决定跑不跑）
@@ -317,7 +317,7 @@ function YXRunningMachineComponent:ApplyRunningAnim(Pawn, bRunning)
         self:UpdateRunningTrail(Pawn, bRunning)
     end
     -- 带着原始宝物跑：只清掉自己的状态与定时器，不碰 Mesh（否则会把搬运的混合空间切回动画蓝图）
-    if YXRunningMachineComponent.IsCarryingOriginalEgg(Pawn) then
+    if YXRunningMachineComponent.IsCarryingOriginalTreasure(Pawn) then
         if State ~= nil then
             if State.Timer ~= nil then
                 UGCTimerUtility.RemoveLuaTimer(State.Timer)
@@ -358,7 +358,7 @@ function YXRunningMachineComponent:ApplyRunningAnim(Pawn, bRunning)
 
         -- 倍率每步都在涨：低频跟随刷新播放速率
         State.Timer = UGCTimerUtility.CreateLuaTimer(YXRunningMachineComponent.RunAnimRefreshInterval, function()
-            if not UGCObjectUtility.IsObjectValid(Pawn) or YXRunningMachineComponent.IsCarryingOriginalEgg(Pawn) then
+            if not UGCObjectUtility.IsObjectValid(Pawn) or YXRunningMachineComponent.IsCarryingOriginalTreasure(Pawn) then
                 -- 角色已销毁 / 改带原始宝物（Mesh 归搬运动画管）：自清定时器与状态，避免空转
                 if State.Timer ~= nil then
                     UGCTimerUtility.RemoveLuaTimer(State.Timer)
@@ -504,7 +504,7 @@ function YXRunningMachineComponent:StopAllRunningAnims()
         end
 
         local Mesh = GetPawnBodyMesh(Pawn)
-        if Mesh ~= nil and not YXRunningMachineComponent.IsCarryingOriginalEgg(Pawn) then
+        if Mesh ~= nil and not YXRunningMachineComponent.IsCarryingOriginalTreasure(Pawn) then
             Mesh:SetAnimationMode((EAnimationMode and EAnimationMode.AnimationBlueprint) or 0)
         end
     end

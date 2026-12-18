@@ -8,7 +8,7 @@ local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 
 -- 原始宝物生成点位：按点位 AreaID 在宝物表里筛出同 AreaID 的行，按 DropWeight 加权随机抽取一种原始宝物，
 -- 在点位位置生成对应的原始宝物（BP_OriginalTreasure_Base），并把宝物表的 TypeID 写进原始宝物的 TypeID。
--- 不在开局自动生成：只能由外部手动调用 SpawnOriginalEggByAreaID() 触发（GM 指令 SpawnOriginalEggArea，或玩法代码按需调用）。
+-- 不在开局自动生成：只能由外部手动调用 SpawnOriginalTreasureByAreaID() 触发（GM 指令 SpawnOriginalTreasureArea，或玩法代码按需调用）。
 -- 刷新语义：同一轮调用中先生成新的，再清掉本点位上一轮留下的原始宝物，反复调用不会越叠越多。
 -- 放下规则：本点位生成的原始宝物，若在「AreaID 对应的区域」内被放下 → 传回原生成点；在区域外放下则留在原地。
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
@@ -49,18 +49,18 @@ end
 --- 只跟踪本源自己生成的原始宝物，关卡里手摆的原始宝物不受影响
 --- 执行端：仅服务端
 ---@return number 实际清理掉的原始宝物数量
-function BP_SpawnOriginalTreasureArea_Base:ClearSpawnedOriginalEggs()
-    local OriginalEggList = self.SpawnedOriginalEggs
-    self.SpawnedOriginalEggs = {}
-    if OriginalEggList == nil then
+function BP_SpawnOriginalTreasureArea_Base:ClearSpawnedOriginalTreasures()
+    local OriginalTreasureList = self.SpawnedOriginalTreasures
+    self.SpawnedOriginalTreasures = {}
+    if OriginalTreasureList == nil then
         return 0
     end
 
     local Cleared = 0
-    for _, OriginalEgg in ipairs(OriginalEggList) do
-        if UGCObjectUtility.IsObjectValid(OriginalEgg) then
-            if OriginalEgg:IsFree() then
-                UGCActorComponentUtility.DestroyActor(OriginalEgg)
+    for _, OriginalTreasure in ipairs(OriginalTreasureList) do
+        if UGCObjectUtility.IsObjectValid(OriginalTreasure) then
+            if OriginalTreasure:IsFree() then
+                UGCActorComponentUtility.DestroyActor(OriginalTreasure)
                 Cleared = Cleared + 1
             else
                 ugcprint("[BP_SpawnOriginalTreasureArea_Base] 上一轮的原始宝物已被拾取/鉴定中，保留不清理，AreaID=" .. tostring(self.AreaID))
@@ -73,10 +73,10 @@ end
 
 -- ⭐ 生成（仅服务端）⭐
 --- 按点位 AreaID 加权随机选取一种原始宝物，在点位位置生成一件原始宝物
---- 刷新语义：生成成功后清掉本点位上一轮留下的原始宝物（详见 ClearSpawnedOriginalEggs）
+--- 刷新语义：生成成功后清掉本点位上一轮留下的原始宝物（详见 ClearSpawnedOriginalTreasures）
 --- 执行端：仅服务端
 ---@return BP_OriginalTreasure_Base|nil 生成的原始宝物，失败返回 nil
-function BP_SpawnOriginalTreasureArea_Base:SpawnOriginalEggByAreaID()
+function BP_SpawnOriginalTreasureArea_Base:SpawnOriginalTreasureByAreaID()
     if not UGCGameSystem.IsServer() then
         return nil
     end
@@ -105,60 +105,60 @@ function BP_SpawnOriginalTreasureArea_Base:SpawnOriginalEggByAreaID()
 
     local SpawnLoc = Vector.New(Loc.X, Loc.Y, Loc.Z + (tonumber(self.SpawnOffsetZ) or 0))
     local SpawnRot = Rot or Rotator.New(0, 0, 0)
-    local OriginalEgg = UGCActorComponentUtility.SpawnActor(self, OriginalTreasureClass, SpawnLoc, SpawnRot, Vector.New(1, 1, 1), nil)
-    if OriginalEgg == nil then
+    local OriginalTreasure = UGCActorComponentUtility.SpawnActor(self, OriginalTreasureClass, SpawnLoc, SpawnRot, Vector.New(1, 1, 1), nil)
+    if OriginalTreasure == nil then
         ugcprint("[BP_SpawnOriginalTreasureArea_Base] 生成原始宝物失败，AreaID=" .. tostring(self.AreaID))
         return nil
     end
 
     -- 刷新：新原始宝物已经生成成功，再清掉上一轮留下的原始宝物（旧列表里不含刚生成这个，不会误删）
-    self:ClearSpawnedOriginalEggs()
-    self.SpawnedOriginalEggs = { OriginalEgg }
+    self:ClearSpawnedOriginalTreasures()
+    self.SpawnedOriginalTreasures = { OriginalTreasure }
 
     -- 原始宝物的 BeginPlay 早于这里，生成时 TypeID 还是 0，需要再初始化一次配置
-    OriginalEgg:InitOriginalEggType(TypeID)
+    OriginalTreasure:InitOriginalTreasureType(TypeID)
 
     -- 记录出生信息（仅服务端，不需要同步）：放下时若在对应区域内，原始宝物会传回这个位置
-    OriginalEgg.OriginalEggSpawnArea = self
-    OriginalEgg.OriginalEggSpawnLocation = SpawnLoc
-    NewGuide.Notify("originalEgg",OriginalEgg)
+    OriginalTreasure.OriginalTreasureSpawnArea = self
+    OriginalTreasure.OriginalTreasureSpawnLocation = SpawnLoc
+    NewGuide.Notify("originalTreasure",OriginalTreasure)
 
     ugcprint("[BP_SpawnOriginalTreasureArea_Base] 生成原始宝物：AreaID=" .. tostring(self.AreaID)
         .. " TypeID=" .. tostring(TypeID) .. " Name=" .. tostring(Row.Name))
 
-    return OriginalEgg
+    return OriginalTreasure
 end
 
 -- ⭐ 落点结算（对外接口，仅服务端）⭐
---- 原始宝物被放下后由 BP_OriginalTreasure_Base:SettleDroppedOriginalEgg() 调过来：
+--- 原始宝物被放下后由 BP_OriginalTreasure_Base:SettleDroppedOriginalTreasure() 调过来：
 ---   落点在「AreaID 与本点位相同」的区域盒内 → 传回原生成点，返回 true；
 ---   区域外 / 点位没配 AreaID / 找不到对应区域 → 不动，返回 false（原始宝物留在原地）
 --- 执行端：仅服务端
----@param OriginalEgg BP_OriginalTreasure_Base 被放下的原始宝物
+---@param OriginalTreasure BP_OriginalTreasure_Base 被放下的原始宝物
 ---@return boolean 已传回生成点为 true
-function BP_SpawnOriginalTreasureArea_Base:ResolveDroppedOriginalEgg(OriginalEgg)
+function BP_SpawnOriginalTreasureArea_Base:ResolveDroppedOriginalTreasure(OriginalTreasure)
     if not UGCGameSystem.IsServer() then
         return false
     end
-    if OriginalEgg == nil or not UGCObjectUtility.IsObjectValid(OriginalEgg) then
+    if OriginalTreasure == nil or not UGCObjectUtility.IsObjectValid(OriginalTreasure) then
         return false
     end
 
-    local OriginalEggLoc = UGCActorComponentUtility.GetActorLocation(OriginalEgg)
-    if OriginalEggLoc == nil then
+    local OriginalTreasureLoc = UGCActorComponentUtility.GetActorLocation(OriginalTreasure)
+    if OriginalTreasureLoc == nil then
         return false
     end
-    if not self:IsLocationInMyArea(OriginalEggLoc) then
+    if not self:IsLocationInMyArea(OriginalTreasureLoc) then
         return false
     end
 
     -- 生成时记录的坐标优先；极端情况（字段丢失）退回点位当前位置
-    local HomeLoc = OriginalEgg.OriginalEggSpawnLocation or UGCActorComponentUtility.GetActorLocation(self)
+    local HomeLoc = OriginalTreasure.OriginalTreasureSpawnLocation or UGCActorComponentUtility.GetActorLocation(self)
     if HomeLoc == nil then
         return false
     end
 
-    UGCActorComponentUtility.SetActorLocation(OriginalEgg, HomeLoc)
+    UGCActorComponentUtility.SetActorLocation(OriginalTreasure, HomeLoc)
     ugcprint("[BP_SpawnOriginalTreasureArea_Base] 原始宝物在对应区域内被放下，已传回生成点 AreaID=" .. tostring(self.AreaID))
 
     return true

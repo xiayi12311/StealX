@@ -217,9 +217,9 @@ function UGCPlayerState:InitArchiveWhenReady(Elapsed)
         self.ArchiveReadyDelegate:Broadcast()
         local Pending = self.PendingRawTreasure
         self.PendingRawTreasure = nil
-        if Pending and UE.IsValid(Pending.Lobby) and UE.IsValid(Pending.Lobby.Box) and UE.IsValid(Pending.Egg)
+        if Pending and UE.IsValid(Pending.Lobby) and UE.IsValid(Pending.Lobby.Box) and UE.IsValid(Pending.OriginalTreasure)
             and UE.IsValid(Pending.Pawn) and Pending.Lobby.Box:IsOverlappingActor(Pending.Pawn) then
-            Pending.Lobby:TryStoreRawTreasure(Pending.Pawn, Pending.Egg)
+            Pending.Lobby:TryStoreRawTreasure(Pending.Pawn, Pending.OriginalTreasure)
         end
         NewGuide.Register(self)
         return
@@ -294,16 +294,16 @@ function UGCPlayerState:LoadRawTreasures()
 end
 
 -- 手持期间保留存档，交给鉴定流程时再扣除对应格子。
-function UGCPlayerState:ConsumeBagTreasure(Egg)
+function UGCPlayerState:ConsumeBagTreasure(OriginalTreasure)
     if not UGCGameSystem.IsServer() then return false end
-    if not self.bArchiveInited or not UE.IsValid(Egg) or not Egg.BagSlot
-        or not Egg:IsHeld() or not Egg:IsHeldByKey(UGCGameSystem.GetPlayerKeyByPlayerState(self))
-        or Egg.BagController ~= UGCGameSystem.GetPlayerControllerByPlayerState(self) then return false end
-    local Entry = self.OriginalTreasureBag and self.OriginalTreasureBag[Egg.BagSlot]
-    if not Entry or Entry.TypeID ~= Egg.TypeID or Entry.Scale ~= Egg.OriginalEggScale then return false end
+    if not self.bArchiveInited or not UE.IsValid(OriginalTreasure) or not OriginalTreasure.BagSlot
+        or not OriginalTreasure:IsHeld() or not OriginalTreasure:IsHeldByKey(UGCGameSystem.GetPlayerKeyByPlayerState(self))
+        or OriginalTreasure.BagController ~= UGCGameSystem.GetPlayerControllerByPlayerState(self) then return false end
+    local Entry = self.OriginalTreasureBag and self.OriginalTreasureBag[OriginalTreasure.BagSlot]
+    if not Entry or Entry.TypeID ~= OriginalTreasure.TypeID or Entry.Scale ~= OriginalTreasure.OriginalTreasureScale then return false end
     local Items = {}
     for i, Item in ipairs(self.OriginalTreasureBag) do
-        if i ~= Egg.BagSlot then Items[#Items + 1] = Item end
+        if i ~= OriginalTreasure.BagSlot then Items[#Items + 1] = Item end
     end
     if not self:SaveDataByKey(OriginalTreasureBagKey, Items) then return false end
     self.OriginalTreasureBag = Items
@@ -312,15 +312,15 @@ function UGCPlayerState:ConsumeBagTreasure(Egg)
 end
 
 -- 写成功后才替换缓存，失败时旧存档和手持物都保留。
-function UGCPlayerState:StoreRawTreasure(Egg)
+function UGCPlayerState:StoreRawTreasure(OriginalTreasure)
     if not UGCGameSystem.IsServer() then return false end
-    if not self.bArchiveInited or not self.OriginalTreasureBag or not UE.IsValid(Egg)
-        or Egg.BagSlot or Egg.bStoredInBag or not Egg:IsHeld()
-        or not Egg:IsHeldByKey(UGCGameSystem.GetPlayerKeyByPlayerState(self)) then return false end
-    local Entry = UGCPlayerState.MakeRawTreasure(Egg.TypeID, Egg.OriginalEggScale)
-    if not Entry or not Egg.Config or tonumber(Egg.Config.TypeID or Egg.Config.ID) ~= Entry.TypeID then
-        ugcprint("[UGCPlayerState] 原始宝物数据无效 TypeID=" .. tostring(Egg.TypeID)
-            .. " Scale=" .. tostring(Egg.OriginalEggScale))
+    if not self.bArchiveInited or not self.OriginalTreasureBag or not UE.IsValid(OriginalTreasure)
+        or OriginalTreasure.BagSlot or OriginalTreasure.bStoredInBag or not OriginalTreasure:IsHeld()
+        or not OriginalTreasure:IsHeldByKey(UGCGameSystem.GetPlayerKeyByPlayerState(self)) then return false end
+    local Entry = UGCPlayerState.MakeRawTreasure(OriginalTreasure.TypeID, OriginalTreasure.OriginalTreasureScale)
+    if not Entry or not OriginalTreasure.Config or tonumber(OriginalTreasure.Config.TypeID or OriginalTreasure.Config.ID) ~= Entry.TypeID then
+        ugcprint("[UGCPlayerState] 原始宝物数据无效 TypeID=" .. tostring(OriginalTreasure.TypeID)
+            .. " Scale=" .. tostring(OriginalTreasure.OriginalTreasureScale))
         return false
     end
 
@@ -329,10 +329,10 @@ function UGCPlayerState:StoreRawTreasure(Egg)
     Items[#Items + 1] = Entry
     if not self:IsSingleSaveSizeEnough(Items) or not self:IsTotalSizeEnough(OriginalTreasureBagKey, Items)
         or not self:SaveDataByKey(OriginalTreasureBagKey, Items) then
-        ugcprint("[UGCPlayerState] 原始宝物写档失败 PlayerKey=" .. tostring(Egg.HolderKey) .. " TypeID=" .. Entry.TypeID)
+        ugcprint("[UGCPlayerState] 原始宝物写档失败 PlayerKey=" .. tostring(OriginalTreasure.HolderKey) .. " TypeID=" .. Entry.TypeID)
         return false
     end
-    Egg.bStoredInBag = true
+    OriginalTreasure.bStoredInBag = true
     self.OriginalTreasureBag = Items
     self:SyncRawTreasures()
     return true

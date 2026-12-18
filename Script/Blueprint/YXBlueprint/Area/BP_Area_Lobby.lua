@@ -18,32 +18,32 @@ end
 function BP_Area_Lobby:OnPlayerEnter(PlayerKey)
     if not UGCGameSystem.IsServer() then return end
     local PC = UGCGameSystem.GetPlayerControllerByPlayerKey(PlayerKey)
-    if not UE.IsValid(PC) or not UE.IsValid(PC.YXEggComponent) then return end
-    local Egg = PC.YXEggComponent:FindMyHeldOriginalEgg()
-    if not UE.IsValid(Egg) then return end
-    self:TryStoreRawTreasure(UGCGameSystem.GetPlayerPawnByPlayerController(PC), Egg)
+    if not UE.IsValid(PC) or not UE.IsValid(PC.YXOriginalTreasureComponent) then return end
+    local OriginalTreasure = PC.YXOriginalTreasureComponent:FindMyHeldOriginalTreasure()
+    if not UE.IsValid(OriginalTreasure) then return end
+    self:TryStoreRawTreasure(UGCGameSystem.GetPlayerPawnByPlayerController(PC), OriginalTreasure)
 end
 
-function BP_Area_Lobby:TryStoreRawTreasure(Pawn, Egg)
+function BP_Area_Lobby:TryStoreRawTreasure(Pawn, OriginalTreasure)
     if not UGCGameSystem.IsServer() then return end
-    if not UE.IsValid(Pawn) or not UE.IsValid(Egg) or Egg.bStoredInBag or Egg.bStoringInBag
-        or not Egg:IsHeld() or Egg:GetAttachParentActor() ~= Pawn then return end
+    if not UE.IsValid(Pawn) or not UE.IsValid(OriginalTreasure) or OriginalTreasure.bStoredInBag or OriginalTreasure.bStoringInBag
+        or not OriginalTreasure:IsHeld() or OriginalTreasure:GetAttachParentActor() ~= Pawn then return end
     local State = UGCGameSystem.GetPlayerStateByPlayerPawn(Pawn)
     if not UE.IsValid(State) then return end
     -- 背包取出的私人物品穿过大厅时保持手持，不重复入包。
-    if Egg.BagSlot then return end
+    if OriginalTreasure.BagSlot then return end
     if not State.bArchiveInited then
         -- 读档完成后仍在大厅且仍持有这一件才补交。
-        State.PendingRawTreasure = { Lobby = self, Pawn = Pawn, Egg = Egg }
+        State.PendingRawTreasure = { Lobby = self, Pawn = Pawn, OriginalTreasure = OriginalTreasure }
         return
     end
 
-    Egg.bStoringInBag = true
-    local bSaved = State:StoreRawTreasure(Egg)
-    Egg.bStoringInBag = nil
+    OriginalTreasure.bStoringInBag = true
+    local bSaved = State:StoreRawTreasure(OriginalTreasure)
+    OriginalTreasure.bStoringInBag = nil
     if bSaved then
-        Egg:SetHolderKey(0)
-        UGCActorComponentUtility.DestroyActor(Egg)
+        OriginalTreasure:SetHolderKey(0)
+        UGCActorComponentUtility.DestroyActor(OriginalTreasure)
     end
     local PC = UGCGameSystem.GetPlayerControllerByPlayerState(State)
     if UE.IsValid(PC) and UE.IsValid(PC.YXWidgetMangerComponent) then

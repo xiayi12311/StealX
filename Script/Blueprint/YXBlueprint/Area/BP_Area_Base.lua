@@ -3,7 +3,7 @@
 ---@field DefaultSceneRoot USceneComponent
 ---@field AreaID int32
 ---@field Guardian BP_Guardian_Base_C
----@field EggSpawns ULuaArrayHelper<BP_SpawnOriginalTreasureArea_Base_C>
+---@field OriginalTreasureSpawns ULuaArrayHelper<BP_SpawnOriginalTreasureArea_Base_C>
 --Edit Below--
 -- 区域基类：只放各区域共用的能力——三维盒判定、进出重叠事件、读表、注册表与查询、进出提示。
 -- 野外区域（门卫 + 原始宝物点位）在 BP_Area_Field.lua；大厅区域（只做位置判断）在 BP_Area_Lobby.lua。

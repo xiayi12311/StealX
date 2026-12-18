@@ -9,7 +9,7 @@ local BP_Area_Field = setmetatable({}, { __index = Base })
 BP_Area_Field.__index = BP_Area_Field
 
 -- 原始宝物归属轮询间隔（秒）：服务端只读本区域原始宝物的 HolderKey
-BP_Area_Field.OriginalEggHoldCheckInterval = 0.2
+BP_Area_Field.OriginalTreasureHoldCheckInterval = 0.2
 
 -- 失去目标的滞后（秒）：玩家连续这么久不在任何野外区域内才清目标
 -- （区域之间有缝隙，立刻清会误判成回大厅）
@@ -29,12 +29,12 @@ function BP_Area_Field:ReceiveBeginPlay()
         self.VoxelPawnEnteredDelegate:Add(self.OnTerrainTriggerEntered, self)
     end
     self:AssignSpawnAreaIDs()      -- 先写 AreaID，点位靠它找区域盒
-    self:SpawnOriginalEggsFromSpawnAreas() -- 开局生成原始宝物
-    self:StartOriginalEggHoldCheck()
+    self:SpawnOriginalTreasuresFromSpawnAreas() -- 开局生成原始宝物
+    self:StartOriginalTreasureHoldCheck()
 end
 
 function BP_Area_Field:ReceiveEndPlay()
-    self:StopOriginalEggHoldCheck()
+    self:StopOriginalTreasureHoldCheck()
 
     if UGCGameSystem.IsServer() then
         if self.VoxelPawnEnteredDelegate then
@@ -106,11 +106,11 @@ function BP_Area_Field:GetDistanceToGuardian(Guardian, Location)
 end
 
 -- 启动原始宝物归属轮询（仅服务端）：只要求配了门卫，原始宝物每轮现取（开局可能一件都没有）。
-function BP_Area_Field:StartOriginalEggHoldCheck()
+function BP_Area_Field:StartOriginalTreasureHoldCheck()
     if not UGCGameSystem.IsServer() then
         return
     end
-    if self.OriginalEggHoldTimer ~= nil then
+    if self.OriginalTreasureHoldTimer ~= nil then
         return
     end
     if self:GetGuardian() == nil then
@@ -118,7 +118,7 @@ function BP_Area_Field:StartOriginalEggHoldCheck()
         return
     end
 
-    local Spawns = self.EggSpawns
+    local Spawns = self.OriginalTreasureSpawns
     local SpawnCount = 0
     if Spawns ~= nil then
         SpawnCount = Spawns:Num()
@@ -126,44 +126,44 @@ function BP_Area_Field:StartOriginalEggHoldCheck()
 
     self.LoseTargetElapsed = 0
     self.LastTargetKey = 0
-    self.OriginalEggHoldTimer = UGCTimerUtility.CreateLuaTimer(BP_Area_Field.OriginalEggHoldCheckInterval, function()
-        self:OnOriginalEggHoldCheck()
+    self.OriginalTreasureHoldTimer = UGCTimerUtility.CreateLuaTimer(BP_Area_Field.OriginalTreasureHoldCheckInterval, function()
+        self:OnOriginalTreasureHoldCheck()
     end, true)
 
     self:LogArea(string.format("原始宝物归属轮询启动 AreaID=%s 点位数=%d 间隔=%.2fs",
-        tostring(self:GetAreaID()), SpawnCount, BP_Area_Field.OriginalEggHoldCheckInterval))
+        tostring(self:GetAreaID()), SpawnCount, BP_Area_Field.OriginalTreasureHoldCheckInterval))
 end
 
-function BP_Area_Field:StopOriginalEggHoldCheck()
-    if self.OriginalEggHoldTimer ~= nil then
-        UGCTimerUtility.RemoveLuaTimer(self.OriginalEggHoldTimer)
-        self.OriginalEggHoldTimer = nil
+function BP_Area_Field:StopOriginalTreasureHoldCheck()
+    if self.OriginalTreasureHoldTimer ~= nil then
+        UGCTimerUtility.RemoveLuaTimer(self.OriginalTreasureHoldTimer)
+        self.OriginalTreasureHoldTimer = nil
     end
 end
 
 -- 0.2s 一次：现取原始宝物读 HolderKey，选出该被追的玩家推给门卫
-function BP_Area_Field:OnOriginalEggHoldCheck()
+function BP_Area_Field:OnOriginalTreasureHoldCheck()
     if not UGCGameSystem.IsServer() then
         return
     end
 
     local Guardian = self:GetGuardian()
     if Guardian == nil then
-        self:StopOriginalEggHoldCheck()
+        self:StopOriginalTreasureHoldCheck()
         return
     end
 
     -- 每轮现取：点位刷新原始宝物后自动跟上
-    local OriginalEggList = self:CollectOriginalEggs()
+    local OriginalTreasureList = self:CollectOriginalTreasures()
 
     -- 记录每件原始宝物上一次的持有者，识别"刚被偷"的原始宝物（无主 → 有主）
     local NewStolenPawn, NewStolenKey = nil, 0
-    local HolderCache = self.OriginalEggHolderCache
+    local HolderCache = self.OriginalTreasureHolderCache
     local NextCache = {}
-    for i = 1, #OriginalEggList do
-        local OriginalEgg = OriginalEggList[i]
-        local HolderKey = tonumber(OriginalEgg.HolderKey) or 0
-        local OriginalTreasurePath = UGCObjectUtility.GetObjectPathName(OriginalEgg)
+    for i = 1, #OriginalTreasureList do
+        local OriginalTreasure = OriginalTreasureList[i]
+        local HolderKey = tonumber(OriginalTreasure.HolderKey) or 0
+        local OriginalTreasurePath = UGCObjectUtility.GetObjectPathName(OriginalTreasure)
         NextCache[OriginalTreasurePath] = HolderKey
         -- 首轮只建缓存，忽略首轮已被持有的原始宝物
         if HolderCache ~= nil and HolderKey > 0
@@ -174,13 +174,13 @@ function BP_Area_Field:OnOriginalEggHoldCheck()
             end
         end
     end
-    self.OriginalEggHolderCache = NextCache
+    self.OriginalTreasureHolderCache = NextCache
 
     local BestPawn, BestKey, BestDist = nil, 0, nil
 
-    for i = 1, #OriginalEggList do
-        local OriginalEgg = OriginalEggList[i]
-        local HolderKey = tonumber(OriginalEgg.HolderKey) or 0
+    for i = 1, #OriginalTreasureList do
+        local OriginalTreasure = OriginalTreasureList[i]
+        local HolderKey = tonumber(OriginalTreasure.HolderKey) or 0
 
         -- 候选：持有者还在场上，且人在任意野外区域内
         if HolderKey > 0 then
@@ -202,7 +202,7 @@ function BP_Area_Field:OnOriginalEggHoldCheck()
         if NewStolenPawn ~= nil then
             self.LastTargetKey = NewStolenKey
             self.LoseTargetElapsed = 0
-            Guardian:OnOriginalEggStolen(NewStolenPawn)
+            Guardian:OnOriginalTreasureStolen(NewStolenPawn)
             self:LogArea(string.format("回位中检测到新偷取的原始宝物 AreaID=%s Key=%s",
                 tostring(self:GetAreaID()), tostring(NewStolenKey)))
         end
@@ -220,7 +220,7 @@ function BP_Area_Field:OnOriginalEggHoldCheck()
                 tostring(self:GetAreaID()), tostring(BestKey), BestDist or -1))
         end
     else
-        self.LoseTargetElapsed = (tonumber(self.LoseTargetElapsed) or 0) + BP_Area_Field.OriginalEggHoldCheckInterval
+        self.LoseTargetElapsed = (tonumber(self.LoseTargetElapsed) or 0) + BP_Area_Field.OriginalTreasureHoldCheckInterval
         if self.LoseTargetElapsed >= BP_Area_Field.LoseTargetGraceTime and (tonumber(self.LastTargetKey) or 0) ~= 0 then
             self.LastTargetKey = 0
             Guardian:ClearChaseTarget()
@@ -231,14 +231,14 @@ function BP_Area_Field:OnOriginalEggHoldCheck()
 end
 
 -- ⭐ 点位归属（服务端）⭐
--- 把本区域 AreaID 覆盖写进 EggSpawns 里每个点位：点位按 AreaID 找区域盒结算落点，必须与区域一致。
+-- 把本区域 AreaID 覆盖写进 OriginalTreasureSpawns 里每个点位：点位按 AreaID 找区域盒结算落点，必须与区域一致。
 -- 只在服务端做（点位逻辑全在服务端，AreaID 不复制）。
 function BP_Area_Field:AssignSpawnAreaIDs()
     if not UGCGameSystem.IsServer() then
         return
     end
 
-    local Spawns = self.EggSpawns
+    local Spawns = self.OriginalTreasureSpawns
     if Spawns == nil then
         return
     end
@@ -259,12 +259,12 @@ end
 
 -- 让每个点位各生成一次原始宝物（仅服务端）；初始化与 OnDayReset 共用。返回生成数。
 -- 点位自身是刷新语义，重复调用不会叠加。
-function BP_Area_Field:SpawnOriginalEggsFromSpawnAreas()
+function BP_Area_Field:SpawnOriginalTreasuresFromSpawnAreas()
     if not UGCGameSystem.IsServer() then
         return 0
     end
 
-    local Spawns = self.EggSpawns
+    local Spawns = self.OriginalTreasureSpawns
     if Spawns == nil then
         return 0
     end
@@ -275,7 +275,7 @@ function BP_Area_Field:SpawnOriginalEggsFromSpawnAreas()
         local SpawnArea = Spawns:Get(i)
         if SpawnArea ~= nil and UGCObjectUtility.IsObjectValid(SpawnArea) then
             -- 点位内部失败会自己打日志
-            if SpawnArea:SpawnOriginalEggByAreaID() ~= nil then
+            if SpawnArea:SpawnOriginalTreasureByAreaID() ~= nil then
                 Spawned = Spawned + 1
             end
         end
@@ -287,11 +287,11 @@ function BP_Area_Field:SpawnOriginalEggsFromSpawnAreas()
     return Spawned
 end
 
--- 取各点位当前生成的原始宝物（每次现取，不缓存）。EggSpawns 用 Num()/Get(i)，点位 SpawnedOriginalEggs 用 ipairs。
-function BP_Area_Field:CollectOriginalEggs()
+-- 取各点位当前生成的原始宝物（每次现取，不缓存）。OriginalTreasureSpawns 用 Num()/Get(i)，点位 SpawnedOriginalTreasures 用 ipairs。
+function BP_Area_Field:CollectOriginalTreasures()
     local Result = {}
 
-    local Spawns = self.EggSpawns
+    local Spawns = self.OriginalTreasureSpawns
     if Spawns == nil then
         return Result
     end
@@ -300,11 +300,11 @@ function BP_Area_Field:CollectOriginalEggs()
     for i = 1, Count do
         local SpawnArea = Spawns:Get(i)
         if SpawnArea ~= nil and UGCObjectUtility.IsObjectValid(SpawnArea) then
-            local Spawned = SpawnArea.SpawnedOriginalEggs
+            local Spawned = SpawnArea.SpawnedOriginalTreasures
             if type(Spawned) == "table" then
-                for _, OriginalEgg in ipairs(Spawned) do
-                    if OriginalEgg ~= nil and UGCObjectUtility.IsObjectValid(OriginalEgg) then
-                        Result[#Result + 1] = OriginalEgg
+                for _, OriginalTreasure in ipairs(Spawned) do
+                    if OriginalTreasure ~= nil and UGCObjectUtility.IsObjectValid(OriginalTreasure) then
+                        Result[#Result + 1] = OriginalTreasure
                     end
                 end
             end
@@ -321,7 +321,7 @@ function BP_Area_Field:OnDayReset()
         return
     end
 
-    local Spawned = self:SpawnOriginalEggsFromSpawnAreas()
+    local Spawned = self:SpawnOriginalTreasuresFromSpawnAreas()
     local Ropes = Rope.DestroyInArea(self)
     self:LogArea(string.format("OnDayReset AreaID=%s 生成原始宝物数=%d 销毁绳数=%d",
         tostring(self:GetAreaID()), Spawned, Ropes))

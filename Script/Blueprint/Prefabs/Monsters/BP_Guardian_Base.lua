@@ -302,11 +302,11 @@ function BP_Guardian_Base:UpdateReturningHome()
 end
 
 -- 仅服务端：玩家新偷取的原始宝物时打断回位并立即追击。
-function BP_Guardian_Base:OnOriginalEggStolen(Pawn)
+function BP_Guardian_Base:OnOriginalTreasureStolen(Pawn)
     if not UGCGameSystem.IsServer() then return end
     if self:IsSdfRopeDead() then return end
     if self.bReturningHome then
-        self:AbortSdfReturnRope("new_original_egg")
+        self:AbortSdfReturnRope("new_original_treasure")
     end
     self:SetChaseTarget(Pawn)
 end

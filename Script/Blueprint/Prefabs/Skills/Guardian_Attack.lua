@@ -6,7 +6,7 @@ local Guardian_Attack = {}
 local Guardian = require("Script.Blueprint.Prefabs.Monsters.BP_Guardian_Base")
 
 -- 行为冲量命中时让黑板 Target 手上的原始宝物掉落，落点遵循原始宝物自身逻辑；双端都会调用，只在服务端执行。
-function Guardian_Attack:DropPawnEgg()
+function Guardian_Attack:DropPawnOriginalTreasure()
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -32,11 +32,11 @@ function Guardian_Attack:DropPawnEgg()
     end
 
     local Controller = UGCGameSystem.GetPlayerControllerByPlayerKey(PlayerKey)
-    if Controller == nil or Controller.YXEggComponent == nil then
+    if Controller == nil or Controller.YXOriginalTreasureComponent == nil then
         return
     end
 
-    Controller.YXEggComponent:TryDropOriginalEgg()
+    Controller.YXOriginalTreasureComponent:TryDropOriginalTreasure()
 end
 
 --[[

@@ -3,7 +3,7 @@
 ---@field YX_DisplayTableComponent YX_DisplayTableComponent_C
 ---@field YXWidgetMangerComponent YXWidgetMangerComponent_C
 ---@field YXTerritoryComponent YXTerritoryComponent_C
----@field YXEggComponent YXOriginalTreasureComponent_C
+---@field YXOriginalTreasureComponent YXOriginalTreasureComponent_C
 ---@field YXFloatTextComponent YXFloatTextComponent_C
 ---@field YXRunningMachineComponent YXRunningMachineComponent_C
 --Edit Below--
@@ -229,8 +229,8 @@ end
 -- 仅供本控制器在服务端读取宝物实际持有状态。
 function UGCPlayerController:IsHoldingGuardianTreasure()
     if not UGCGameSystem.IsServer() then return false end
-    local originalEggComponent = self.YXEggComponent
-    return UE.IsValid(originalEggComponent) and originalEggComponent:FindMyHeldOriginalEgg() ~= nil
+    local originalTreasureComponent = self.YXOriginalTreasureComponent
+    return UE.IsValid(originalTreasureComponent) and originalTreasureComponent:FindMyHeldOriginalTreasure() ~= nil
 end
 
 function UGCPlayerController:EnterGuardianArrowArea(area, pawn, guardian)
@@ -315,11 +315,11 @@ function UGCPlayerController:C2S_CarryOriginalTreasure(Position, TypeID, Scale, 
     if not UGCGameSystem.IsServer() then return end
     local State = UGCGameSystem.GetPlayerStateByPlayerController(self)
     local Key = UGCGameSystem.GetPlayerKeyByPlayerController(self)
-    local Eggs = self.YXEggComponent
-    if not UE.IsValid(State) or not State.bArchiveInited or not UE.IsValid(Eggs)
+    local OriginalTreasures = self.YXOriginalTreasureComponent
+    if not UE.IsValid(State) or not State.bArchiveInited or not UE.IsValid(OriginalTreasures)
         or not Key or Key <= 0 or UGCGameSystem.GetPlayerKeyByPlayerState(State) ~= Key
         or type(Position) ~= "number" or Position < 1 or Position % 1 ~= 0
-        or type(bReturn) ~= "boolean" or not Eggs:PassActionInterval() then
+        or type(bReturn) ~= "boolean" or not OriginalTreasures:PassActionInterval() then
         ugcprint("[UGCPlayerController] 拒绝背包操作，身份、格子或频率异常 PlayerKey=" .. tostring(Key))
         return
     end
@@ -329,7 +329,7 @@ function UGCPlayerController:C2S_CarryOriginalTreasure(Position, TypeID, Scale, 
         ugcprint("[UGCPlayerController] 背包格子数据不匹配 PlayerKey=" .. Key .. " Slot=" .. Position)
         return
     end
-    local Reason = Eggs:CarryBagTreasure(self, Position, Entry, bReturn)
+    local Reason = OriginalTreasures:CarryBagTreasure(self, Position, Entry, bReturn)
     if Reason then
         ugcprint("[UGCPlayerController] 拒绝背包操作 PlayerKey=" .. Key .. " 原因=" .. Reason)
         if UE.IsValid(self.YXWidgetMangerComponent) then self.YXWidgetMangerComponent:ShowTipsUI_Server(Reason) end
@@ -710,7 +710,7 @@ end
 
 -- GM：让所有原始宝物点位重新按 AreaID 生成一次原始宝物；AreaID 为空表示全部点位
 -- 点位自身是刷新语义：生成新的同时清掉上一轮还留在点位上的原始宝物，重复执行不会叠加
-function UGCPlayerController:GM_SpawnOriginalEggAreas(AreaID)
+function UGCPlayerController:GM_SpawnOriginalTreasureAreas(AreaID)
     if not UGCGameSystem.IsServer() then return end
 
     local Areas = GetAllActorsByClassPath(self.OriginalTreasureAreaClassPath)
@@ -721,7 +721,7 @@ function UGCPlayerController:GM_SpawnOriginalEggAreas(AreaID)
     for _, Area in ipairs(Areas) do
         if UGCObjectUtility.IsObjectValid(Area) then
             if FilterAreaID == nil or (tonumber(Area.AreaID) or 0) == FilterAreaID then
-                if Area:SpawnOriginalEggByAreaID() ~= nil then
+                if Area:SpawnOriginalTreasureByAreaID() ~= nil then
                     Count = Count + 1
                 end
             end
@@ -732,16 +732,16 @@ function UGCPlayerController:GM_SpawnOriginalEggAreas(AreaID)
 end
 
 -- GM：销毁场景内所有原始宝物（清场测试用）
-function UGCPlayerController:GM_ClearOriginalEggs()
+function UGCPlayerController:GM_ClearOriginalTreasures()
     if not UGCGameSystem.IsServer() then return end
 
-    local OriginalEggs = GetAllActorsByClassPath(self.OriginalTreasureClassPath)
-    if OriginalEggs == nil then return end
+    local OriginalTreasures = GetAllActorsByClassPath(self.OriginalTreasureClassPath)
+    if OriginalTreasures == nil then return end
 
     local Count = 0
-    for _, OriginalEgg in ipairs(OriginalEggs) do
-        if UGCObjectUtility.IsObjectValid(OriginalEgg) then
-            UGCActorComponentUtility.DestroyActor(OriginalEgg)   -- EndPlay 里会自己清掉鉴定计时器
+    for _, OriginalTreasure in ipairs(OriginalTreasures) do
+        if UGCObjectUtility.IsObjectValid(OriginalTreasure) then
+            UGCActorComponentUtility.DestroyActor(OriginalTreasure)   -- EndPlay 里会自己清掉鉴定计时器
             Count = Count + 1
         end
     end
@@ -922,41 +922,41 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                 UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "AddGameAttributeValue", InData)
             end
         end,
-        ["PickEgg"] = function(self, InData)
+        ["PickOriginalTreasure"] = function(self, InData)
             if self:HasAuthority() then
-                self.YXEggComponent:TryPickOriginalEgg()
+                self.YXOriginalTreasureComponent:TryPickOriginalTreasure()
             else
-                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "PickEgg", InData)
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "PickOriginalTreasure", InData)
             end
         end,
-        ["DropEgg"] = function(self, InData)
+        ["DropOriginalTreasure"] = function(self, InData)
             if self:HasAuthority() then
-                self.YXEggComponent:TryDropOriginalEgg()
+                self.YXOriginalTreasureComponent:TryDropOriginalTreasure()
             else
-                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "DropEgg", InData)
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "DropOriginalTreasure", InData)
             end
         end,
-        ["IncubateEgg"] = function(self, InData)
+        ["IncubateOriginalTreasure"] = function(self, InData)
             if self:HasAuthority() then
-                self.YXEggComponent:TryIncubateOriginalEgg()
+                self.YXOriginalTreasureComponent:TryIncubateOriginalTreasure()
             else
-                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "IncubateEgg", InData)
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "IncubateOriginalTreasure", InData)
             end
         end,
-        -- 原始宝物点位生成测试：SpawnEggArea [AreaID]，不带参数刷全部点位
-        ["SpawnEggArea"] = function(self, InData)
+        -- 原始宝物点位生成测试：SpawnOriginalTreasureArea [AreaID]，不带参数刷全部点位
+        ["SpawnOriginalTreasureArea"] = function(self, InData)
             if self:HasAuthority() then
-                self:GM_SpawnOriginalEggAreas(InData and InData[1])
+                self:GM_SpawnOriginalTreasureAreas(InData and InData[1])
             else
-                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "SpawnEggArea", InData)
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "SpawnOriginalTreasureArea", InData)
             end
         end,
         -- 原始宝物清场测试：销毁场景内所有原始宝物
-        ["ClearEggs"] = function(self, InData)
+        ["ClearOriginalTreasures"] = function(self, InData)
             if self:HasAuthority() then
-                self:GM_ClearOriginalEggs()
+                self:GM_ClearOriginalTreasures()
             else
-                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "ClearEggs", InData)
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "ClearOriginalTreasures", InData)
             end
         end,
         -- 宝物表内容打印（排查配置用）

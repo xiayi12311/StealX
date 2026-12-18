@@ -68,42 +68,42 @@ function BPWidget_IteractionButtons:LuaInit()
 	self.Button_Take.OnClicked:Add(self.Button_Take_OnClicked, self);
 	self.Button_StopRunning.OnClicked:Add(self.Button_StopRunning_OnClicked, self);
 	-- [Editor Generated Lua] BindingEvent End;
-	self:CancelOriginalEggHold()
+	self:CancelOriginalTreasureHold()
 	self:RefreshState()
 	-- Construct 启动刷新，控件重新显示时也会恢复刷新。
 end
 function BPWidget_IteractionButtons:Button_Steal_OnPressed()
-	self:StartOriginalEggHold("Pick", "EggPickUp")
+	self:StartOriginalTreasureHold("Pick", "OriginalTreasurePickUp")
 end
 function BPWidget_IteractionButtons:Button_Steal_OnReleased()
-	if self.HoldState == "Pick" then self:CancelOriginalEggHold() end
+	if self.HoldState == "Pick" then self:CancelOriginalTreasureHold() end
 end
 function BPWidget_IteractionButtons:Button_Drop_OnClicked()
 	local GameState = UGCGameSystem.GetGameState()
-	GameState.YX_RPCComponent:SendToServerWithKey("C2S_DropOriginalEgg")
+	GameState.YX_RPCComponent:SendToServerWithKey("C2S_DropOriginalTreasure")
 end
 function BPWidget_IteractionButtons:Button_Incubate_OnPressed()
-	self:StartOriginalEggHold("Incubate", "EggPutDown")
+	self:StartOriginalTreasureHold("Incubate", "OriginalTreasurePutDown")
 end
 function BPWidget_IteractionButtons:Button_Incubate_OnReleased()
-	if self.HoldState == "Incubate" then self:CancelOriginalEggHold() end
+	if self.HoldState == "Incubate" then self:CancelOriginalTreasureHold() end
 end
 -- 「完成鉴定」按钮：先把相机拉到原始宝物的 +Y 前方做展演，再请求服务端把原始宝物兑现成宝物
 function BPWidget_IteractionButtons:Button_FinishAuthenticate_OnClicked()
 	local controller = self:GetInteractionController()
-	local originalEggComponent = controller and controller.YXEggComponent
-	if UE.IsValid(originalEggComponent) then
-		originalEggComponent:StartHatchShowcase()
+	local originalTreasureComponent = controller and controller.YXOriginalTreasureComponent
+	if UE.IsValid(originalTreasureComponent) then
+		originalTreasureComponent:StartHatchShowcase()
 	end
 	local GameState = UGCGameSystem.GetGameState()
-	GameState.YX_RPCComponent:SendToServerWithKey("C2S_FinishHatchOriginalEgg")
+	GameState.YX_RPCComponent:SendToServerWithKey("C2S_FinishHatchOriginalTreasure")
 end
 -- 「收入展馆」按钮：把展演相机归位，并把宝物抱起来
 function BPWidget_IteractionButtons:Button_PutIn_OnClicked()
 	local controller = self:GetInteractionController()
-	local originalEggComponent = controller and controller.YXEggComponent
-	if UE.IsValid(originalEggComponent) then
-		originalEggComponent:StopHatchShowcase()
+	local originalTreasureComponent = controller and controller.YXOriginalTreasureComponent
+	if UE.IsValid(originalTreasureComponent) then
+		originalTreasureComponent:StopHatchShowcase()
 	end
 end
 -- 「展示」按钮：把手里的宝物摆到脚下的展台上
@@ -153,38 +153,38 @@ function BPWidget_IteractionButtons:OnStowDumbbell()
 	end
 end
 
-function BPWidget_IteractionButtons.NotifyOriginalEggHold(Key)
+function BPWidget_IteractionButtons.NotifyOriginalTreasureHold(Key)
 	if UGCGameSystem.IsServer() then return end
 	local GameState = UGCGameSystem.GetGameState()
 	if not UE.IsValid(GameState) then return end
 	local Net = GameState.YX_RPCComponent
 	if UE.IsValid(Net) then
-		Net:SendToServerUnreliable("C2S_OriginalEggHoldAnim", Key, UGCGameSystem.GetLocalPlayerKey())
+		Net:SendToServerUnreliable("C2S_OriginalTreasureHoldAnim", Key, UGCGameSystem.GetLocalPlayerKey())
 	end
 end
 
-function BPWidget_IteractionButtons:GetHoldOriginalEgg(State)
+function BPWidget_IteractionButtons:GetHoldOriginalTreasure(State)
 	if UGCGameSystem.IsServer() then return end
 	local PC = self:GetInteractionController()
-	local OriginalEggs = PC and PC.YXEggComponent
-	if not UE.IsValid(OriginalEggs) then return end
-	if State == "Pick" then return OriginalEggs:FindNearestFreeOriginalEgg() end
-	if State == "Incubate" then return OriginalEggs:FindMyHeldOriginalEgg() end
+	local OriginalTreasures = PC and PC.YXOriginalTreasureComponent
+	if not UE.IsValid(OriginalTreasures) then return end
+	if State == "Pick" then return OriginalTreasures:FindNearestFreeOriginalTreasure() end
+	if State == "Incubate" then return OriginalTreasures:FindMyHeldOriginalTreasure() end
 end
 
-function BPWidget_IteractionButtons:StartOriginalEggHold(State, Key)
+function BPWidget_IteractionButtons:StartOriginalTreasureHold(State, Key)
 	if UGCGameSystem.IsServer() then return end
 	if self.HoldState or self:GetInteractionState() ~= State then return end
 	local Pawn = UGCGameSystem.GetLocalPlayerPawn()
-	if not UE.IsValid(Pawn) or Pawn.OriginalEggHoldRequest then return end
-	local OriginalEgg = self:GetHoldOriginalEgg(State)
-	if not UE.IsValid(OriginalEgg) then return end
-	local Duration = Pawn:StartOriginalEggHoldAnim(Key, OriginalEgg)
+	if not UE.IsValid(Pawn) or Pawn.OriginalTreasureHoldRequest then return end
+	local OriginalTreasure = self:GetHoldOriginalTreasure(State)
+	if not UE.IsValid(OriginalTreasure) then return end
+	local Duration = Pawn:StartOriginalTreasureHoldAnim(Key, OriginalTreasure)
 	if not Duration then return end
 	self.HoldState = State
 	self.HoldPawn = Pawn
-	self.HoldOriginalEgg = OriginalEgg
-	BPWidget_IteractionButtons.NotifyOriginalEggHold(Key)
+	self.HoldOriginalTreasure = OriginalTreasure
+	BPWidget_IteractionButtons.NotifyOriginalTreasureHold(Key)
 	local StartTime = UGCGameSystem.GetTimeSeconds(self)
 	self.ProgressBar_Pick:SetPercent(0)
 	self.ProgressBar_Pick:SetVisibility(ESlateVisibility.HitTestInvisible)
@@ -196,23 +196,23 @@ function BPWidget_IteractionButtons:StartOriginalEggHold(State, Key)
 	self.HoldTimer = UGCTimerUtility.CreateLuaTimer(Duration, function()
 		self.HoldTimer = nil
 		local GameState = UGCGameSystem.GetGameState()
-		if not self:IsOriginalEggHoldValid(self:GetInteractionState()) or not UE.IsValid(GameState)
+		if not self:IsOriginalTreasureHoldValid(self:GetInteractionState()) or not UE.IsValid(GameState)
 			or not UE.IsValid(GameState.YX_RPCComponent) then
-			self:CancelOriginalEggHold()
+			self:CancelOriginalTreasureHold()
 			return
 		end
 		local Net = GameState.YX_RPCComponent
-		local KeepPose = State == "Incubate" or (Pawn.HandOriginalEgg and Pawn.HandOriginalEgg.OriginalEgg == OriginalEgg)
-		self:EndOriginalEggHold(KeepPose)
-		Net:RequestOriginalEggHoldAction(Pawn, State)
+		local KeepPose = State == "Incubate" or (Pawn.HandOriginalTreasure and Pawn.HandOriginalTreasure.OriginalTreasure == OriginalTreasure)
+		self:EndOriginalTreasureHold(KeepPose)
+		Net:RequestOriginalTreasureHoldAction(Pawn, State)
 	end, false)
 end
 
-function BPWidget_IteractionButtons:IsOriginalEggHoldValid(State)
+function BPWidget_IteractionButtons:IsOriginalTreasureHoldValid(State)
 	if UGCGameSystem.IsServer() then return false end
 	return self.HoldState == State and UE.IsValid(self.HoldPawn)
-		and UE.IsValid(self.HoldOriginalEgg) and self:GetHoldOriginalEgg(State) == self.HoldOriginalEgg
-		and self.HoldPawn == UGCGameSystem.GetLocalPlayerPawn() and self.HoldPawn.OriginalEggHoldAnim ~= nil
+		and UE.IsValid(self.HoldOriginalTreasure) and self:GetHoldOriginalTreasure(State) == self.HoldOriginalTreasure
+		and self.HoldPawn == UGCGameSystem.GetLocalPlayerPawn() and self.HoldPawn.OriginalTreasureHoldAnim ~= nil
 end
 
 -- 仅供本控件使用。从控件上下文获取玩家，客户端控件可回退到本地玩家。
@@ -273,12 +273,12 @@ function BPWidget_IteractionButtons:RefreshState()
 	self:BindStrengthTrainingDelegate(TrainingDelegate)
 	if not bShowcase and (TrainingMode == "running" or TrainingMode == "strength_active"
 		or BarMode) then
-		if self.HoldState then self:CancelOriginalEggHold() end
+		if self.HoldState then self:CancelOriginalTreasureHold() end
 		self.WidgetSwitcher_PickDrop:SetVisibility(ESlateVisibility.Collapsed)
 		return
 	end
-	if self.HoldState and not self:IsOriginalEggHoldValid(State) then
-		self:CancelOriginalEggHold()
+	if self.HoldState and not self:IsOriginalTreasureHoldValid(State) then
+		self:CancelOriginalTreasureHold()
 	end
 	if State == "Display" then
 		self.WidgetSwitcher_PickDrop:SetActiveWidgetIndex(5)
@@ -308,19 +308,19 @@ end
 -- 从控件所属玩家的原始宝物组件读取当前交互状态。
 function BPWidget_IteractionButtons:GetInteractionState()
 	local controller = self:GetInteractionController()
-	local originalEggComponent = controller and controller.YXEggComponent
-	if not UE.IsValid(originalEggComponent) then return "None" end
-	return originalEggComponent:GetInteractionState()
+	local originalTreasureComponent = controller and controller.YXOriginalTreasureComponent
+	if not UE.IsValid(originalTreasureComponent) then return "None" end
+	return originalTreasureComponent:GetInteractionState()
 end
-function BPWidget_IteractionButtons:CancelOriginalEggHold()
-	self:EndOriginalEggHold(false)
+function BPWidget_IteractionButtons:CancelOriginalTreasureHold()
+	self:EndOriginalTreasureHold(false)
 end
 
 -- 偷取和鉴定待确认时只结束读条，保留最后一帧和手中的模型。
-function BPWidget_IteractionButtons:EndOriginalEggHold(KeepPose)
-	if self.HoldState then BPWidget_IteractionButtons.NotifyOriginalEggHold("Stop") end
+function BPWidget_IteractionButtons:EndOriginalTreasureHold(KeepPose)
+	if self.HoldState then BPWidget_IteractionButtons.NotifyOriginalTreasureHold("Stop") end
 	self.HoldState = nil
-	self.HoldOriginalEgg = nil
+	self.HoldOriginalTreasure = nil
 	if self.HoldTimer then
 		UGCTimerUtility.RemoveLuaTimer(self.HoldTimer)
 		self.HoldTimer = nil
@@ -333,7 +333,7 @@ function BPWidget_IteractionButtons:EndOriginalEggHold(KeepPose)
 		self.ProgressBar_Pick:SetVisibility(ESlateVisibility.Collapsed)
 		self.ProgressBar_Pick:SetPercent(0)
 	end
-	if not KeepPose and UE.IsValid(self.HoldPawn) then self.HoldPawn:StopOriginalEggHoldAnim() end
+	if not KeepPose and UE.IsValid(self.HoldPawn) then self.HoldPawn:StopOriginalTreasureHoldAnim() end
 	self.HoldPawn = nil
 end
 -- 移除全部定时器
@@ -342,6 +342,6 @@ function BPWidget_IteractionButtons:StopTimers()
 		UGCTimerUtility.RemoveLuaTimer(self.RefreshTimer)
 		self.RefreshTimer = nil
 	end
-	self:CancelOriginalEggHold()
+	self:CancelOriginalTreasureHold()
 end
 return BPWidget_IteractionButtons

@@ -3,7 +3,7 @@ local Delegate = require("common.Delegate")
 local Rope = {}
 
 -- 持有原始宝物的玩家的吸附半径倍率，基础半径取场景配置。
-Rope.CarryOriginalEggRadiusMultiplier = 2
+Rope.CarryOriginalTreasureRadiusMultiplier = 2
 
 
 local legacyLengths = {200,400,500,600,700,800,900,1000}
@@ -256,7 +256,7 @@ function Rope.SegmentDistanceSq(start,finish,anchor,low,high)
 end
 
 -- 交互范围用一段连续圆柱计算，绳子网格不参与重叠或阻挡。
-function Rope.DistanceIfReachable(actor,pawn,bCarryingOriginalEgg,path)
+function Rope.DistanceIfReachable(actor,pawn,bCarryingOriginalTreasure,path)
     local info = UE.IsValid(actor) and actor.SdfRopeInfo
     if not info or not UE.IsValid(pawn) then return end
     local game = UGCGameSystem.GetGameState()
@@ -268,7 +268,7 @@ function Rope.DistanceIfReachable(actor,pawn,bCarryingOriginalEgg,path)
     local distance = (p.X-a.X)^2 + (p.Y-a.Y)^2
     local capsule = pawn.CapsuleComponent
     local half = UE.IsValid(capsule) and capsule:GetScaledCapsuleHalfHeight() or 0
-    local radius = bCarryingOriginalEgg and info.radius*Rope.CarryOriginalEggRadiusMultiplier or info.radius
+    local radius = bCarryingOriginalTreasure and info.radius*Rope.CarryOriginalTreasureRadiusMultiplier or info.radius
     if p.Z+half >= info.minimum and p.Z-half <= info.top and distance <= radius^2 then return distance end
     if not path or #path == 0 then return end
     local movement = pawn.STCharacterMovement
@@ -318,7 +318,7 @@ function Rope.GetReachable(pawn, excluded, bAirborne, groundZ, path, exited)
         local info = UE.IsValid(actor) and actor.SdfRopeInfo
         -- 离开排除区的轨迹不能反过来触发上绳。
         local distance = info and not (exited and exited[info.serial])
-            and Rope.DistanceIfReachable(actor,pawn,pawn.bCarryingOriginalEgg,path)
+            and Rope.DistanceIfReachable(actor,pawn,pawn.bCarryingOriginalTreasure,path)
         if distance and not (excluded and excluded[actor.SdfRopeInfo.serial]) then
             if bAirborne and not Rope.CanAttachFromAir(actor,groundZ) then
                 excluded[actor.SdfRopeInfo.serial] = {actor=actor}

@@ -76,8 +76,8 @@ end
 local function BeginAction(Component)
     if not UGCGameSystem.IsServer() then return nil end
     local PC = Component:GetOwner()
-    if not PC or not PC.YX_DisplayTableComponent or not PC.YXEggComponent then return nil end
-    if not PC.YXEggComponent:PassActionInterval() then return nil end
+    if not PC or not PC.YX_DisplayTableComponent or not PC.YXOriginalTreasureComponent then return nil end
+    if not PC.YXOriginalTreasureComponent:PassActionInterval() then return nil end
     return PC.YX_DisplayTableComponent
 end
 

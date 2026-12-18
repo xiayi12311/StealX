@@ -154,100 +154,100 @@ function YX_RPCComponent:C2S_Example(InString, InSenderKey)
 end
 
 -- C2S：仅转发长按表现，持有关系仍由拾取和鉴定请求决定。
-function YX_RPCComponent:C2S_OriginalEggHoldAnim(Key, InSenderKey)
+function YX_RPCComponent:C2S_OriginalTreasureHoldAnim(Key, InSenderKey)
     if not UGCGameSystem.IsServer() then return end
-    if Key ~= "EggPickUp" and Key ~= "EggPutDown" and Key ~= "Stop" then return end
+    if Key ~= "OriginalTreasurePickUp" and Key ~= "OriginalTreasurePutDown" and Key ~= "Stop" then return end
     if not self:GetSenderPC(InSenderKey) then return end
-    self:MulticastUnreliable(self, "S2C_OriginalEggHoldAnim", Key, InSenderKey)
+    self:MulticastUnreliable(self, "S2C_OriginalTreasureHoldAnim", Key, InSenderKey)
 end
 
 -- S2C：本机已在按下时播放，仅处理其他玩家。
-function YX_RPCComponent:S2C_OriginalEggHoldAnim(Key, PlayerKey)
+function YX_RPCComponent:S2C_OriginalTreasureHoldAnim(Key, PlayerKey)
     if UGCGameSystem.IsServer() then return end
     if PlayerKey == UGCGameSystem.GetLocalPlayerKey() then return end
     local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(PlayerKey)
     if not UE.IsValid(Pawn) then return end
     if Key == "Stop" then
-        Pawn:StopOriginalEggHoldAnim()
+        Pawn:StopOriginalTreasureHoldAnim()
         return
     end
-    local OriginalEgg
-    if Key == "EggPutDown" then
+    local OriginalTreasure
+    if Key == "OriginalTreasurePutDown" then
         local PC = UGCGameSystem.GetLocalPlayerController()
-        if UE.IsValid(PC) and UE.IsValid(PC.YXEggComponent) then
-            OriginalEgg = PC.YXEggComponent:FindHeldOriginalEggByKey(PlayerKey)
+        if UE.IsValid(PC) and UE.IsValid(PC.YXOriginalTreasureComponent) then
+            OriginalTreasure = PC.YXOriginalTreasureComponent:FindHeldOriginalTreasureByKey(PlayerKey)
         end
     end
-    Pawn:StartOriginalEggHoldAnim(Key, OriginalEgg)
+    Pawn:StartOriginalTreasureHoldAnim(Key, OriginalTreasure)
 end
 
-function YX_RPCComponent:RequestOriginalEggHoldAction(Pawn, State)
+function YX_RPCComponent:RequestOriginalTreasureHoldAction(Pawn, State)
     if UGCGameSystem.IsServer() then return end
-    self.OriginalEggHoldSequence = (self.OriginalEggHoldSequence or 0) + 1
-    if Pawn.OriginalEggHoldAnim then
-        Pawn.OriginalEggHoldRequest = self.OriginalEggHoldSequence
+    self.OriginalTreasureHoldSequence = (self.OriginalTreasureHoldSequence or 0) + 1
+    if Pawn.OriginalTreasureHoldAnim then
+        Pawn.OriginalTreasureHoldRequest = self.OriginalTreasureHoldSequence
     end
-    local RPC = State == "Pick" and "C2S_PickOriginalEgg" or "C2S_IncubateOriginalEgg"
-    self:SendToServerWithKey(RPC, self.OriginalEggHoldSequence)
+    local RPC = State == "Pick" and "C2S_PickOriginalTreasure" or "C2S_IncubateOriginalTreasure"
+    self:SendToServerWithKey(RPC, self.OriginalTreasureHoldSequence)
 end
 
 -- C2S：成功由 HolderKey 确认，失败没有属性变化，需要单独回执。
-function YX_RPCComponent:C2S_PickOriginalEgg(Request, InSenderKey)
+function YX_RPCComponent:C2S_PickOriginalTreasure(Request, InSenderKey)
     if not UGCGameSystem.IsServer() then return end
     local PC = self:GetSenderPC(InSenderKey)
     if PC == nil then return end
-    if PC.YXEggComponent == nil then
-        NetLog("C2S_PickOriginalEgg 发送者 PC 上没有 YXEggComponent")
-    elseif PC.YXEggComponent:TryPickOriginalEgg() then
+    if PC.YXOriginalTreasureComponent == nil then
+        NetLog("C2S_PickOriginalTreasure 发送者 PC 上没有 YXOriginalTreasureComponent")
+    elseif PC.YXOriginalTreasureComponent:TryPickOriginalTreasure() then
         return
     end
-    self:SendToClient(PC, "S2C_OriginalEggHoldFailed", Request)
+    self:SendToClient(PC, "S2C_OriginalTreasureHoldFailed", Request)
 end
 
 -- S2C：迟到的失败回执不能打断下一次长按。
-function YX_RPCComponent:S2C_OriginalEggHoldFailed(Request)
+function YX_RPCComponent:S2C_OriginalTreasureHoldFailed(Request)
     if UGCGameSystem.IsServer() then return end
     local Pawn = UGCGameSystem.GetLocalPlayerPawn()
-    if not UE.IsValid(Pawn) or not Request or Pawn.OriginalEggHoldRequest ~= Request then return end
-    ugcprint("[OriginalEggAttach] 操作失败，恢复动作 " .. tostring(Request))
-    Pawn:StopOriginalEggHoldAnim()
+    if not UE.IsValid(Pawn) or not Request or Pawn.OriginalTreasureHoldRequest ~= Request then return end
+    ugcprint("[OriginalTreasureAttach] 操作失败，恢复动作 " .. tostring(Request))
+    Pawn:StopOriginalTreasureHoldAnim()
 end
 
 -- C2S：请求放下持有的原始宝物（服务端执行）
-function YX_RPCComponent:C2S_DropOriginalEgg(InSenderKey)
+function YX_RPCComponent:C2S_DropOriginalTreasure(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
     if PC == nil then return end
-    if PC.YXEggComponent == nil then
-        NetLog("C2S_DropOriginalEgg 发送者 PC 上没有 YXEggComponent")
+    if PC.YXOriginalTreasureComponent == nil then
+        NetLog("C2S_DropOriginalTreasure 发送者 PC 上没有 YXOriginalTreasureComponent")
         return
     end
-    PC.YXEggComponent:TryDropOriginalEgg()
+    PC.YXOriginalTreasureComponent:TryDropOriginalTreasure()
 end
 
 -- C2S：请求在自家领地内鉴定（服务端执行）
-function YX_RPCComponent:C2S_IncubateOriginalEgg(Request, InSenderKey)
+function YX_RPCComponent:C2S_IncubateOriginalTreasure(Request, InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
     if PC == nil then return end
-    if PC.YXEggComponent == nil then
-        NetLog("C2S_IncubateOriginalEgg 发送者 PC 上没有 YXEggComponent")
-    elseif PC.YXEggComponent:TryIncubateOriginalEggInTerritory() then
+    if PC.YXOriginalTreasureComponent == nil then
+        NetLog("C2S_IncubateOriginalTreasure 发送者 PC 上没有 YXOriginalTreasureComponent")
+    elseif PC.YXOriginalTreasureComponent:TryIncubateOriginalTreasureInTerritory() then
         return
     end
-    self:SendToClient(PC, "S2C_OriginalEggHoldFailed", Request)
+    self:SendToClient(PC, "S2C_OriginalTreasureHoldFailed", Request)
 end
 
 -- C2S：请求完成鉴定（把鉴定计时结束的原始宝物兑现成宝物，服务端执行）
-function YX_RPCComponent:C2S_FinishHatchOriginalEgg(InSenderKey)
+function YX_RPCComponent:C2S_FinishHatchOriginalTreasure(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
     if PC == nil then return end
-    if PC.YXEggComponent == nil then
-        NetLog("C2S_FinishHatchOriginalEgg 发送者 PC 上没有 YXEggComponent")
+    if PC.YXOriginalTreasureComponent == nil then
+        NetLog("C2S_FinishHatchOriginalTreasure 发送者 PC 上没有 YXOriginalTreasureComponent")
         return
     end
-    PC.YXEggComponent:TryFinishHatchOriginalEgg()
+    PC.YXOriginalTreasureComponent:TryFinishHatchOriginalTreasure()
 end
 
 -- C2S：请求收入展馆（把视角切回角色并在切换结束后销毁展演原始宝物，服务端执行）
@@ -255,11 +255,11 @@ function YX_RPCComponent:C2S_EndHatchShowcase(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
     if PC == nil then return end
-    if PC.YXEggComponent == nil then
-        NetLog("C2S_EndHatchShowcase 发送者 PC 上没有 YXEggComponent")
+    if PC.YXOriginalTreasureComponent == nil then
+        NetLog("C2S_EndHatchShowcase 发送者 PC 上没有 YXOriginalTreasureComponent")
         return
     end
-    PC.YXEggComponent:TryEndHatchShowcase()
+    PC.YXOriginalTreasureComponent:TryEndHatchShowcase()
 end
 
 -- C2S：请求把抱着的宝物摆到脚下的展台（服务端执行）
@@ -475,11 +475,11 @@ end
 function YX_RPCComponent:GetAvailableServerRPCs()
     return
     "C2S_Example",
-    "C2S_OriginalEggHoldAnim",
-    "C2S_PickOriginalEgg",
-    "C2S_DropOriginalEgg",
-    "C2S_IncubateOriginalEgg",
-    "C2S_FinishHatchOriginalEgg",
+    "C2S_OriginalTreasureHoldAnim",
+    "C2S_PickOriginalTreasure",
+    "C2S_DropOriginalTreasure",
+    "C2S_IncubateOriginalTreasure",
+    "C2S_FinishHatchOriginalTreasure",
     "C2S_EndHatchShowcase",
     "C2S_DisplayTreasure",
     "C2S_TakeFromTable",
