@@ -43,6 +43,7 @@ function BPWidget_IteractionButtons:Construct()
 	local PutInText = UGCWidgetUtility.GetSubWidget(self, "TextBlock_5")
 	if UE.IsValid(PutInText) then PutInText:SetText("收入背包") end
 	self.Button_StowDumbbell.OnClicked:Add(self.OnStowDumbbell, self)
+	self.Button_RecoverTrap.OnClicked:Add(self.OnRecoverTrap, self)
 	if self.Button_SdfRope then self.Button_SdfRope:SetVisibility(ESlateVisibility.Collapsed) end
 	self:RefreshState()
 	if not self.RefreshTimer then
@@ -60,6 +61,7 @@ function BPWidget_IteractionButtons:Destruct()
 		self.HeldBagTreasureChanged = nil
 	end
 	self.Button_StowDumbbell.OnClicked:Remove(self.OnStowDumbbell, self)
+	self.Button_RecoverTrap.OnClicked:Remove(self.OnRecoverTrap, self)
 	self:BindStrengthTrainingDelegate(nil)
 	self:StopTimers()
 end
@@ -306,12 +308,29 @@ function BPWidget_IteractionButtons:BindStrengthTrainingDelegate(Delegate)
 	if Delegate then Delegate:Add(self.RefreshState, self) end
 end
 -- 按当前交互状态刷新显示与切换项
+function BPWidget_IteractionButtons:OnRecoverTrap()
+    if UGCGameSystem.IsServer() then return end
+    local pc = self:GetInteractionController()
+    if not UE.IsValid(pc) or not UE.IsValid(pc.YXTrapComponent) then return end
+    local trap = pc.YXTrapComponent:NearestTrap()
+    if not UE.IsValid(trap) then return end
+    self.Button_RecoverTrap:SetVisibility(ESlateVisibility.Collapsed)
+    self.TrapRequestAfter = UGCGameSystem.GetTimeSeconds(self) + 0.65
+    UnrealNetwork.CallUnrealRPC(pc,pc,"RPC_RecoverTrap",trap)
+end
+
 function BPWidget_IteractionButtons:RefreshState()
 	if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
 	self:RefreshTakeBack()
 	local State = self:GetInteractionState()
 	local bShowcase = State == "PutIn" or State == "ShowcasePending"
 	local TrainingMode, _, _, TrainingDelegate, BarMode = self:GetTrainingButtonMode()
+	local pc = self:GetInteractionController()
+	local traps = UE.IsValid(pc) and pc.YXTrapComponent
+	local bCanRecover = not bShowcase and not BarMode and not TrainingMode and UE.IsValid(traps)
+		and UGCGameSystem.GetTimeSeconds(self) >= (self.TrapRequestAfter or 0)
+		and UE.IsValid(traps:NearestTrap())
+	self.Button_RecoverTrap:SetVisibility(bCanRecover and ESlateVisibility.Visible or ESlateVisibility.Collapsed)
 	self.Button_StowDumbbell:SetVisibility(not bShowcase and BarMode == "bar_active" and ESlateVisibility.Visible or ESlateVisibility.Collapsed)
 	if self.Button_StopRunning then
 		local Visibility = not bShowcase and TrainingMode and ESlateVisibility.Visible or ESlateVisibility.Collapsed

@@ -30,8 +30,12 @@ function BP_SdfReturnRope:InitializeSdfRope(serial, terrain, contact, variant, r
     if not UGCGameSystem.IsServer() then return end
     self.SdfRopeTerrain = terrain
     self.SdfRopeReturnPoint = contact
-    self.SdfRopeInfo = {serial=serial,variant=variant,radius=radius,top=top,minimum=minimum}
-    self.SdfRopeData = string.format("%d,%d,%.6f,%.6f,%.6f,%.6f",serial,variant,radius,top,minimum,length or 0)
+    local extra = math.max(0,terrain.RopeRearmExtraRadiusCm)
+    local delay = math.max(0,terrain.RopeRearmDelaySeconds)
+    self.SdfRopeInfo = {serial=serial,variant=variant,radius=radius,top=top,minimum=minimum,
+        rearmExtra=extra,rearmDelay=delay}
+    self.SdfRopeData = string.format("%d,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f",
+        serial,variant,radius,top,minimum,length or 0,extra,delay)
     UnrealNetwork.RepLazyProperty(self,"SdfRopeData")
     -- 单人 PIE 下客户端回调不一定触发，服务端也按档位与绳长设置一次外观。
     self:ApplySdfRopeVisual(variant,length)
@@ -74,7 +78,8 @@ function BP_SdfReturnRope:OnRep_SdfRopeData()
     local serial,variant,radius,top,minimum,length = table.unpack(parsed)
     if not minimum or not variant then return end
     self:ApplySdfRopeVisual(variant,length)
-    self.SdfRopeInfo = {serial=serial,variant=variant,radius=radius,top=top,minimum=minimum}
+    self.SdfRopeInfo = {serial=serial,variant=variant,radius=radius,top=top,minimum=minimum,
+        rearmExtra=parsed[7] or 50,rearmDelay=parsed[8] or 3}
     self:RefreshSdfRopeOutline()
 end
 

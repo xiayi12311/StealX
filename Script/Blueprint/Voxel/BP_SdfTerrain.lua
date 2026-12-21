@@ -105,9 +105,13 @@
 --Edit Below--
 local BP_SdfTerrain = {}
 
+local Grid = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainGrid")
 local Query = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainQuery")
 local Runtime = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainRuntime")
 local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
+-- Region 边框网格半宽 132.5825 cm，粒子初始 XY 倍率 7。Z 沿用原关卡标记的基础高度。
+local regionWidthCm = 2 * 132.582535 * 7
+local regionHeightScale = 0.52
 local hitQueueInterval = 0.01
 local workFrameInterval = 0.001
 local historyRequestInterval = 0.25
@@ -340,25 +344,22 @@ function BP_SdfTerrain:RPC_PlaySdfDigEffects(x, y, z, nx, ny, nz, bInterior, bDa
     end
 end
 
--- 仅供本蓝图启动区域循环特效。关卡实例的偏移相对体素顶面原点。
+-- 仅供本蓝图使用。每个客户端按实际可挖范围生成一份循环标记。
 function BP_SdfTerrain:StartSdfDigAreaEffects()
     if UGCGameSystem.IsServer() then return end
-    local effects = self.AreaDigEffects
-    if not effects or effects:Num() == 0 or self.SdfDigAreaEmitters then return end
+    if not self.bShowDigRegionEffect or UE.IsValid(self.SdfDigAreaEmitter) then return end
+    local state = self.SdfRuntime
+    local lo, hi = Grid.GetDigBounds(state.grid)
+    if not lo or not UE.IsValid(self.DigRegionTemplate) then return end
 
-    local position = UGCMathUtility.TransformLocation(self:GetTransform(),
-        self.AreaDigEffectOffset or Vector.New(0, 0, 0))
-    local rotation = self:K2_GetActorRotation()
-    local scale = Vector.New(1, 1, 1)
-    local emitters = {}
-    for index = 1, effects:Num() do
-        local particle = effects:Get(index)
-        if UE.IsValid(particle) then
-            local emitter = UGCGameSystem.SpawnEmitterAtLocation(self, particle, position, rotation, scale, false)
-            if UE.IsValid(emitter) then emitters[#emitters + 1] = emitter end
-        end
-    end
-    self.SdfDigAreaEmitters = emitters
+    local center = Vector.New((lo[1]+hi[1])/2, (lo[2]+hi[2])/2, hi[3]+3)
+    local position = UGCMathUtility.TransformLocation(self:GetTransform(), center)
+    local height = self.DigRegionEffectHeightMultiplier
+    if not Grid.IsFinite(height) or height <= 0 then height = 1 end
+    local scale = Vector.New((hi[1]-lo[1])*state.scale/regionWidthCm,
+        (hi[2]-lo[2])*state.scale/regionWidthCm, regionHeightScale*height*state.scale)
+    self.SdfDigAreaEmitter = UGCGameSystem.SpawnEmitterAtLocation(self, self.DigRegionTemplate,
+        position, self:K2_GetActorRotation(), scale, false)
 end
 
 function BP_SdfTerrain:SubtractSphere(worldPoint, radius, hitPoint, hitNormal)
@@ -484,12 +485,9 @@ function BP_SdfTerrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, no
 end
 
 function BP_SdfTerrain:ReceiveEndPlay()
-    if self.SdfDigAreaEmitters then
-        for _, emitter in ipairs(self.SdfDigAreaEmitters) do
-            if UE.IsValid(emitter) then emitter:K2_DestroyComponent(emitter) end
-        end
-        self.SdfDigAreaEmitters = nil
-    end
+    local emitter = self.SdfDigAreaEmitter
+    if UE.IsValid(emitter) then emitter:K2_DestroyComponent(emitter) end
+    self.SdfDigAreaEmitter = nil
     if self.SdfTimer then UGCGameSystem.ClearTimer(self, self.SdfTimer) end
     if self.SdfHitTimer then UGCGameSystem.ClearTimer(self, self.SdfHitTimer) end
     if self.SdfWorkTimer then UGCGameSystem.ClearTimer(self, self.SdfWorkTimer) end

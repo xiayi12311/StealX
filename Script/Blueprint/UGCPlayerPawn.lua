@@ -35,16 +35,54 @@ function UGCPlayerPawn:HasLobbyProtection(location)
     return false
 end
 
+function UGCPlayerPawn:IsActionRestricted()
+    return self.ShovelStagger~=nil or self.TrapHolder~=nil
+end
+
+-- 仅服务端调用。锁与位置校正发到目标客户端，避免本机移动预测将玩家拉回。
+function UGCPlayerPawn:BeginTrapHold(trap,pc,point)
+    if not UGCGameSystem.IsServer() then return end
+    self.TrapHolder,self.TrapController = trap,pc
+    self.ShovelInterruptSerial=(self.ShovelInterruptSerial or 0)+1
+    local bar,runner=self.YXDumbbellTrainingComponent,pc.YXRunningMachineComponent
+    if UE.IsValid(bar) and bar:IsTraining() then bar:FinishTraining() end
+    if UE.IsValid(runner) and runner.ActivePawn==self then runner:StopRunning("trap") end
+    self.TrapTags={}
+    for _,name in ipairs(staggerStates) do
+        local tag=UGCGameplayTagSystem.RequestGameplayTag(name)
+        if tag and UGCGameplayTagSystem.IsValidTag(tag) then
+            self.TrapTags[#self.TrapTags+1]=tag
+            UGCPersistEffectSystem.SetDynamicStateDisabled(self,tag,true,true)
+        end
+    end
+    UGCPlayerControllerSystem.TeleportTo(pc,point.X,point.Y,point.Z)
+    self.TrapCenter=point
+    UnrealNetwork.CallUnrealRPC(pc,pc,"RPC_TrapHold",self,true,point.X,point.Y,point.Z)
+    if UE.IsValid(pc.YXWidgetMangerComponent) then pc.YXWidgetMangerComponent:ShowTipsUI_Server("触发陷阱，暂时无法行动") end
+end
+
+function UGCPlayerPawn:EndTrapHold()
+    if not UGCGameSystem.IsServer() then return end
+    if not self.TrapHolder then return end
+    local pc=self.TrapController
+    self.TrapHolder,self.TrapController,self.TrapCenter=nil,nil,nil
+    for _,tag in ipairs(self.TrapTags or {}) do
+        UGCPersistEffectSystem.SetDynamicStateDisabled(self,tag,false,false)
+    end
+    self.TrapTags=nil
+    if UE.IsValid(pc) then UnrealNetwork.CallUnrealRPC(pc,pc,"RPC_TrapHold",self,false,0,0,0) end
+end
+
 -- 本机停止连挥，专服独立拦截起手、命中和挥空补判。
 function UGCPlayerPawn:IsShovelSwingBlocked()
     local rope = self.YXRopeClimbingComponent
-    return self.ShovelStagger ~= nil or (UE.IsValid(rope) and rope:IsUsingRope())
+    return self:IsActionRestricted() or (UE.IsValid(rope) and rope:IsUsingRope())
 end
 
 -- 筛选目标时排除大厅玩家，实际受击和爬绳脱困后再核验双方当前位置。
 function UGCPlayerPawn:CanReceiveShovelHit(attacker)
     if not UGCGameSystem.IsServer() then return false end
-    if self:HasLobbyProtection() then return false end
+    if self.TrapHolder or self:HasLobbyProtection() then return false end
     if attacker and (not UE.IsValid(attacker) or attacker:HasLobbyProtection()) then return false end
     local pc = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
     return UE.IsValid(pc) and UGCGameSystem.GetPlayerPawnByPlayerController(pc) == self
@@ -259,6 +297,8 @@ end
 -- 复用 Pawn 的 Tick，避免组件与角色重复更新位移。
 function UGCPlayerPawn:ReceiveTick(DeltaTime)
     UGCPlayerPawn.SuperClass.ReceiveTick(self, DeltaTime)
+    if self.TrapHolder and (not UE.IsValid(self.TrapHolder) or not UE.IsValid(self.TrapController)
+        or UGCGameSystem.GetPlayerPawnByPlayerController(self.TrapController) ~= self) then self:EndTrapHold() end
     local stagger = self.ShovelStagger
     if stagger and (not UE.IsValid(stagger.pc) or UGCGameSystem.GetPlayerPawnByPlayerController(stagger.pc) ~= self
         or UGCGameSystem.GetTimeSeconds(self) >= stagger.endsAt) then
@@ -280,6 +320,7 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
 end
 
 function UGCPlayerPawn:ReceiveEndPlay()
+    if self.TrapHolder then self:EndTrapHold() end
     if self.ShovelStagger then self:EndShovelStagger() end
     if self.RunningTrackChanged then
         self.RunningTrackChanged:Remove(self.RefreshRunningTrail, self)
@@ -397,6 +438,45 @@ end
 -- 死亡不生成死亡盒子：引擎生成前会回调本函数（ASTExtraBaseCharacter:IsSkipSpawnDeadTombBox）
 function UGCPlayerPawn:IsSkipSpawnDeadTombBox(EventInstigater)
     return true
+end
+
+function UGCPlayerPawn:ChangeState(CurState)
+    -- 获取状态标签
+    local DeadTag = UGCGameplayTagSystem.RequestGameplayTag("PawnState.Dead")
+
+    local PlayerKey = UGCGameSystem.GetPlayerKeyByPlayerPawn(self)
+    if not UGCGameSystem.IsServer() then
+        return
+    end
+
+    local PlayerState = UGCGameSystem.GetPlayerStateByPlayerPawn(self)
+    local GameState = UGCGameSystem.GetGameState()
+    if UGCGameplayTagSystem.IsValidTag(DeadTag) and UGCPersistEffectSystem.HasDynamicState(self, DeadTag) and tostring(CurState.TagName) == "PawnState.Dead" then
+        if self.TrapHolder then self:EndTrapHold() end
+        if self.ShovelStagger then self:EndShovelStagger() end
+        local Training = self.YXDumbbellTrainingComponent
+        if UE.IsValid(Training) then Training:FinishTraining() end
+        -- 处理死亡状态逻辑：延时后复活玩家
+        if PlayerKey then
+            -- 死亡时若持有原始宝物，把原始宝物掉落在死亡位置（须早于角色销毁）
+            local PlayerController = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
+            if PlayerController ~= nil and PlayerController.YXOriginalTreasureComponent ~= nil then
+                PlayerController.YXOriginalTreasureComponent:DropOriginalTreasureOnDeath(self)
+            end
+            -- 死亡时若正在跑步机上累计：停止累计并结算（加不上的部分待补发），复活后补回永久速度
+            if PlayerController ~= nil and PlayerController.YXRunningMachineComponent ~= nil then
+                PlayerController.YXRunningMachineComponent:OnOwnerPawnDead(self)
+            end
+
+            local RespawnDelayTime = 1        -- 复活延时（秒），可按需调整
+            local IsDestoryAlivePawn = false  -- 角色已死亡，无需销毁存活角色
+            local DestroyDelayTime = 0.01     -- 销毁延时，不能为0
+            ugcprint(string.format("[UGCPlayerPawn:ChangeState] Player %s died, respawn after %ss", tostring(PlayerKey), tostring(RespawnDelayTime)))
+            UGCPlayerPawnSystem.RespawnPlayer(PlayerKey, RespawnDelayTime, IsDestoryAlivePawn, DestroyDelayTime)
+        else
+            ugcprint("[UGCPlayerPawn:ChangeState] Enter Dead state but PlayerKey not found.")
+        end
+    end
 end
 
 -- 搬运原始宝物的表现：原始宝物广播「持有者变更」全局消息（双端），Pawn 只按自己的 Key 决定换不换动作

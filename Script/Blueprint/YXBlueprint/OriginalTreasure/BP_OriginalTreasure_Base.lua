@@ -664,7 +664,7 @@ function BP_OriginalTreasure_Base:CanDropInWorld()
 end
 
 -- 仅供本文件使用。忽略持有者、宝物本身和玩家可穿过的特殊阻挡体积。
-function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin)
+function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
     if not UGCGameSystem.IsServer() then return end
     local Ignored = {Pawn, self}
     local Game = UGCGameSystem.GetGameState()
@@ -673,7 +673,6 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin)
     local Capsule = Pawn.CapsuleComponent
     local HalfHeight = UE.IsValid(Capsule) and Capsule:GetScaledCapsuleHalfHeight()
         or UGCPawnAttrSystem.GetStandHalfHeight(Pawn) or 88
-    local FeetZ = Origin.Z - HalfHeight
     local Hit = UGCObjectUtility.NewStruct("HitResult")
     local PawnClass = UGCObjectUtility.FindClass("Pawn")
     local Channel = ECollisionChannel.ECC_Pawn
@@ -685,9 +684,9 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin)
     local Scale = self.OriginalTreasureScale
     local Half = Vector.New(Size.X * Scale, Size.Y * Scale, Size.Z * Scale)
 
-    local function Candidate(X, Y, bOutside)
-        local Start = Vector.New(X, Y, Origin.Z)
-        local Finish = Vector.New(X, Y, Origin.Z - self.DropTraceDepth)
+    local function Candidate(From, X, Y, LowestZ, bOutside)
+        local Start = Vector.New(X, Y, From.Z)
+        local Finish = Vector.New(X, Y, math.min(From.Z - self.DropTraceDepth, LowestZ - 1))
         if not UGCSceneQueryUtility.QueryByLineWithChannel(Hit, self, Start, Finish, Ignored, Channel)
             or not Hit.bBlockingHit or Hit.bStartPenetrating then return end
         local Normal = Hit.ImpactNormal
@@ -698,17 +697,17 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin)
             if UE.IsValid(Actor) and UGCObjectUtility.IsA(Actor, PawnClass) then return end
         end
         local FloorZ = Hit.ImpactPoint.Z
-        if math.abs(FloorZ - FeetZ) > self.DropMaxHeightDelta then return end
+        if FloorZ < LowestZ or FloorZ > From.Z - HalfHeight + self.DropMaxHeightDelta then return end
 
         -- 网格底部中心已对齐原点。按斜面在底框四角的最大高差抬高，避免上坡侧陷地。
         local Rise = (math.abs(Normal.X * Cos + Normal.Y * Sin) * Half.X
             + math.abs(Normal.Y * Cos - Normal.X * Sin) * Half.Y) / Normal.Z
         local Z = FloorZ + Rise + self.DropGroundOffsetZ
-        if Z > Origin.Z then return end
+        if Z > From.Z then return end
         local CenterZ = Z + Half.Z
         if bOutside then
-            local Target = Vector.New(X, Y, math.min(Origin.Z, CenterZ))
-            if UGCSceneQueryUtility.QueryByLineWithChannel(Hit, self, Origin, Target, Ignored, Channel) then return end
+            local Target = Vector.New(X, Y, math.min(From.Z, CenterZ))
+            if UGCSceneQueryUtility.QueryByLineWithChannel(Hit, self, From, Target, Ignored, Channel) then return end
         end
         -- 预留 1 cm 接触容差，避免把承托地面当作障碍物。
         local bBlocked = UGCSceneQueryUtility.QueryByBoxSingle(self, Vector.New(X, Y, CenterZ + 2),
@@ -717,19 +716,31 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin)
         return Vector.New(X, Y, Z)
     end
 
-    local Center = Candidate(Origin.X, Origin.Y, false)
-    if Center then return Center end
-    local Best, BestDelta
-    for _, Direction in ipairs(DropDirections) do
-        local Point = Candidate(Origin.X + Direction[1] * self.DropSearchRadius,
-            Origin.Y + Direction[2] * self.DropSearchRadius, true)
-        -- 四个候选点水平距离相同，只需比较与脚底的高度差。
-        if Point then
-            local Delta = math.abs(Point.Z - FeetZ)
-            if not BestDelta or Delta < BestDelta then Best, BestDelta = Point, Delta end
+    local function Search(From, LowestZ)
+        local Center = Candidate(From, From.X, From.Y, LowestZ, false)
+        if Center then return Center end
+        local Best, BestDelta
+        for _, Direction in ipairs(DropDirections) do
+            local Point = Candidate(From, From.X + Direction[1] * self.DropSearchRadius,
+                From.Y + Direction[2] * self.DropSearchRadius, LowestZ, true)
+            if Point then
+                local Delta = math.abs(Point.Z - (From.Z - HalfHeight))
+                if not BestDelta or Delta < BestDelta then Best, BestDelta = Point, Delta end
+            end
         end
+        return Best
     end
-    return Best or self.OriginalTreasureSpawnLocation or self.LastPickupLocation
+
+    -- 爬绳时从命中点向下查到绳底附近。绳底只决定搜索范围，仍以实时碰撞确认地面。
+    local LowestZ = Origin.Z - HalfHeight - self.DropMaxHeightDelta
+    if RopeBottom then LowestZ = math.min(LowestZ, RopeBottom.Z - self.DropMaxHeightDelta) end
+    local Ground = Search(Origin, LowestZ)
+    if not Ground and RopeBottom and RopeBottom.Z + HalfHeight < Origin.Z then
+        -- 角色可能在体素内部。绳底重查同样需要坡度、横向遮挡和容纳空间校验。
+        local Base = Vector.New(RopeBottom.X, RopeBottom.Y, RopeBottom.Z + HalfHeight)
+        Ground = Search(Base, RopeBottom.Z - self.DropMaxHeightDelta)
+    end
+    return Ground or self.OriginalTreasureSpawnLocation or self.LastPickupLocation
 end
 
 --- 普通放下和强制掉落传入位置快照。死亡、离线和鉴定保留原落点规则。
@@ -737,7 +748,8 @@ end
 ---@param Pawn UGCPlayerPawn 放下者（无效时只脱离携带，不改位置）
 ---@param bForAppraisal boolean|nil 仅鉴定允许从背包移出，须先写档成功。
 ---@param DropOrigin FVector|nil 服务端在放下或受击时记录的角色中心。
-function BP_OriginalTreasure_Base:DropByPawn(Pawn, bForAppraisal, DropOrigin)
+---@param RopeBottom FVector|nil 受击时所在绳索的下探终点。
+function BP_OriginalTreasure_Base:DropByPawn(Pawn, bForAppraisal, DropOrigin, RopeBottom)
     if not UGCGameSystem.IsServer() then return false end
     if bForAppraisal then
         if not self:IsHeld() then return false end
@@ -750,7 +762,7 @@ function BP_OriginalTreasure_Base:DropByPawn(Pawn, bForAppraisal, DropOrigin)
     end
     local Ground
     if DropOrigin and not bForAppraisal then
-        Ground = self:FindDropLocation(Pawn, DropOrigin)
+        Ground = self:FindDropLocation(Pawn, DropOrigin, RopeBottom)
         if not Ground then return false end
     elseif UE.IsValid(Pawn) then
         local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)

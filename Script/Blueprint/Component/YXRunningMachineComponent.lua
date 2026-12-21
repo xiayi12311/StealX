@@ -909,7 +909,7 @@ function YXRunningMachineComponent:TryStartRunning()
         return false
     end
 
-    if Pawn.ShovelStagger then return false end
+    if Pawn:IsActionRestricted() then return false end
     local Machine = self:FindMyMachineInRange()
     if Machine == nil then
         -- 区分两种情况：范围内一台机器都没有 / 有机器但都不属于自己
