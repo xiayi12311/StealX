@@ -78,7 +78,6 @@ function BPWidget_TreasureAtlas:HideDetail()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     self.SelectedID = nil
     self.CanvasPanel_Detail:SetVisibility(ESlateVisibility.Collapsed)
-    self.ScrollBox_OriginalTreasure:SetRenderTranslation(Vector2D.New(0, 0))
 end
 
 function BPWidget_TreasureAtlas:ShowDetail(ID)
@@ -92,10 +91,6 @@ function BPWidget_TreasureAtlas:ShowDetail(ID)
     local bUnlocked = self.Unlocked[ID] == true
     self.TextBlock_DetailName:SetText(bUnlocked and Row.Name or "宝物详情")
     self.TextBlock_Desc:SetText(bUnlocked and (Row.Desc or "") or "宝物未鉴定")
-    -- 1920×1080 设计尺寸下，左侧保留完整的 1024 宽网格，右侧显示详情。
-    self.ScrollBox_OriginalTreasure:SetRenderTranslation(Vector2D.New(-375, 0))
-    self.CanvasPanel_Detail:SetRenderScale(Vector2D.New(0.8, 0.8))
-    self.CanvasPanel_Detail:SetRenderTranslation(Vector2D.New(520, 120))
     self.CanvasPanel_Detail:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
 end
 
