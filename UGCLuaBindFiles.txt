@@ -88,6 +88,8 @@ Script/UI/BPWidget_ProfesserBubble.lua
 Script/UI/BPWidget_ProfesserSign.lua
 Script/UI/BPWidget_ProfesserSign_1.lua
 Script/UI/BPWidget_ProfesserSign_2.lua
+Script/UI/BPWidget_TreasureAtlas.lua
+Script/UI/BPWidget_TreasureAtlasItem.lua
 Script/UI/BPWidget_TreasureBag.lua
 Script/UI/BPWidget_TreasureBagItem.lua
 Script/UI/BPWidget_ViewZooming.lua

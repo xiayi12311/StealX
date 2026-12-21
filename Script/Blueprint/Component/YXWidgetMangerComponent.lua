@@ -20,6 +20,10 @@ function YXWidgetMangerComponent:ReceiveBeginPlay()
                 ZOrder = 12000,
                 Widget = nil,
             },
+            TreasureAtlas = {
+                ClassPath = UGCGameSystem.GetUGCResourcesFullPath("Asset/UI/BPWidget_TreasureAtlas.BPWidget_TreasureAtlas_C"),
+                ZOrder = 10000,
+            },
             TreasureBag = {
                 ClassPath = UGCGameSystem.GetUGCResourcesFullPath("Asset/UI/BPWidget_TreasureBag.BPWidget_TreasureBag_C"),
                 ZOrder = 10000,

@@ -89,8 +89,8 @@ function BPWidget_TreasureBag:HideDetail()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     self.Selection = nil
     self.CanvasPanel_Detail:SetVisibility(ESlateVisibility.Collapsed)
-    self.WrapBox_OriginalTreasure:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
-    self.WrapBox_Treasure:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
+    self.ScrollBox_OriginalTreasure:SetRenderTranslation(Vector2D.New(0, 0))
+    self.ScrollBox_Treasure:SetRenderTranslation(Vector2D.New(0, 0))
 end
 function BPWidget_TreasureBag:ShowDetail(Data, Config, Position, Icon)
     if UGCGameSystem.IsServer() then return end
@@ -110,9 +110,12 @@ function BPWidget_TreasureBag:ShowDetail(Data, Config, Position, Icon)
     self.TextBlock_Carry:SetText(bHeld and "已抱起" or "抱起")
     local Info = Position and string.format("缩放 ×%.2f", Data.Scale) or "该物品暂不可抱起"
     self.TextBlock_DetailScale:SetText(Info)
-    -- 弹窗在上层时，底下的滚动列表不能再收到物品点击。
-    self.WrapBox_OriginalTreasure:SetVisibility(V.SelfHitTestInvisible)
-    self.WrapBox_Treasure:SetVisibility(V.SelfHitTestInvisible)
+    -- 以 1920×1080 设计尺寸定位外层 ScaleBox，保留网格宽度和当前滚动位置。
+    local List = self.bOriginalTreasureTab and self.ScrollBox_OriginalTreasure or self.ScrollBox_Treasure
+    local Popup = self.CanvasPanel_Detail:GetParent()
+    List:SetRenderTranslation(Vector2D.New(-375, 0))
+    Popup:SetRenderScale(Vector2D.New(0.76, 0.76))
+    Popup:SetRenderTranslation(Vector2D.New(520, 120))
     self.CanvasPanel_Detail:SetVisibility(V.Visible)
 end
 function BPWidget_TreasureBag:CarrySelected()

@@ -99,6 +99,13 @@ end
 function UGCPlayerController:ReceiveBeginPlay()
     UGCPlayerController.SuperClass.ReceiveBeginPlay(self)
     if UGCGameSystem.IsServer() then
+        -- 强制死亡也会广播 PawnDefeat，但不一定进入 PawnState.Dead。
+        UGCGenericMessageSystem.ListenGlobalMessage(self, UGCGenericMessageSystem.Messages.UGC.PlayerPawn.PawnDefeat,
+            self, function(First, Second)
+                if not UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
+                -- 部分消息包装会把监听对象放在业务参数前面。
+                self:HandlePawnDefeat(First == self and Second or First)
+            end)
         -- 背包 V2 组件由 GamePart 在玩家进场时动态创建，早于它发物品必然取不到组件
         ugcprint("[YXBackpack] 注册背包 GamePart 就绪监听")
         UGCGenericMessageSystem.ListenGlobalMessage(self, UGCGenericMessageSystem.Messages.UGC.GamePart.GamePartLoadedForPlayer, self,
@@ -106,6 +113,7 @@ function UGCPlayerController:ReceiveBeginPlay()
         local State = UGCGameSystem.GetPlayerStateByPlayerController(self)
         if UE.IsValid(State) and State.bArchiveInited then
             self.OriginalTreasureBag = State:GetPublicOriginalTreasures()
+            self.TreasureAtlas = State.TreasureAtlas or ""
         end
         NewGuide.Register(State,false,self)
         self.GuardianArrowState = 0
@@ -133,6 +141,28 @@ function UGCPlayerController:ReceiveBeginPlay()
     end, false)
 end
 
+function UGCPlayerController:HandlePawnDefeat(VictimKey)
+    if not UGCGameSystem.IsServer() then return end
+    local Key = UGCGameSystem.GetPlayerKeyByPlayerController(self)
+    if not Key or Key <= 0 or tonumber(VictimKey) ~= Key then return end
+
+    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
+    -- 先安排复活，避免旧角色已失效或清理失败时玩家一直停在死亡状态。
+    ugcprint("[UGCPlayerController] 收到 PawnDefeat，申请 1 秒后复活 PlayerKey=" .. tostring(Key))
+    UGCPlayerPawnSystem.RespawnPlayer(Key, 1, false, 0.01)
+    if UE.IsValid(Pawn) then
+        if Pawn.ShovelStagger then Pawn:EndShovelStagger() end
+        local Training = Pawn.YXDumbbellTrainingComponent
+        if UE.IsValid(Training) then Training:FinishTraining() end
+    end
+    if UE.IsValid(self.YXOriginalTreasureComponent) then
+        self.YXOriginalTreasureComponent:DropOriginalTreasureOnDeath(Pawn)
+    end
+    if UE.IsValid(self.YXRunningMachineComponent) then
+        self.YXRunningMachineComponent:OnOwnerPawnDead(Pawn)
+    end
+end
+
 function UGCPlayerController:ReceiveTick(DeltaTime)
     UGCPlayerController.SuperClass.ReceiveTick(self, DeltaTime)
 end
@@ -140,6 +170,7 @@ end
 function UGCPlayerController:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
         GuideCompletion.ReleasePrivate(self)
+        UGCGenericMessageSystem.UnListenMessage(self, UGCGenericMessageSystem.Messages.UGC.PlayerPawn.PawnDefeat)
         UGCGenericMessageSystem.UnListenMessage(self, UGCGenericMessageSystem.Messages.UGC.GamePart.GamePartLoadedForPlayer)
     end
     local pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
@@ -169,7 +200,18 @@ end
 
 function UGCPlayerController:GetReplicatedProperties()
     return "GuardianArrowState", "bGuardianChaseWarning", "NewPlayerGuideState", "WorldGuidePrivateCompleted",
-        "OriginalTreasureBag", "HeldOriginalTreasureSlot", "HeldBagTreasure"
+        "OriginalTreasureBag", "HeldOriginalTreasureSlot", "HeldBagTreasure", "TreasureAtlas"
+end
+
+function UGCPlayerController:GetTreasureAtlasChanged()
+    if UGCGameSystem.IsServer() then return end
+    if not self.TreasureAtlasChanged then self.TreasureAtlasChanged = Delegate.New() end
+    return self.TreasureAtlasChanged
+end
+
+function UGCPlayerController:OnRep_TreasureAtlas()
+    if UGCGameSystem.IsServer() then return end
+    self:GetTreasureAtlasChanged():Broadcast(self.TreasureAtlas)
 end
 
 function UGCPlayerController:GetHeldBagTreasureChanged()
@@ -1019,8 +1061,56 @@ function UGCPlayerController:RegisterDefaultGMCommands()
         t2 = t1[InData[2]]
         return UGCLog.Print(t2)
     end
+    -- 无参命令只转发固定名称，目标和位置均由服务端确定。
+    local function ServerCommand(Name, Action)
+        return function(PC)
+            if not UGCGameSystem.IsServer() then
+                UnrealNetwork.CallUnrealRPC(PC, PC, "GM_Function", Name, {})
+                return
+            end
+            if not UGCGameSystem.IsEnableGM(PC) then
+                ugcprint("[UGCPlayerController] 拒绝未授权 GM " .. Name .. " PlayerKey="
+                    .. tostring(UGCGameSystem.GetPlayerKeyByPlayerController(PC)))
+                return
+            end
+            Action(PC)
+        end
+    end
+
     -- 注册GM_Function中定义的所有命令处理逻辑
     local defaultCommands = {
+        ["Suicide"] = ServerCommand("Suicide", function(PC)
+            if not UGCGameSystem.IsServer() then return end
+            local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(PC)
+            if PC:IsGameplayPawnDead(Pawn) then return end
+            Pawn:BP_ForceDie()
+        end),
+        ["FinishAllAppraisals"] = ServerCommand("FinishAllAppraisals", function()
+            if not UGCGameSystem.IsServer() then return end
+            local Count = 0
+            for _, State in pairs(UGCGameSystem.GetAllPlayerState(true) or {}) do
+                if UE.IsValid(State) and State.ExpireActiveAppraisals then
+                    Count = Count + State:ExpireActiveAppraisals()
+                end
+            end
+            ugcprint("[UGCPlayerController] 全场鉴定倒计时已清零 Count=" .. Count)
+        end),
+        ["TeleportToSpawn"] = ServerCommand("TeleportToSpawn", function(PC)
+            if not UGCGameSystem.IsServer() then return end
+            local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(PC)
+            if PC:IsGameplayPawnDead(Pawn) then return end
+            local Pos = Pawn.GMSpawnLocation
+            if not Pos then
+                ugcprint("[UGCPlayerController] 缺少出生位置 PlayerKey="
+                    .. tostring(UGCGameSystem.GetPlayerKeyByPlayerController(PC)))
+                return
+            end
+            local Machine = PC.YXRunningMachineComponent
+            if UE.IsValid(Machine) and Machine.ActiveMachine then Machine:StopRunning("gm_command") end
+            local Climbing = Pawn.YXRopeClimbingComponent
+            if UE.IsValid(Climbing) then Climbing:ResetClimbing(PC) end
+            UGCPlayerControllerSystem.TeleportTo(PC, Pos.X, Pos.Y, Pos.Z)
+        end),
         ["SetGameAttributeValue"] = function(self, InData)
             if self:HasAuthority() then
                 local PlayerPawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)

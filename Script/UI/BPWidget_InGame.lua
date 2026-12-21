@@ -2,6 +2,7 @@
 ---@field BPWidget_CurSpeed BPWidget_CurSpeed_C
 ---@field BPWidget_IteractionButtons BPWidget_IteractionButtons_C
 ---@field BPWidget_ViewZooming BPWidget_ViewZooming_C
+---@field Button_TreasureAtlas UButton
 ---@field Button_TreasureBag UButton
 ---@field CanvasPanel_Buttons UCanvasPanel
 ---@field CanvasPanel_Widgets UCanvasPanel
@@ -15,14 +16,26 @@ end
 
 -- function BPWidget_InGame:Tick(MyGeometry, InDeltaTime)
 -- end
--- function BPWidget_InGame:Destruct()
--- end
+function BPWidget_InGame:Destruct()
+    if UGCGameSystem.IsServer() or not self.bInitDoOnce then return end
+    self.Button_TreasureBag.OnClicked:Remove(self.Button_TreasureBag_OnClicked, self)
+    self.Button_TreasureAtlas.OnClicked:Remove(self.OpenAtlas, self)
+    self.bInitDoOnce = false
+end
+
+function BPWidget_InGame:OpenAtlas()
+    if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
+    local PC = UGCGameSystem.GetLocalPlayerController()
+    if UE.IsValid(PC) then PC.YXWidgetMangerComponent:ShowUIByName("TreasureAtlas") end
+end
 -- [Editor Generated Lua] function define Begin:
 function BPWidget_InGame:LuaInit()
+    if UGCGameSystem.IsServer() then return end
 	if self.bInitDoOnce then
 		return;
 	end
 	self.bInitDoOnce = true;
+    self.Button_TreasureAtlas.OnClicked:Add(self.OpenAtlas, self)
 	-- [Editor Generated Lua] BindingProperty Begin:
 	-- [Editor Generated Lua] BindingProperty End;
 	
