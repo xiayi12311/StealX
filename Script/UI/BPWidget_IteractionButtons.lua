@@ -46,6 +46,10 @@ function BPWidget_IteractionButtons:Construct()
 	self.Button_RecoverTrap.OnClicked:Add(self.OnRecoverTrap, self)
 	if self.Button_SdfRope then self.Button_SdfRope:SetVisibility(ESlateVisibility.Collapsed) end
 	self:RefreshState()
+	if UE.IsValid(PC) then
+		self.TrapHoldChanged = PC:GetTrapHoldChanged()
+		self.TrapHoldChanged:Add(self.RefreshState, self)
+	end
 	if not self.RefreshTimer then
 		self.RefreshTimer = UGCTimerUtility.CreateLuaTimer(self.RefreshInterval,function()
 			self:RefreshState()
@@ -56,6 +60,10 @@ end
 -- end
 function BPWidget_IteractionButtons:Destruct()
 	if UGCGameSystem.IsServer() then return end
+	if self.TrapHoldChanged then
+		self.TrapHoldChanged:Remove(self.RefreshState, self)
+		self.TrapHoldChanged = nil
+	end
 	if self.HeldBagTreasureChanged then
 		self.HeldBagTreasureChanged:Remove(self.RefreshTakeBack, self)
 		self.HeldBagTreasureChanged = nil
@@ -175,7 +183,7 @@ end
 function BPWidget_IteractionButtons:GetTakeBackItem()
 	if UGCGameSystem.IsServer() then return end
 	local PC = self:GetInteractionController()
-	if not UE.IsValid(PC) then return end
+	if not UE.IsValid(PC) or PC:IsTrapped() then return end
 	local Slot = PC.HeldOriginalTreasureSlot or 0
 	if Slot > 0 then
 		return PC, Slot, PC.OriginalTreasureBag and PC.OriginalTreasureBag[Slot], true
@@ -381,7 +389,12 @@ function BPWidget_IteractionButtons:GetInteractionState()
 	local controller = self:GetInteractionController()
 	local originalTreasureComponent = controller and controller.YXOriginalTreasureComponent
 	if not UE.IsValid(originalTreasureComponent) then return "None" end
-	return originalTreasureComponent:GetInteractionState()
+	local State = originalTreasureComponent:GetInteractionState()
+	if controller:IsTrapped() and (State == "Pick" or State == "Drop" or State == "Incubate"
+		or State == "TakeFromTable" or State == "Display") then
+		return "None"
+	end
+	return State
 end
 function BPWidget_IteractionButtons:CancelOriginalTreasureHold()
 	self:EndOriginalTreasureHold(false)

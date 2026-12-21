@@ -328,12 +328,30 @@ function YXRopeClimbingComponent:HandleRopeInput(action,serial,attempt,input,tur
     self:BeginSdfRopeArrival(serial,pawn,landing,actor.SdfRopeTerrain,actor:K2_GetActorLocation(),input)
 end
 
--- 仅供本组件使用。上绳和到顶分别获取当前的陷阱范围，不沿用旧快照。
+-- 仅供本组件使用。服务端只取视角的水平朝向，未指定时由落点模块按大厅方向处理。
+function YXRopeClimbingComponent:GetLandingDirection(terrain)
+    if not UGCGameSystem.IsServer() then return end
+    if not terrain.bRopeLandTowardView then return end
+    local rotation = self.RopeController:GetControlRotation()
+    if not rotation then return end
+    local yaw = math.rad(rotation.Yaw)
+    return Vector.New(math.cos(yaw),math.sin(yaw),0)
+end
+
+-- 仅供本组件使用。上绳、到顶和备用落点都重新取方向与过滤器。
 function YXRopeClimbingComponent:FindPlayerLanding(actor,pawn,preferred)
     if not UGCGameSystem.IsServer() then return end
-    local traps = self.RopeController.YXTrapComponent
-    local filter = UE.IsValid(traps) and traps:MakeLandingFilter()
-    return Landing.FindLanding(actor,pawn,preferred,filter)
+    local terrain = actor.SdfRopeTerrain
+    if not UE.IsValid(terrain) then return nil,"terrain_unavailable" end
+    local options = {
+        direction = self:GetLandingDirection(terrain),
+        distanceCm = terrain.RopeLandingDistanceCm,
+    }
+    if terrain.bRopeAvoidTraps ~= false then
+        local traps = self.RopeController.YXTrapComponent
+        if UE.IsValid(traps) then options.acceptLanding = traps:MakeLandingFilter(terrain.RopeTrapClearanceCm) end
+    end
+    return Landing.FindLanding(actor,pawn,preferred,options)
 end
 
 -- 仅供本组件使用。到达校验由 Pawn 的 Tick 统一驱动。

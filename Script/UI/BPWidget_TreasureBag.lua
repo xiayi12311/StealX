@@ -56,6 +56,9 @@ function BPWidget_TreasureBag:OnOpen()
     self.OriginalTreasureBagChanged:Add(self.RefreshOriginalTreasureBag, self)
     self:RefreshOriginalTreasureBag(PC.OriginalTreasureBag)
     self:ShowOriginalTreasure()
+    self:RefreshCarryButtons()
+    self.TrapHoldChanged = PC:GetTrapHoldChanged()
+    self.TrapHoldChanged:Add(self.RefreshCarryButtons, self)
 end
 function BPWidget_TreasureBag:OnClose()
     if UGCGameSystem.IsServer() then return end
@@ -63,6 +66,10 @@ function BPWidget_TreasureBag:OnClose()
     local PC = UGCGameSystem.GetLocalPlayerController()
     if UE.IsValid(PC) and PC.TreasureBagView == self then PC.TreasureBagView = nil end
     self.TreasureRequest = nil
+    if self.TrapHoldChanged then
+        self.TrapHoldChanged:Remove(self.RefreshCarryButtons, self)
+        self.TrapHoldChanged = nil
+    end
     if self.OriginalTreasureBagChanged then
         self.OriginalTreasureBagChanged:Remove(self.RefreshOriginalTreasureBag, self)
         self.OriginalTreasureBagChanged = nil
@@ -91,6 +98,15 @@ function BPWidget_TreasureBag:HideDetail()
     self.CanvasPanel_Detail:SetVisibility(ESlateVisibility.Collapsed)
     self.ScrollBox_OriginalTreasure:SetRenderTranslation(Vector2D.New(0, 0))
     self.ScrollBox_Treasure:SetRenderTranslation(Vector2D.New(0, 0))
+end
+-- 仅供本控件使用。受困时仍能浏览两个页签，解除后沿用当前格子的可操作状态。
+function BPWidget_TreasureBag:RefreshCarryButtons()
+    if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
+    local PC = UGCGameSystem.GetLocalPlayerController()
+    local bCanUse = UE.IsValid(PC) and not PC:IsTrapped()
+    local Visibility = bCanUse and ESlateVisibility.Visible or ESlateVisibility.Collapsed
+    self.Button_Carry:SetVisibility(Visibility)
+    self.Button_Return:SetVisibility(Visibility)
 end
 function BPWidget_TreasureBag:ShowDetail(Data, Config, Position, Icon)
     if UGCGameSystem.IsServer() then return end
@@ -144,7 +160,7 @@ end
 function BPWidget_TreasureBag:RequestCarry(Position, Data, bReturn)
     if UGCGameSystem.IsServer() then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
-    if not UE.IsValid(PC) then return end
+    if not UE.IsValid(PC) or PC:IsTrapped() then return end
     self:HideDetail()
     if self.bOriginalTreasureTab then
         UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CarryOriginalTreasure", Position, Data.TypeID, Data.Scale, bReturn)
