@@ -58,7 +58,6 @@ function UGCPlayerPawn:BeginTrapHold(trap,pc,point)
     UGCPlayerControllerSystem.TeleportTo(pc,point.X,point.Y,point.Z)
     self.TrapCenter=point
     UnrealNetwork.CallUnrealRPC(pc,pc,"RPC_TrapHold",self,true,point.X,point.Y,point.Z)
-    if UE.IsValid(pc.YXWidgetMangerComponent) then pc.YXWidgetMangerComponent:ShowTipsUI_Server("触发陷阱，暂时无法行动") end
 end
 
 function UGCPlayerPawn:EndTrapHold()

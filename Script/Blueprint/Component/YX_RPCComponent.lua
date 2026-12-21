@@ -159,7 +159,8 @@ end
 function YX_RPCComponent:C2S_OriginalTreasureHoldAnim(Key, InSenderKey)
     if not UGCGameSystem.IsServer() then return end
     if Key ~= "OriginalTreasurePickUp" and Key ~= "OriginalTreasurePutDown" and Key ~= "Stop" then return end
-    if not self:GetSenderPC(InSenderKey) then return end
+    local PC = self:GetSenderPC(InSenderKey)
+    if not PC or (Key ~= "Stop" and PC:IsTrapped()) then return end
     self:MulticastUnreliable(self, "S2C_OriginalTreasureHoldAnim", Key, InSenderKey)
 end
 
@@ -219,7 +220,7 @@ end
 function YX_RPCComponent:C2S_DropOriginalTreasure(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
-    if PC == nil then return end
+    if PC == nil or PC:IsTrapped() then return end
     if PC.YXOriginalTreasureComponent == nil then
         NetLog("C2S_DropOriginalTreasure 发送者 PC 上没有 YXOriginalTreasureComponent")
         return
@@ -234,7 +235,7 @@ function YX_RPCComponent:C2S_IncubateOriginalTreasure(Request, InSenderKey)
     if PC == nil then return end
     if PC.YXOriginalTreasureComponent == nil then
         NetLog("C2S_IncubateOriginalTreasure 发送者 PC 上没有 YXOriginalTreasureComponent")
-    elseif PC.YXOriginalTreasureComponent:TryIncubateOriginalTreasureInTerritory() then
+    elseif not PC:IsTrapped() and PC.YXOriginalTreasureComponent:TryIncubateOriginalTreasureInTerritory() then
         return
     end
     self:SendToClient(PC, "S2C_OriginalTreasureHoldFailed", Request)
@@ -268,7 +269,7 @@ end
 function YX_RPCComponent:C2S_DisplayTreasure(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
-    if PC == nil then return end
+    if PC == nil or PC:IsTrapped() then return end
     if PC.YX_TreasureComponent == nil then
         NetLog("C2S_DisplayTreasure 发送者 PC 上没有 YX_TreasureComponent")
         return

@@ -70,7 +70,7 @@ function YXTrapComponent:EnsureInventory()
     self:BindAreaEvents()
     local count = UGCBackpackSystemV2.GetItemCountV2(pc, ItemID)
     if not count then return end
-    local missing = Capacity - count
+    local missing = Capacity - count - (self.PendingRefunds or 0)
     for trap in pairs(self.Placed or {}) do
         if UE.IsValid(trap) then missing = missing - 1 else self.Placed[trap] = nil end
     end
@@ -89,6 +89,17 @@ function YXTrapComponent:ReturnTrap(trap)
     if not UGCGameSystem.IsServer() then return end
     if not self.Placed or not self.Placed[trap] then return end
     self.Placed[trap] = nil
+    -- 目标提前死亡或换 Pawn 时陷阱会提前销毁，仍需保留原来的返还时间。
+    local remaining = trap.RefundAt and trap.RefundAt - UGCGameSystem.GetGameState():GetServerWorldTimeSeconds()
+    if remaining and remaining > 0 then
+        self.PendingRefunds = (self.PendingRefunds or 0) + 1
+        UGCTimerUtility.CreateLuaTimer(remaining,function()
+            if not UE.IsValid(self) or self.bClosing then return end
+            self.PendingRefunds = self.PendingRefunds - 1
+            self:EnsureInventory()
+        end,false)
+        return
+    end
     self:EnsureInventory()
 end
 
@@ -114,9 +125,10 @@ function YXTrapComponent:NearestTrap()
     return nearest
 end
 
--- 每次返程搜索只收集一次，触发胶囊的两段竖直轴线之间保留 10 cm 安全余量。
-function YXTrapComponent:MakeLandingFilter()
+-- 每次返程搜索只收集一次，按双方胶囊表面之间的距离过滤落点。
+function YXTrapComponent:MakeLandingFilter(clearanceCm)
     if not UGCGameSystem.IsServer() then return end
+    local clearance = math.max(0,clearanceCm or 10)
     local zones = {}
     for _,pc in pairs(UGCGameSystem.GetAllPlayerController(false) or {}) do
         local component = UE.IsValid(pc) and pc.YXTrapComponent
@@ -136,7 +148,7 @@ function YXTrapComponent:MakeLandingFilter()
         for _,zone in ipairs(zones) do
             local center = zone.center
             local dz = math.max(0,math.abs(point.Z-center.Z)-zone.shaft-(half-radius))
-            if (point.X-center.X)^2+(point.Y-center.Y)^2+dz^2 <= (radius+zone.radius+10)^2 then
+            if (point.X-center.X)^2+(point.Y-center.Y)^2+dz^2 <= (radius+zone.radius+clearance)^2 then
                 return false
             end
         end
@@ -427,7 +439,8 @@ function YXTrapComponent:ReceiveEndPlay()
     self.Placed,self.Pending = nil,nil
     if UGCGameSystem.IsServer() then
         for actor in pairs(placed or {}) do
-            if UE.IsValid(actor) then actor:K2_DestroyActor() end
+            -- 只清理尚未触发的陷阱。已捕获的目标由陷阱自身计时释放，与放置者离场无关。
+            if UE.IsValid(actor) and actor:IsAvailable() then actor:K2_DestroyActor() end
         end
     end
     YXTrapComponent.SuperClass.ReceiveEndPlay(self)

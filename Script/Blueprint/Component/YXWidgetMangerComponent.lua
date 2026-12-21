@@ -129,6 +129,9 @@ function YXWidgetMangerComponent:OnWidgetClassLoaded(UIName, UIClass)
     Widget:AddToViewport(Data.ZOrder)
     Widget:SetVisibility(ESlateVisibility.Collapsed)
     Data.Widget = Widget
+    if UIName == "PopupTips" then
+        Widget:BindTrapHold(self:GetOwner())
+    end
     ugcprint("[YXWidgetMangerComponent] 界面创建完成: " .. tostring(UIName))
 
     self.YXWidgetInitCompletedDelegate:Broadcast(UIName)

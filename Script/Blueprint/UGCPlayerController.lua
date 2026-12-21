@@ -197,6 +197,7 @@ function UGCPlayerController:ReceiveEndPlay()
         -- 旧控制器的会话可能仍在暂停中，不能通过新控制器查找并清理它。
         GuideSession.Stop(self)
         self.WorldGuideCompletedChanged = nil
+        self.TrapHoldChanged = nil
         NewGuide.ClearRetry(self)
         if self.NewPlayerGuideChanged then self.NewPlayerGuideChanged:Remove(NewGuide.Apply,self) end
         self.NewPlayerGuideChanged = nil
@@ -390,6 +391,21 @@ function UGCPlayerController:RPC_TrapGesture(pawn,pose,bRecover,serial,stamp,del
     end
 end
 
+-- 服务端以当前角色的陷阱为准，客户端只认当前受控角色收到的锁。
+function UGCPlayerController:IsTrapped()
+    if UGCGameSystem.IsServer() then
+        local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
+        return UE.IsValid(Pawn) and Pawn.TrapHolder ~= nil
+    end
+    return UE.IsValid(self.LocalTrapPawn) and self.LocalTrapPawn == UGCGameSystem.GetLocalPlayerPawn()
+end
+
+function UGCPlayerController:GetTrapHoldChanged()
+    if UGCGameSystem.IsServer() then return end
+    if not self.TrapHoldChanged then self.TrapHoldChanged = Delegate.New() end
+    return self.TrapHoldChanged
+end
+
 -- S2C 只解开本次受困角色持有的输入锁。
 function UGCPlayerController:RPC_TrapHold(pawn,bLock,x,y,z)
     if UGCGameSystem.IsServer() then return end
@@ -403,7 +419,10 @@ function UGCPlayerController:RPC_TrapHold(pawn,bLock,x,y,z)
     elseif pawn==self.LocalTrapPawn or not UE.IsValid(self.LocalTrapPawn) then
         self.LocalTrapPawn=nil
         game.YX_RPCComponent:S2C_SetControlLock(false,"Trap")
+    else
+        return
     end
+    if self.TrapHoldChanged then self.TrapHoldChanged:Broadcast() end
 end
 
 function UGCPlayerController:GetAvailableServerRPCs()
@@ -413,7 +432,7 @@ end
 
 -- 客户端只指定选择，实际生成数据以所属 PlayerState 的存档为准。
 function UGCPlayerController:C2S_CarryOriginalTreasure(Position, TypeID, Scale, bReturn)
-    if not UGCGameSystem.IsServer() then return end
+    if not UGCGameSystem.IsServer() or self:IsTrapped() then return end
     local State = UGCGameSystem.GetPlayerStateByPlayerController(self)
     local Key = UGCGameSystem.GetPlayerKeyByPlayerController(self)
     local OriginalTreasures = self.YXOriginalTreasureComponent
@@ -496,7 +515,7 @@ end
 
 -- 格子始终取自服务端自己的背包，客户端的描述仅用于拒绝过期选择。
 function UGCPlayerController:C2S_CarryTreasure(Slot, TypeID, Scale, Hidden, bReturn)
-    if not UGCGameSystem.IsServer() then return end
+    if not UGCGameSystem.IsServer() or self:IsTrapped() then return end
     local State, Key = self:GetTreasureBagState()
     if not State or type(Slot) ~= "number" or Slot < 1 or Slot % 1 ~= 0 or Slot > #State.TreasureBag
         or type(bReturn) ~= "boolean" or not UE.IsValid(self.YXOriginalTreasureComponent)

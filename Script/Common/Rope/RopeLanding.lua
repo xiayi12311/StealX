@@ -54,13 +54,22 @@ function Landing.LobbyDirection(origin)
     end
     if not best then return end
     local length = math.sqrt(dx*dx+dy*dy)
-    if length > 0 then return dx/length, dy/length end
+    if length > 0 then return Vector.New(dx/length,dy/length,0) end
 end
 
--- 玩家可追加落点过滤。守卫不传过滤器，继续只检查地形和碰撞。
-function Landing.FindLanding(actor, pawn, preferredPosition, acceptLanding)
+-- 不传策略时保留守卫的大厅方向和原有距离，不附加玩家的落点限制。
+function Landing.FindLanding(actor, pawn, preferredPosition, options)
     if not UGCGameSystem.IsServer() then return nil,"server_only" end
-    local terrain = actor.SdfRopeTerrain
+    local ropeLocation = actor:K2_GetActorLocation()
+    local direction = options and options.direction or Landing.LobbyDirection(ropeLocation)
+    local distance = math.max(0,options and options.distanceCm or Landing.LandingMinRopeDistance)
+    return Landing.Search(actor.SdfRopeTerrain,pawn,preferredPosition,ropeLocation,direction,distance,
+        options and options.acceptLanding)
+end
+
+-- 仅供本模块使用。方向只影响候选顺序，所有候选（含兜底）共用同一套安全判定。
+function Landing.Search(terrain,pawn,preferredPosition,ropeLocation,direction,minDistance,acceptLanding)
+    if not UGCGameSystem.IsServer() then return nil,"server_only" end
     local cellSize = Query.GetCellSize(terrain)
     if not cellSize then
         return nil,"terrain_unavailable"
@@ -72,9 +81,7 @@ function Landing.FindLanding(actor, pawn, preferredPosition, acceptLanding)
     -- 完成返程时从原候选点附近重新查找。首次查找使用玩家所在位置。
     local origin = preferredPosition or pawn:K2_GetActorLocation()
     local reference = KismetMathLibrary.InverseTransformLocation(transform,origin)
-    local ropeLocation = actor:K2_GetActorLocation()
-    local minDistance = Landing.LandingMinRopeDistance
-    local dx, dy = Landing.LobbyDirection(ropeLocation)
+    local dx, dy = direction and direction.X, direction and direction.Y
     local target
     if dx then
         target = Vector.New(ropeLocation.X+dx*minDistance,ropeLocation.Y+dy*minDistance,ropeLocation.Z)
@@ -107,7 +114,7 @@ function Landing.FindLanding(actor, pawn, preferredPosition, acceptLanding)
             add(ix/4*extent.X*0.9,iy/4*extent.Y*0.9)
         end
     end
-    -- 先搜大厅侧，靠近离绳安全距离处，避免直接跨到搜索盒远端。
+    -- 优先指定方向和目标距离，避免直接跨到搜索盒远端。
     table.sort(candidates,function(a,b)
         if a.forward ~= b.forward then return a.forward end
         if a.toTarget ~= b.toTarget then return a.toTarget < b.toTarget end

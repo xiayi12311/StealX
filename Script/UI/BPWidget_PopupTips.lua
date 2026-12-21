@@ -3,47 +3,56 @@
 --Edit Below--
 local BPWidget_PopupTips = { bInitDoOnce = false }
 
--- Tips 显示时长（秒）
+-- 普通提示单独计时，受困提示只跟随本地角色的控制锁。
 BPWidget_PopupTips.ShowDuration = 2
 
--- 显示提示：设置文本 → 界面管理器显示 → ShowDuration 秒后由界面管理器关闭
+-- 由界面管理器缓存控件后调用，覆盖陷阱先于 UI 加载完成的情况。
+function BPWidget_PopupTips:BindTrapHold(PC)
+    if UGCGameSystem.IsServer() then return end
+    self:RefreshTips()
+    self.TrapHoldChanged = PC:GetTrapHoldChanged()
+    self.TrapHoldChanged:Add(self.RefreshTips, self)
+end
+
+-- 仅供本控件使用。普通提示到期或受困解除时，保留另一条仍有效的提示。
+function BPWidget_PopupTips:RefreshTips()
+    if UGCGameSystem.IsServer() then return end
+    local PC = self:GetOwningPlayer()
+    if not UE.IsValid(PC) or not UE.IsValid(PC.YXWidgetMangerComponent) or not self.RichText then return end
+    local Manager = PC.YXWidgetMangerComponent
+    local Text = self.TemporaryTip
+    if PC:IsTrapped() then
+        Text = "触发陷阱，暂时无法行动" .. (Text and ("\n" .. Text) or "")
+    end
+    if Text then
+        self.RichText:SetText(Text)
+        Manager:ShowUIByName("PopupTips")
+    elseif Manager:IsInViewportByName("PopupTips") then
+        Manager:CloseUIByName("PopupTips")
+    end
+end
+
 function BPWidget_PopupTips:ShowTipsUI(TipsContent)
-    if self.RichText == nil then
-        ugcprint("[BPWidget_PopupTips:ShowTipsUI] 找不到文本控件 RichText")
-        return
-    end
-    self.RichText:SetText(TipsContent)
-
-    local WidgetManager = self:GetWidgetManager()
-    if WidgetManager == nil then
-        ugcprint("[BPWidget_PopupTips:ShowTipsUI] YXWidgetMangerComponent 不存在")
-        return
-    end
-    WidgetManager:ShowUIByName("PopupTips")
-
-    -- 重复触发时刷新计时，避免旧计时提前关掉新提示
+    if UGCGameSystem.IsServer() then return end
+    self.TemporaryTip = TipsContent
+    self:RefreshTips()
     if self.HideTimer ~= nil then
         UGCTimerUtility.RemoveLuaTimer(self.HideTimer)
     end
     self.HideTimer = UGCTimerUtility.CreateLuaTimer(self.ShowDuration, function()
+        if not UE.IsValid(self) then return end
         self.HideTimer = nil
-        local Manager = self:GetWidgetManager()
-        if Manager ~= nil then
-            Manager:CloseUIByName("PopupTips")
-        end
+        self.TemporaryTip = nil
+        self:RefreshTips()
     end, false)
 end
 
--- 取本地玩家界面管理器
-function BPWidget_PopupTips:GetWidgetManager()
-    local PlayerController = UGCGameSystem.GetLocalPlayerController()
-    if PlayerController ~= nil then
-        return PlayerController.YXWidgetMangerComponent
-    end
-    return nil
-end
-
 function BPWidget_PopupTips:Destruct()
+    if self.TrapHoldChanged then
+        self.TrapHoldChanged:Remove(self.RefreshTips, self)
+        self.TrapHoldChanged = nil
+    end
+    self.TemporaryTip = nil
     if self.HideTimer ~= nil then
         UGCTimerUtility.RemoveLuaTimer(self.HideTimer)
         self.HideTimer = nil

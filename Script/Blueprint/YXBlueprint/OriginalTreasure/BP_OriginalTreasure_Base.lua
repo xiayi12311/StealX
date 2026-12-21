@@ -321,7 +321,7 @@ function BP_OriginalTreasure_Base:SetOriginalTreasureScale(Scale)
 
     self.OriginalTreasureScale = S
     self:ApplyOriginalTreasureScale()
-    -- 背包换抱复用当前 Actor，持有者不变，但宝物所属区域和尺寸都可能变化。
+    -- 换抱会复用当前 Actor，持有者不变时也按宝物来源刷新移速。
     local Holder = tonumber(self.HolderKey) or 0
     if Holder > 0 then
         self:UpdateCarrySpeed(UGCGameSystem.GetPlayerControllerByPlayerKey(Holder), true)
@@ -567,8 +567,9 @@ function BP_OriginalTreasure_Base:UpdateCarrySpeed(Controller, bHeld)
     if not UGCGameSystem.IsServer() then return end
     local Runner = UE.IsValid(Controller) and Controller.YXRunningMachineComponent or nil
     if not UE.IsValid(Runner) then return end
+    local bFieldTreasure = bHeld and not self.BagSlot and not self.bStoredInBag
     local AreaID = self.Config and self.Config.AreaID
-    local Multiplier = bHeld and GameData.GetTreasureSpeedMultiplier(AreaID, self.OriginalTreasureScale) or 1
+    local Multiplier = bFieldTreasure and GameData.GetTreasureSpeedMultiplier(AreaID, self.OriginalTreasureScale) or 1
     Runner:SetTreasureSpeedMultiplier(Multiplier)
 end
 
@@ -663,13 +664,16 @@ function BP_OriginalTreasure_Base:CanDropInWorld()
     return self:IsHeld() and not self.BagSlot and not self.bStoredInBag and not self.bStoringInBag
 end
 
--- 仅供本文件使用。忽略持有者、宝物本身和玩家可穿过的特殊阻挡体积。
+-- 仅供本文件使用。地面、侧向通路和容纳空间共用忽略列表，避免重叠玩家挡住全部候选点。
 function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
     if not UGCGameSystem.IsServer() then return end
     local Ignored = {Pawn, self}
     local Game = UGCGameSystem.GetGameState()
     local Volume = UE.IsValid(Game) and Game:GetSpecialBlockingVolume() or nil
     if UE.IsValid(Volume) then Ignored[#Ignored + 1] = Volume end
+    for _, Player in pairs(UGCGameSystem.GetAllPlayerPawn() or {}) do
+        if Player ~= Pawn and UE.IsValid(Player) then Ignored[#Ignored + 1] = Player end
+    end
     local Capsule = Pawn.CapsuleComponent
     local HalfHeight = UE.IsValid(Capsule) and Capsule:GetScaledCapsuleHalfHeight()
         or UGCPawnAttrSystem.GetStandHalfHeight(Pawn) or 88

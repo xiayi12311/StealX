@@ -192,6 +192,10 @@ function BP_Trap:TryCapture(pawn)
 
     local pc = UGCGameSystem.GetPlayerControllerByPlayerPawn(pawn)
     if not UE.IsValid(pc) then return end
+    -- 同一受害者跨放置者、跨角色共用触发间隔，失败的捕获不占用间隔。
+    local victim = pc.YXTrapComponent
+    local now = UGCGameSystem.GetGameState():GetServerWorldTimeSeconds()
+    if UE.IsValid(victim) and now < (victim.NextTrapTriggerAt or 0) then return end
     local bag = pc.YXOriginalTreasureComponent
     local held = UE.IsValid(bag) and bag:FindMyHeldOriginalTreasure()
     if self.bRequireTreasure and not UE.IsValid(held) then return end
@@ -203,12 +207,17 @@ function BP_Trap:TryCapture(pawn)
     -- 落点与遮挡通过后立即结算。先占用陷阱，避免脱绳或传送重入重叠回调。
     self.Target = pawn
     self:SetStage("Triggered",math.max(0.1,self.HoldSeconds))
+    if UE.IsValid(victim) then
+        victim.NextTrapTriggerAt = now + math.max(0,self.TriggerIntervalSeconds or 0)
+    end
+    if self.bReturnAfterHold ~= false then self.RefundAt = self.StageEnd end
     self.TriggerCapsule:SetCollisionEnabled(0)
     local rope = pawn.YXRopeClimbingComponent
     if UE.IsValid(rope) then rope:DetachForTrap() end
     pawn:BeginTrapHold(self,pc,destination)
     if UE.IsValid(bag) then bag:ForceDropOriginalTreasure(pawn,destination) end
-    self.Source:ReturnTrap(self)
+    -- 延迟返还时由 ReceiveEndPlay 统一清账，期间仍占用放置者的一个名额。
+    if not self.RefundAt and UE.IsValid(self.Source) then self.Source:ReturnTrap(self) end
 end
 
 function BP_Trap:Recover(source,duration)
