@@ -5,7 +5,7 @@ local Guardian_Attack = {}
 
 local Guardian = require("Script.Blueprint.Prefabs.Monsters.BP_Guardian_Base")
 
--- 行为冲量命中时让黑板 Target 手上的原始宝物掉落，落点遵循原始宝物自身逻辑；双端都会调用，只在服务端执行。
+-- 守卫冲量命中的蓝图回调。专服中断攀爬，并按命中位置处理原始宝物掉落。
 function Guardian_Attack:DropPawnOriginalTreasure()
     if not UGCGameSystem.IsServer() then
         return
@@ -26,17 +26,26 @@ function Guardian_Attack:DropPawnOriginalTreasure()
         return
     end
 
-    -- 在命中回调内立即取位置，落点不跟随后续击飞位移。
+    -- 进入命中回调即记录位置，掉落点不跟随之后的击飞或脱困位移。
     local DropOrigin = UGCActorComponentUtility.GetActorLocation(Target)
-    if not DropOrigin then return end
     local PlayerKey = tonumber(UGCGameSystem.GetPlayerKeyByPlayerPawn(Target)) or 0
     if PlayerKey <= 0 then
         return
     end
 
     local Controller = UGCGameSystem.GetPlayerControllerByPlayerKey(PlayerKey)
-    if not UE.IsValid(Controller) or not UE.IsValid(Controller.YXOriginalTreasureComponent) then return end
-    Controller.YXOriginalTreasureComponent:ForceDropOriginalTreasure(Target, DropOrigin)
+    if not UE.IsValid(Controller) or UGCGameSystem.GetPlayerPawnByPlayerController(Controller) ~= Target then
+        return
+    end
+
+    -- 与玩家挥击一致，先使用命中时的位置和当前绳索处理掉落，再清理攀爬状态。
+    if DropOrigin and UE.IsValid(Controller.YXOriginalTreasureComponent) then
+        Controller.YXOriginalTreasureComponent:ForceDropOriginalTreasure(Target, DropOrigin)
+    end
+    local Rope = Target.YXRopeClimbingComponent
+    if UE.IsValid(Rope) then
+        Rope:InterruptClimbing()
+    end
 end
 
 --[[

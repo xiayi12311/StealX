@@ -102,7 +102,17 @@ function Surface.PlaneVertex(field, geometry, face, i, j)
     return Surface.AppendVertex(field, geometry, x, y, z, faceNormals[face], face)
 end
 
-function Surface.BuildInitialChunk(field, base, last, bSubdivide)
+-- 仅供本模块使用。原始大平面只在可挖区域边界切段，受伤后仍按格细分。
+function Surface.NextPlaneEdge(i, last, axis, region, bSubdivide)
+    if bSubdivide then return i + 1 end
+    if region then
+        if i < region.first[axis] then return math.min(last, region.first[axis]) end
+        if i < region.last[axis] then return math.min(last, region.last[axis]) end
+    end
+    return last
+end
+
+function Surface.BuildInitialChunk(field, base, last, bSubdivide, digFaces)
     local geometry = Surface.NewGeometry()
     for face = 1, 6 do
         if Grid.FaceInChunk(field, face, base, last) then
@@ -110,18 +120,43 @@ function Surface.BuildInitialChunk(field, base, last, bSubdivide)
             local u, v = axis % 3 + 1, (axis + 1) % 3 + 1
             local u0, v0 = math.max(base[u], field.solidMin[u]), math.max(base[v], field.solidMin[v])
             local u1, v1 = math.min(last[u], field.solidMax[u]), math.min(last[v], field.solidMax[v])
-            local du = bSubdivide and 1 or u1 - u0
-            local dv = bSubdivide and 1 or v1 - v0
-            for j = v0, v1 - 1, dv do
-                for i = u0, u1 - 1, du do
+            local region = digFaces and digFaces[face] and field.digRegion
+            local j = v0
+            while j < v1 do
+                local nextV = Surface.NextPlaneEdge(j, v1, v, region, bSubdivide)
+                local i = u0
+                while i < u1 do
+                    local nextU = Surface.NextPlaneEdge(i, u1, u, region, bSubdivide)
                     local a = Surface.PlaneVertex(field, geometry, face, i, j)
-                    local b = Surface.PlaneVertex(field, geometry, face, i + du, j)
-                    local c = Surface.PlaneVertex(field, geometry, face, i + du, j + dv)
-                    local d = Surface.PlaneVertex(field, geometry, face, i, j + dv)
+                    local b = Surface.PlaneVertex(field, geometry, face, nextU, j)
+                    local c = Surface.PlaneVertex(field, geometry, face, nextU, nextV)
+                    local d = Surface.PlaneVertex(field, geometry, face, i, nextV)
                     if face % 2 ~= 0 then b, d = d, b end
                     Surface.AppendTriangle(geometry, a, b, c)
                     Surface.AppendTriangle(geometry, a, c, d)
+                    i = nextU
                 end
+                j = nextV
+            end
+        end
+    end
+    return geometry
+end
+
+-- 原始大面跨界时单独生成显示几何。已切削区块的三角形本来就不跨格。
+function Surface.DigRegionGeometry(field, chunk, geometry, digFaces)
+    if field.edited[chunk.key] or #geometry.indices == 0 then return geometry end
+    local base, last = Grid.ChunkBounds(field, chunk)
+    local firstEdge, lastEdge = field.digRegion.first, field.digRegion.last
+    for face in pairs(digFaces) do
+        if Grid.FaceInChunk(field, face, base, last) then
+            local axis = math.ceil(face / 2)
+            local u, v = axis % 3 + 1, (axis + 1) % 3 + 1
+            local u0, u1 = math.max(base[u], field.solidMin[u]), math.min(last[u], field.solidMax[u])
+            local v0, v1 = math.max(base[v], field.solidMin[v]), math.min(last[v], field.solidMax[v])
+            if u0 < lastEdge[u] and u1 > firstEdge[u] and v0 < lastEdge[v] and v1 > firstEdge[v]
+                and (u0 < firstEdge[u] or u1 > lastEdge[u] or v0 < firstEdge[v] or v1 > lastEdge[v]) then
+                return Surface.BuildInitialChunk(field, base, last, false, digFaces)
             end
         end
     end

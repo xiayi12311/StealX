@@ -320,8 +320,44 @@ function UGCPlayerController:RefreshGuardianArrowOwnership()
     }
 end
 
+-- C2S 只请求回收。所有权、可用状态和距离由服务端重新确定。
+function UGCPlayerController:RPC_RecoverTrap(trap)
+    if not UGCGameSystem.IsServer() then return end
+    if UE.IsValid(self.YXTrapComponent) and UE.IsValid(trap) then self.YXTrapComponent:StartAction(trap) end
+end
+
+-- C2S 手部采样仅作为候选位置。
+function UGCPlayerController:RPC_TrapHand(serial,x,y,z)
+    if not UGCGameSystem.IsServer() then return end
+    if UE.IsValid(self.YXTrapComponent) then self.YXTrapComponent:AcceptHand(serial,x,y,z) end
+end
+
+-- S2C 只播放动作，动画回调不决定扣除或返还。
+function UGCPlayerController:RPC_TrapGesture(pawn,pose,bRecover,serial,stamp,delay)
+    if UGCGameSystem.IsServer() then return end
+    if UE.IsValid(self.YXTrapComponent) then
+        self.YXTrapComponent:PlayGesture(pawn,pose,bRecover,serial,stamp,delay)
+    end
+end
+
+-- S2C 只解开本次受困角色持有的输入锁。
+function UGCPlayerController:RPC_TrapHold(pawn,bLock,x,y,z)
+    if UGCGameSystem.IsServer() then return end
+    local game=UGCGameSystem.GetGameState()
+    if not UE.IsValid(game) or not UE.IsValid(game.YX_RPCComponent) then return end
+    if bLock then
+        if not UE.IsValid(pawn) or pawn~=UGCGameSystem.GetLocalPlayerPawn() then return end
+        self.LocalTrapPawn=pawn
+        game.YX_RPCComponent:S2C_SetControlLock(true,"Trap")
+        pawn:K2_SetActorLocation(Vector.New(x,y,z),false,nil,true)
+    elseif pawn==self.LocalTrapPawn or not UE.IsValid(self.LocalTrapPawn) then
+        self.LocalTrapPawn=nil
+        game.YX_RPCComponent:S2C_SetControlLock(false,"Trap")
+    end
+end
+
 function UGCPlayerController:GetAvailableServerRPCs()
-    return "GM_Function", "RPC_RequestSdfHistory", "RPC_SetStrengthTraining", "C2S_CarryOriginalTreasure",
+    return "RPC_RecoverTrap", "RPC_TrapHand", "GM_Function", "RPC_RequestSdfHistory", "RPC_SetStrengthTraining", "C2S_CarryOriginalTreasure",
         "C2S_RequestTreasurePage", "C2S_CarryTreasure"
 end
 
@@ -584,6 +620,7 @@ end
 function UGCPlayerController:AddStarterBackpackItem()
     if not UGCGameSystem.IsServer() then return end
     self:EnsureDumbbell()
+    if UE.IsValid(self.YXTrapComponent) then self.YXTrapComponent:EnsureInventory() end
     if self.bStarterItemGranted then return end
     self.bStarterItemGranted = true
     local Added = UGCBackpackSystemV2.AddItemV2(self, 8310001, 1)

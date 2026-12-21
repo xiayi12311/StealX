@@ -53,6 +53,25 @@ function Runtime.GetSurfaceMask(actor)
     return mask
 end
 
+-- 仅供本模块使用。仅为碰到外露面且已配置外观的方向建立显示段。
+function Runtime.GetDigFaces(actor, grid)
+    local region = grid.digRegion
+    if not region or region.bEmpty then return end
+    local axes, faces = {"X", "Y", "Z"}, {}
+    for face, field in ipairs(surfaceFields) do
+        local axis = math.ceil(face / 2)
+        local bTouching = (face % 2 == 0 and region.last[axis] == grid.solidMax[axis])
+            or (face % 2 == 1 and region.first[axis] == grid.solidMin[axis])
+        if grid.exposed[face] and bTouching and
+            (UE.IsValid(actor["Dig"..field.."Material"]) or UE.IsValid(actor["Dig"..field.."Texture"])) then
+            local u, v = axis % 3 + 1, (axis + 1) % 3 + 1
+            faces[face] = {u=axes[u], v=axes[v], u0=region.lower[u], u1=region.upper[u],
+                v0=region.lower[v], v1=region.upper[v]}
+        end
+    end
+    if next(faces) then return faces end
+end
+
 function Runtime.Create(actor)
     local scale = actor:GetActorScale3D()
     assert(scale.X > 0 and math.abs(scale.X - scale.Y) < 1e-4 and math.abs(scale.X - scale.Z) < 1e-4,
@@ -91,6 +110,7 @@ function Runtime.Create(actor)
         pendingHits={}, acceptedHitCount=0, cutCount=0, confirmedHitCount=0, predictions={},
         confirmedRecords={}, authorityInbox={}, authorityHead=0,
         vertexMaxHealth=vertexMaxHealth, bDrawWounds=bDrawWounds, pendingInitialWounds=bDrawWounds and {},
+        digFaces=bRenderMeshes and Runtime.GetDigFaces(actor, grid),
         materials={}, bRenderMeshes=bRenderMeshes, textureTile=textureTile, schedule=Runtime.CreateSchedule(actor),
         brushRadiusMultiplier=brushRadiusMultiplier}
     if actor.bEnableSdfTiming ~= true or UGCGameSystem.IsDebug() ~= true then return state end
@@ -170,6 +190,7 @@ function Runtime.GetSectionMaterial(state, section)
     if cached and UE.IsValid(cached.value) then return cached.value, cached.bUseTangents end
 
     local name = section == 0 and "Interior" or section == woundSection and "Wounded" or surfaceFields[section]
+    if section > woundSection then name = "Dig" .. surfaceFields[section - woundSection] end
     local material = state.actor[name .. "Material"]
     local bUseTangents = UE.IsValid(material)
     if not bUseTangents then
@@ -251,6 +272,16 @@ function Runtime.SubmitRenderedSections(state, target, geometry)
                 end
             end
         end
+        local dig = state.digFaces and state.digFaces[sectionIndex]
+        if dig then
+            -- 初始平面已在区域边界分段，切削后每片三角形都在一格内，重心即可判定归属。
+            local points = geometry.vertices
+            local a, b, c = points[indices[i]+1], points[indices[i+1]+1], points[indices[i+2]+1]
+            local u, v = (a[dig.u]+b[dig.u]+c[dig.u])/3, (a[dig.v]+b[dig.v]+c[dig.v])/3
+            if u >= dig.u0 and u <= dig.u1 and v >= dig.v0 and v <= dig.v1 then
+                sectionIndex = woundSection + face
+            end
+        end
         local section = sections[sectionIndex]
         if not section then
             section = Mesh.NewGeometry()
@@ -286,7 +317,8 @@ function Runtime.SubmitRenderedSections(state, target, geometry)
     end
 
     local active = target.sections
-    for face = 0, woundSection do
+    local lastSection = state.digFaces and woundSection + #surfaceFields or woundSection
+    for face = 0, lastSection do
         local section = sections[face]
         if section then
             Mesh.Submit(target, section, face)
@@ -341,7 +373,8 @@ function Runtime.Submit(state, chunk, geometry)
             root:K2_GetActorRotation(), root:GetActorScale3D(), root)
         assert(UE.IsValid(actor), "could not spawn SDF terrain chunk")
         local component = actor.ChunkMesh
-        local renderComponent = state.bRenderMeshes and (state.bUnifiedCollision or state.bDrawWounds) and actor.WoundRenderMesh
+        local renderComponent = state.bRenderMeshes and (state.bUnifiedCollision or state.bDrawWounds or state.digFaces)
+            and actor.WoundRenderMesh
         if not UE.IsValid(component) then
             local components = UGCActorComponentUtility.GetComponentsByClass(actor, state.componentClass) or {}
             for _, candidate in ipairs(components) do
@@ -366,6 +399,7 @@ function Runtime.Submit(state, chunk, geometry)
         state.targets[chunk.key] = target
         state.chunkActors[UGCObjectUtility.GetObjectName(actor)] = true
     end
+    local display = state.digFaces and Surface.DigRegionGeometry(state.grid, chunk, geometry, state.digFaces) or geometry
     if target.render then
         if state.bUnifiedCollision then
             Runtime.SubmitCollision(target, geometry)
@@ -373,16 +407,16 @@ function Runtime.Submit(state, chunk, geometry)
             Mesh.Submit(target, geometry, nil)
         end
         if state.bDrawWounds then
-            target.render.geometry = geometry
+            target.render.geometry = display
             target.render.bNeedsGrid = not state.grid.edited[chunk.key]
         end
         if state.pendingInitialWounds and state.pendingInitialWounds[chunk.key] then
             Runtime.SubmitWoundGeometry(state, chunk, target.render)
         else
-            Runtime.SubmitRenderedSections(state, target.render, geometry)
+            Runtime.SubmitRenderedSections(state, target.render, display)
         end
     elseif state.bRenderMeshes then
-        Runtime.SubmitRenderedSections(state, target, geometry)
+        Runtime.SubmitRenderedSections(state, target, display)
     elseif state.bUnifiedCollision then
         Runtime.SubmitCollision(target, geometry)
     else

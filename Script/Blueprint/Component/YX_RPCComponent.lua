@@ -33,6 +33,7 @@ end
 --]]
 
 function YX_RPCComponent:ReceiveEndPlay()
+    if not UGCGameSystem.IsServer() and self.bTrapLocked then self:S2C_SetControlLock(false,"Trap") end
     if not UGCGameSystem.IsServer() and self.bShovelLocked then self:S2C_SetControlLock(false, "Shovel") end
     if not UGCGameSystem.IsServer() and self.bShowcaseLocked then
         self:S2C_SetControlLock(false, "Showcase")
@@ -285,7 +286,7 @@ function YX_RPCComponent:C2S_TakeFromTable(InSenderKey)
         return
     end
     local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(PC)
-    if not UE.IsValid(Pawn) or Pawn.ShovelStagger then return end
+    if not UE.IsValid(Pawn) or Pawn:IsActionRestricted() then return end
     PC.YX_TreasureComponent:TryTakeFromTable()
 end
 
@@ -409,16 +410,18 @@ function YX_RPCComponent:S2C_SetControlLock(bLock, Source)
     if UGCGameSystem.IsServer() then return end -- 仅客户端执行
     local PC = UGCGameSystem.GetLocalPlayerController()
     if not UE.IsValid(PC) then return end
-    -- 展演、跑步机和硬直分别持有移动锁，最后一个来源退出时才恢复输入。
-    local bWasLocked = self.bShowcaseLocked or self.bTrainingLocked or self.bShovelLocked or false
+    -- 展演、跑步机、陷阱和硬直分别持有移动锁，最后一个来源退出时才恢复输入。
+    local bWasLocked = self.bShowcaseLocked or self.bTrainingLocked or self.bShovelLocked or self.bTrapLocked or false
     if Source == "Showcase" then
         self.bShowcaseLocked = bLock == true
+    elseif Source == "Trap" then
+        self.bTrapLocked = bLock == true
     elseif Source == "Shovel" then
         self.bShovelLocked = bLock == true
     else
         self.bTrainingLocked = bLock == true
     end
-    local bLocked = self.bShowcaseLocked or self.bTrainingLocked or self.bShovelLocked or false
+    local bLocked = self.bShowcaseLocked or self.bTrainingLocked or self.bShovelLocked or self.bTrapLocked or false
     if bLocked == bWasLocked then return end
     if bLocked then
         -- 锁输入只屏蔽操作，不会让已经跑起来的角色停下：先清零速度（惯性），

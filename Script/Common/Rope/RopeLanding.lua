@@ -57,7 +57,8 @@ function Landing.LobbyDirection(origin)
     if length > 0 then return dx/length, dy/length end
 end
 
-function Landing.FindLanding(actor, pawn, preferredPosition)
+-- 玩家可追加落点过滤。守卫不传过滤器，继续只检查地形和碰撞。
+function Landing.FindLanding(actor, pawn, preferredPosition, acceptLanding)
     if not UGCGameSystem.IsServer() then return nil,"server_only" end
     local terrain = actor.SdfRopeTerrain
     local cellSize = Query.GetCellSize(terrain)
@@ -144,6 +145,7 @@ function Landing.FindLanding(actor, pawn, preferredPosition)
         if not Landing.IsStandableHit(bSupport,contact,walkable,pawnClass) then return end
         local center = contact.Location
         local landing = Vector.New(center.X,center.Y,center.Z+2.4)
+        if acceptLanding and not acceptLanding(landing,radius,half) then return end
         if Landing.ContainsCapsule(transform,extent,landing,radius,half)
             and not Query.IntersectsCapsule(terrain,pawn,landing) then return landing end
     end

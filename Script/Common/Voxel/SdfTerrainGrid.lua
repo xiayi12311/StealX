@@ -54,13 +54,14 @@ function Grid.CreateDigRegion(field, cellsX, cellsY, cellsZ, offsetX, offsetY, o
     -- 已放置的旧实例可能把新增整数字段保留为 0，与构造脚本使用相同的默认格数。
     local size = {cellsX > 0 and cellsX or 10, cellsY > 0 and cellsY or 10, cellsZ > 0 and cellsZ or field.solid[3]}
     local offset = {offsetX, offsetY, math.max(0, offsetZ)}
-    local region = {lower={}, upper={}, writeMin={}, writeMax={}}
+    local region = {first={}, last={}, lower={}, upper={}, writeMin={}, writeMax={}}
     for axis = 1, 3 do
         local count = field.solid[axis]
         local start = math.floor((count - size[axis]) / 2) + offset[axis]
         if axis == 3 then start = count - offset[axis] - size[axis] end
         local first = field.solidMin[axis] + Grid.Clamp(start, 0, count)
         local last = field.solidMin[axis] + Grid.Clamp(start + size[axis], 0, count)
+        region.first[axis], region.last[axis] = first, last
         region.lower[axis] = field.origin[axis] + first * field.spacing
         region.upper[axis] = field.origin[axis] + last * field.spacing
         region.writeMin[axis] = first == field.solidMin[axis] and 0 or first + 1
@@ -73,6 +74,17 @@ end
 function Grid.GetSizeCm(field)
     return {X = field.solid[1] * field.spacing, Y = field.solid[2] * field.spacing,
         Z = field.solid[3] * field.spacing}
+end
+
+-- 局部厘米范围与写入格点范围不同。标记和禁放判断共用裁剪后的盒子。
+function Grid.GetDigBounds(field)
+    local region = field.digRegion
+    if region then
+        if region.bEmpty then return end
+        return region.lower, region.upper
+    end
+    local size = Grid.GetSizeCm(field)
+    return {-size.X/2, -size.Y/2, -size.Z}, {size.X/2, size.Y/2, 0}
 end
 
 function Grid.Position(field, x, y, z)

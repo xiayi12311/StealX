@@ -147,6 +147,8 @@ function Rope.Create(terrain, pawn, contact, triggerTransform, triggerExtent)
     game.SdfRopeSerial = (game.SdfRopeSerial or 0) + 1
     actor:InitializeSdfRope(game.SdfRopeSerial,terrain,contact,
         choice.index,math.max(1,terrain.InteractionRadiusCm),top,minimum,needLength)
+    -- 保留服务端实际下探的绳底，交互范围下界 minimum 可能比它高。
+    actor.SdfRopeBottom = Vector.New(surface.X,surface.Y,bottom)
     actor.SdfRopeTriggerTransform, actor.SdfRopeTriggerExtent = triggerTransform,triggerExtent
     active[game.SdfRopeSerial] = actor
     return true,nil,actor
@@ -255,6 +257,11 @@ function Rope.SegmentDistanceSq(start,finish,anchor,low,high)
     return (x+t*dx)^2 + (y+t*dy)^2
 end
 
+-- 进入和下绳后的重触发检查共用实际半径，持宝只放大内圈。
+function Rope.GetAttachRadius(info, bCarryingOriginalTreasure)
+    return bCarryingOriginalTreasure and info.radius*Rope.CarryOriginalTreasureRadiusMultiplier or info.radius
+end
+
 -- 交互范围用一段连续圆柱计算，绳子网格不参与重叠或阻挡。
 function Rope.DistanceIfReachable(actor,pawn,bCarryingOriginalTreasure,path)
     local info = UE.IsValid(actor) and actor.SdfRopeInfo
@@ -268,7 +275,7 @@ function Rope.DistanceIfReachable(actor,pawn,bCarryingOriginalTreasure,path)
     local distance = (p.X-a.X)^2 + (p.Y-a.Y)^2
     local capsule = pawn.CapsuleComponent
     local half = UE.IsValid(capsule) and capsule:GetScaledCapsuleHalfHeight() or 0
-    local radius = bCarryingOriginalTreasure and info.radius*Rope.CarryOriginalTreasureRadiusMultiplier or info.radius
+    local radius = Rope.GetAttachRadius(info,bCarryingOriginalTreasure)
     if p.Z+half >= info.minimum and p.Z-half <= info.top and distance <= radius^2 then return distance end
     if not path or #path == 0 then return end
     local movement = pawn.STCharacterMovement

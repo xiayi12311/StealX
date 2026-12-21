@@ -525,7 +525,7 @@ function YXOriginalTreasureComponent:TryPickOriginalTreasure()
     end
     -- 硬直期间的请求不消耗拾取间隔，结束后可立即重新操作。
     local Pawn = self:GetOwnerPawn()
-    if not UE.IsValid(Pawn) or Pawn.ShovelStagger then return false end
+    if not UE.IsValid(Pawn) or Pawn:IsActionRestricted() then return false end
     if not self:PassActionInterval() then
         ugcprint("[YXOriginalTreasureComponent] 操作过于频繁，忽略本次拾取")
         return false
@@ -624,7 +624,13 @@ function YXOriginalTreasureComponent:ForceDropOriginalTreasure(Pawn, DropOrigin)
     if not Origin then return false end
     local OriginalTreasure = self:FindMyHeldOriginalTreasure()
     if not UE.IsValid(OriginalTreasure) or OriginalTreasure:GetAttachParentActor() ~= Pawn then return false end
-    return OriginalTreasure:DropByPawn(Pawn, false, Origin)
+    -- 主动放下没有受击快照，仍按普通脚边落点处理。
+    local RopeBottom
+    if DropOrigin and UE.IsValid(Pawn.YXRopeClimbingComponent) then
+        local Rope = Pawn.YXRopeClimbingComponent:GetCurrentRope()
+        if UE.IsValid(Rope) then RopeBottom = Rope.SdfRopeBottom end
+    end
+    return OriginalTreasure:DropByPawn(Pawn, false, Origin, RopeBottom)
 end
 
 -- 与领地碰撞判定共用盒子中心和世界轴，换领地后按相对位置恢复。

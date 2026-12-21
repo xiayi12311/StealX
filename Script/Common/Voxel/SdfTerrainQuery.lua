@@ -7,6 +7,26 @@ function Query.GetCellSize(terrain)
     if state and state.bReady then return state.grid.spacing end
 end
 
+-- 用配置的可挖盒判断，不依赖射线命中的对象，挖空后仍保留原禁放范围。
+function Query.OverlapsDigRegion(terrain, point, radius, above, below)
+    if not UE.IsValid(terrain) then return false end
+    local state = terrain.SdfRuntime
+    local grid = state and state.grid
+    if not grid then
+        -- 初始化期间尚未生成区块，按地形的完整范围保守处理。
+        grid = Grid.Create(terrain.CellsX, terrain.CellsY, terrain.CellsZ, terrain.CellSizeCm)
+    end
+    local lo, hi = Grid.GetDigBounds(grid)
+    if not lo then return false end
+    local p = KismetMathLibrary.InverseTransformLocation(terrain:GetTransform(), point)
+    local scale = terrain:GetActorScale3D()
+    if (p.Z - hi[3])*scale.Z > above or (lo[3] - p.Z)*scale.Z > below then return false end
+    -- 按圆心到局部矩形的最短世界距离判断，接触边缘也禁止，角落不按外接正方形误判。
+    local dx = math.max(lo[1] - p.X, p.X - hi[1], 0) * scale.X
+    local dy = math.max(lo[2] - p.Y, p.Y - hi[2], 0) * scale.Y
+    return dx*dx + dy*dy <= (radius + 0.01)^2
+end
+
 function Query.IsChunkActor(terrain, actor)
     local state = UE.IsValid(terrain) and terrain.SdfRuntime
     return state and UE.IsValid(actor) and state.chunkActors[UGCObjectUtility.GetObjectName(actor)] == true

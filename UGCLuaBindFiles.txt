@@ -12,11 +12,13 @@ Script/Blueprint/Component/YXOriginalTreasureComponent.lua
 Script/Blueprint/Component/YXRopeClimbingComponent.lua
 Script/Blueprint/Component/YXRunningMachineComponent.lua
 Script/Blueprint/Component/YXTerritoryComponent.lua
+Script/Blueprint/Component/YXTrapComponent.lua
 Script/Blueprint/Component/YXWidgetMangerComponent.lua
 Script/Blueprint/MainWidget.lua
 Script/Blueprint/Prefabs/Items/aktest.lua
 Script/Blueprint/Prefabs/Items/Coin.lua
 Script/Blueprint/Prefabs/Items/DumbbellItem.lua
+Script/Blueprint/Prefabs/Items/TrapItem.lua
 Script/Blueprint/Prefabs/MeleeWeapons/SdfCrowbar.lua
 Script/Blueprint/Prefabs/Monsters/BP_GenericMonster_Base.lua
 Script/Blueprint/Prefabs/Monsters/BP_Guardian_Base.lua
@@ -52,6 +54,7 @@ Script/Blueprint/YXBlueprint/SpecialCharacter/YX_SpecialCharacterBase.lua
 Script/Blueprint/YXBlueprint/SpecialCharacter/YX_VisitorBase.lua
 Script/Blueprint/YXBlueprint/SpecialCharacter/YX_VisitorManager.lua
 Script/Blueprint/YXBlueprint/Territory/BP_Territory_Base.lua
+Script/Blueprint/YXBlueprint/Trap/BP_Trap.lua
 Script/Blueprint/YXBlueprint/Treasure/BP_Treasure_Base.lua
 Script/Common/BigNumber.lua
 Script/Common/PerformanceMonitor.lua

@@ -35,16 +35,54 @@ function UGCPlayerPawn:HasLobbyProtection(location)
     return false
 end
 
+function UGCPlayerPawn:IsActionRestricted()
+    return self.ShovelStagger~=nil or self.TrapHolder~=nil
+end
+
+-- 仅服务端调用。锁与位置校正发到目标客户端，避免本机移动预测将玩家拉回。
+function UGCPlayerPawn:BeginTrapHold(trap,pc,point)
+    if not UGCGameSystem.IsServer() then return end
+    self.TrapHolder,self.TrapController = trap,pc
+    self.ShovelInterruptSerial=(self.ShovelInterruptSerial or 0)+1
+    local bar,runner=self.YXDumbbellTrainingComponent,pc.YXRunningMachineComponent
+    if UE.IsValid(bar) and bar:IsTraining() then bar:FinishTraining() end
+    if UE.IsValid(runner) and runner.ActivePawn==self then runner:StopRunning("trap") end
+    self.TrapTags={}
+    for _,name in ipairs(staggerStates) do
+        local tag=UGCGameplayTagSystem.RequestGameplayTag(name)
+        if tag and UGCGameplayTagSystem.IsValidTag(tag) then
+            self.TrapTags[#self.TrapTags+1]=tag
+            UGCPersistEffectSystem.SetDynamicStateDisabled(self,tag,true,true)
+        end
+    end
+    UGCPlayerControllerSystem.TeleportTo(pc,point.X,point.Y,point.Z)
+    self.TrapCenter=point
+    UnrealNetwork.CallUnrealRPC(pc,pc,"RPC_TrapHold",self,true,point.X,point.Y,point.Z)
+    if UE.IsValid(pc.YXWidgetMangerComponent) then pc.YXWidgetMangerComponent:ShowTipsUI_Server("触发陷阱，暂时无法行动") end
+end
+
+function UGCPlayerPawn:EndTrapHold()
+    if not UGCGameSystem.IsServer() then return end
+    if not self.TrapHolder then return end
+    local pc=self.TrapController
+    self.TrapHolder,self.TrapController,self.TrapCenter=nil,nil,nil
+    for _,tag in ipairs(self.TrapTags or {}) do
+        UGCPersistEffectSystem.SetDynamicStateDisabled(self,tag,false,false)
+    end
+    self.TrapTags=nil
+    if UE.IsValid(pc) then UnrealNetwork.CallUnrealRPC(pc,pc,"RPC_TrapHold",self,false,0,0,0) end
+end
+
 -- 本机停止连挥，专服独立拦截起手、命中和挥空补判。
 function UGCPlayerPawn:IsShovelSwingBlocked()
     local rope = self.YXRopeClimbingComponent
-    return self.ShovelStagger ~= nil or (UE.IsValid(rope) and rope:IsUsingRope())
+    return self:IsActionRestricted() or (UE.IsValid(rope) and rope:IsUsingRope())
 end
 
 -- 筛选目标时排除大厅玩家，实际受击和爬绳脱困后再核验双方当前位置。
 function UGCPlayerPawn:CanReceiveShovelHit(attacker)
     if not UGCGameSystem.IsServer() then return false end
-    if self:HasLobbyProtection() then return false end
+    if self.TrapHolder or self:HasLobbyProtection() then return false end
     if attacker and (not UE.IsValid(attacker) or attacker:HasLobbyProtection()) then return false end
     local pc = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
     return UE.IsValid(pc) and UGCGameSystem.GetPlayerPawnByPlayerController(pc) == self
@@ -259,6 +297,8 @@ end
 -- 复用 Pawn 的 Tick，避免组件与角色重复更新位移。
 function UGCPlayerPawn:ReceiveTick(DeltaTime)
     UGCPlayerPawn.SuperClass.ReceiveTick(self, DeltaTime)
+    if self.TrapHolder and (not UE.IsValid(self.TrapHolder) or not UE.IsValid(self.TrapController)
+        or UGCGameSystem.GetPlayerPawnByPlayerController(self.TrapController) ~= self) then self:EndTrapHold() end
     local stagger = self.ShovelStagger
     if stagger and (not UE.IsValid(stagger.pc) or UGCGameSystem.GetPlayerPawnByPlayerController(stagger.pc) ~= self
         or UGCGameSystem.GetTimeSeconds(self) >= stagger.endsAt) then
@@ -280,6 +320,7 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
 end
 
 function UGCPlayerPawn:ReceiveEndPlay()
+    if self.TrapHolder then self:EndTrapHold() end
     if self.ShovelStagger then self:EndShovelStagger() end
     if self.RunningTrackChanged then
         self.RunningTrackChanged:Remove(self.RefreshRunningTrail, self)
@@ -410,6 +451,7 @@ function UGCPlayerPawn:ChangeState(CurState)
     local PlayerState = UGCGameSystem.GetPlayerStateByPlayerPawn(self)
     local GameState = UGCGameSystem.GetGameState()
     if UGCGameplayTagSystem.IsValidTag(DeadTag) and UGCPersistEffectSystem.HasDynamicState(self, DeadTag) and tostring(CurState.TagName) == "PawnState.Dead" then
+        if self.TrapHolder then self:EndTrapHold() end
         if self.ShovelStagger then self:EndShovelStagger() end
         local Training = self.YXDumbbellTrainingComponent
         if UE.IsValid(Training) then Training:FinishTraining() end

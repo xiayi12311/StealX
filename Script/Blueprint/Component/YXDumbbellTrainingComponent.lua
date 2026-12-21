@@ -108,7 +108,7 @@ end
 function YXDumbbellTrainingComponent:TryStartTraining(Item)
     if not UGCGameSystem.IsServer() then return end
     local Pawn = self:GetOwner()
-    if not UE.IsValid(Pawn) or Pawn.ShovelStagger or self:IsTraining() then return end
+    if not UE.IsValid(Pawn) or Pawn:IsActionRestricted() or self:IsTraining() then return end
     local Now = UGCGameSystem.GetTimeSeconds(Pawn)
     if Now < (self.NextRequest or 0) then return end
     self.NextRequest = Now + 0.25
