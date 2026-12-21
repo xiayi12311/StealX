@@ -106,6 +106,14 @@ function UGCPlayerController:ReceiveBeginPlay()
                 -- 部分消息包装会把监听对象放在业务参数前面。
                 self:HandlePawnDefeat(First == self and Second or First)
             end)
+        UGCGenericMessageSystem.ListenGlobalMessage(self, UGCGenericMessageSystem.Messages.UGC.PlayerPawn.PawnRespawn,
+            self, function(First, Second)
+                if not UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
+                local Key = tonumber(First == self and Second or First)
+                if Key and Key == UGCGameSystem.GetPlayerKeyByPlayerController(self) then
+                    self.bDeathRespawnPending = false
+                end
+            end)
         -- 背包 V2 组件由 GamePart 在玩家进场时动态创建，早于它发物品必然取不到组件
         ugcprint("[YXBackpack] 注册背包 GamePart 就绪监听")
         UGCGenericMessageSystem.ListenGlobalMessage(self, UGCGenericMessageSystem.Messages.UGC.GamePart.GamePartLoadedForPlayer, self,
@@ -145,16 +153,15 @@ function UGCPlayerController:HandlePawnDefeat(VictimKey)
     if not UGCGameSystem.IsServer() then return end
     local Key = UGCGameSystem.GetPlayerKeyByPlayerController(self)
     if not Key or Key <= 0 or tonumber(VictimKey) ~= Key then return end
+    -- PawnState.Dead 和 PawnDefeat 可能先后到达，直到本人重生才允许再次结算。
+    if self.bDeathRespawnPending then return end
+    self.bDeathRespawnPending = true
 
     local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
     -- 先安排复活，避免旧角色已失效或清理失败时玩家一直停在死亡状态。
-    ugcprint("[UGCPlayerController] 收到 PawnDefeat，申请 1 秒后复活 PlayerKey=" .. tostring(Key))
+    ugcprint("[UGCPlayerController] 角色死亡，申请 1 秒后复活 PlayerKey=" .. tostring(Key))
     UGCPlayerPawnSystem.RespawnPlayer(Key, 1, false, 0.01)
-    if UE.IsValid(Pawn) then
-        if Pawn.ShovelStagger then Pawn:EndShovelStagger() end
-        local Training = Pawn.YXDumbbellTrainingComponent
-        if UE.IsValid(Training) then Training:FinishTraining() end
-    end
+    if UE.IsValid(Pawn) then Pawn:CleanupOnDeath() end
     if UE.IsValid(self.YXOriginalTreasureComponent) then
         self.YXOriginalTreasureComponent:DropOriginalTreasureOnDeath(Pawn)
     end
@@ -171,6 +178,7 @@ function UGCPlayerController:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
         GuideCompletion.ReleasePrivate(self)
         UGCGenericMessageSystem.UnListenMessage(self, UGCGenericMessageSystem.Messages.UGC.PlayerPawn.PawnDefeat)
+        UGCGenericMessageSystem.UnListenMessage(self, UGCGenericMessageSystem.Messages.UGC.PlayerPawn.PawnRespawn)
         UGCGenericMessageSystem.UnListenMessage(self, UGCGenericMessageSystem.Messages.UGC.GamePart.GamePartLoadedForPlayer)
     end
     local pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
