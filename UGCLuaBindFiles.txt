@@ -78,6 +78,7 @@ Script/GameAttribute/game_attribute_type.lua
 Script/gamemode/Action_PlayerLeave.lua
 Script/gamemode/Action_SendEvent.lua
 Script/UI/BPWidget_AuthenticateProgress.lua
+Script/UI/BPWidget_AuthenticateResult.lua
 Script/UI/BPWidget_CurSpeed.lua
 Script/UI/BPWidget_FloatText.lua
 Script/UI/BPWidget_InGame.lua

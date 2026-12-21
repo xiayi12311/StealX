@@ -482,7 +482,7 @@ function YXOriginalTreasureComponent:CarryBagTreasure(PC, Position, Entry, bRetu
     local Held = self:FindMyHeldOriginalTreasure()
     if bReturn then
         if not Held or Held.BagSlot ~= Position or Held.BagController ~= PC or not Held:IsHeld() then
-            return "该物品不在手中"
+            return "该宝物不在手中"
         end
         Held:ReturnToBag()
         return
@@ -500,7 +500,7 @@ function YXOriginalTreasureComponent:CarryBagTreasure(PC, Position, Entry, bRetu
         return
     end
     if Held or PC.HeldOriginalTreasureSlot > 0 or Pawn:NeedsCarryPose() then
-        return "请先放下手中的物品"
+        return "请先收回手中的宝物"
     end
     local Class = self:GetOriginalTreasureClass()
     local Location = UGCActorComponentUtility.GetActorLocation(Pawn)

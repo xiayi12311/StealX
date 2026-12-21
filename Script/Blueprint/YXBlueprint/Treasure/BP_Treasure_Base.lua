@@ -1,4 +1,5 @@
 ---@class BP_Treasure_Base_C:AActor
+---@field Widget UWidgetComponent
 ---@field StaticMesh UStaticMeshComponent
 ---@field DefaultSceneRoot USceneComponent
 --Edit Below--
@@ -16,10 +17,11 @@ BP_Treasure_Base.TreasureAppearance = {}
 -- 数值走复制属性，客户端在 OnRep_TreasureScale 里各自应用
 BP_Treasure_Base.TreasureScale = 1
 
--- 携带状态：宝物只有两种去处——被玩家抱着、摆在展台上（不能随手放下）
+-- 鉴定展演中的成品与背包取出、展台恢复时的临时空闲状态分开。
 BP_Treasure_Base.STATE_FREE = 0
 BP_Treasure_Base.STATE_HELD = 1
 BP_Treasure_Base.STATE_PLACED = 2
+BP_Treasure_Base.STATE_SHOWCASE = 3
 
 -- 当前状态（复制属性）
 BP_Treasure_Base.TreasureState = 0
@@ -105,6 +107,7 @@ function BP_Treasure_Base:ReceiveEndPlay()
         self:ReleaseCarryPose()
         self:ReleaseDisplay()
     else
+        self:StopResultRetry()
         if self.VisitTargetChanged then
             self.VisitTargetChanged:Broadcast(false, "")
             self.VisitTargetChanged = nil
@@ -260,9 +263,51 @@ function BP_Treasure_Base:StopIncome()
     SettleIncome(self, Income)
 end
 
+function BP_Treasure_Base:StopResultRetry()
+    if UGCGameSystem.IsServer() then return end
+    if self.ResultRetryTimer then
+        UGCTimerUtility.RemoveLuaTimer(self.ResultRetryTimer)
+        self.ResultRetryTimer = nil
+    end
+end
+
+-- 状态与外观可能分批到达，先填充实际数据再显示，避免闪出设计器示例。
+function BP_Treasure_Base:RefreshAuthenticateResult()
+    if UGCGameSystem.IsServer() then return end
+    local Component = self.Widget
+    if not UE.IsValid(Component) then return end
+    local TypeID = self.TreasureAppearance and tonumber(self.TreasureAppearance.TypeID)
+    if self.TreasureState == self.STATE_SHOWCASE and TypeID then
+        local Index = GameData.GetTreasureIndex(GameData.TreasureTablePath)
+        local Config = Index and Index.ByType[TypeID]
+        local Widget = UGCWidgetUtility.GetWidgetComponentUserWidget(Component)
+        if Config and UE.IsValid(Widget) and Widget.SetResult and Widget:SetResult(Config) then
+            self:StopResultRetry()
+            UGCActorComponentUtility.SetComponentVisible(Component, true)
+            return
+        end
+        -- 世界空间控件有时晚于初始复制创建。
+        if not self.ResultRetryTimer and (self.ResultRetryCount or 0) < 10 then
+            self.ResultRetryCount = (self.ResultRetryCount or 0) + 1
+            self.ResultRetryTimer = UGCTimerUtility.CreateLuaTimer(0.1, function()
+                if not UE.IsValid(self) then return end
+                self.ResultRetryTimer = nil
+                self:RefreshAuthenticateResult()
+            end, false)
+        elseif not self.ResultRetryTimer then
+            ugcprint("[BP_Treasure_Base] 鉴定结果控件或配置未就绪 TypeID=" .. tostring(TypeID))
+        end
+    else
+        self:StopResultRetry()
+        self.ResultRetryCount = nil
+    end
+    UGCActorComponentUtility.SetComponentVisible(Component, false)
+end
+
 -- 复制属性可能分批到达。只刷新表现，客户端不改动服务器复制的世界坐标。
 function BP_Treasure_Base:RefreshPresentation()
     self:ApplyTreasureScale(self.TreasureScale)
+    if not UGCGameSystem.IsServer() then self:RefreshAuthenticateResult() end
     if not self:IsHeld() and not self:IsPlaced() then return end
     self:SetActorHiddenInGame(false)
     local Root = UGCActorComponentUtility.GetRootComponent(self)

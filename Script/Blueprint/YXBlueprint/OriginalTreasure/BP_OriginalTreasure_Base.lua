@@ -123,11 +123,17 @@ function BP_OriginalTreasure_Base:ReceiveBeginPlay()
 
     -- 客户端初次复制可能早于 BeginPlay，按当前状态补一次。
     self.bProgressWidgetVisible = nil
-    self:UpdateProgressTick()
+    self:RefreshStatePresentation()
 end
 
---- 仅鉴定中的本地标牌需要 Tick。退出时立即隐藏，不等待下一帧。
-function BP_OriginalTreasure_Base:UpdateProgressTick()
+--- 服务端切换状态、客户端初始复制和后续同步共用。
+function BP_OriginalTreasure_Base:RefreshStatePresentation()
+    -- 展演相机和收包交互依赖此 Actor，只隐藏模型，不传播给子组件。
+    if UE.IsValid(self.StaticMesh) then
+        self.StaticMesh:SetHiddenInGame(self:IsShowcase(), false)
+    end
+
+    -- 仅鉴定中的本地标牌需要 Tick。
     local bActive = self:IsIncubating()
     if UGCGameSystem.IsServer() and not self:GetHostController() then
         UGCActorComponentUtility.SetActorTickEnabled(self, false)
@@ -350,7 +356,7 @@ function BP_OriginalTreasure_Base:SetState(NewState)
 
     if self.OriginalTreasureState == NewState then return end
     self.OriginalTreasureState = NewState
-    self:UpdateProgressTick()
+    self:RefreshStatePresentation()
 end
 
 --- 原始宝物是否处于 Free 状态（在地上，任何玩家可拾取）
@@ -392,7 +398,7 @@ end
 -- ⭐ 属性同步回调 ⭐
 function BP_OriginalTreasure_Base:OnRep_OriginalTreasureState()
     if UGCGameSystem.IsServer() then return end
-    self:UpdateProgressTick()
+    self:RefreshStatePresentation()
 end
 
 --- 客户端交互组件按同步的归属筛选可鉴定、可收取的宝物。
@@ -1258,9 +1264,9 @@ function BP_OriginalTreasure_Base:FinishAuthenticationSequence()
         return
     end
 
-    -- 宝物已经出现：原始宝物先隐藏（不销毁），等玩家点「收入背包」、视角归位后再销毁
-    UGCActorComponentUtility.SetActorVisible(self, false)
+    -- 保留原始宝物作为镜头目标，等玩家收包、视角归位后再销毁。
     self:SetState(self.STATE_SHOWCASE)
+    self.HatchedTreasure.TreasureState = self.HatchedTreasure.STATE_SHOWCASE
 end
 
 --- 服务端记录实际切镜头的角色和控制器，死亡或离开时不依赖按 Key 重新查找。
