@@ -82,29 +82,27 @@ local LastProjectionTime
 local BubbleSize
 local BubbleTextWidth = 257
 
--- 排除表由调用方按展物筛好：本人上一句和同一展物游客当前气泡里的台词都不能重复。
-local function CollectShowingLines(CrowdMembers)
-    local Showing = {}
-    for _, Entry in ipairs(CrowdMembers or {}) do
-        local Visitor = Entry and Entry.Visitor
-        if UGCObjectUtility.IsObjectValid(Visitor) and Visitor.CurrentLine then
-            Showing[Visitor.CurrentLine] = true
-        end
+local LineChoices = {}
+local AnimationChoices = {}
+
+local function IsShowingLine(Treasure, Line)
+    for _, Visitor in ipairs(ActiveVisitors) do
+        if Visitor.BubbleTreasure == Treasure and Visitor.CurrentLine == Line then return true end
     end
-    return Showing
+    return false
 end
 
-function YX_VisitorBase:GetRandomVisitLine(Excluded, LineGroup)
+function YX_VisitorBase:GetRandomVisitLine(Treasure, LineGroup)
     if UGCGameSystem.IsServer() then return end
     local Lines = VisitLines[LineGroup]
     if not Lines then return end
-    local Candidates = {}
+    VectorHelper.ArrayClear(LineChoices)
     for _, Line in ipairs(Lines) do
-        if Line ~= self.LastLine and not (Excluded and Excluded[Line]) then
-            Candidates[#Candidates + 1] = Line
+        if Line ~= self.LastLine and not IsShowingLine(Treasure, Line) then
+            LineChoices[#LineChoices + 1] = Line
         end
     end
-    return VectorHelper.GetRandomValueByTable(Candidates)
+    return VectorHelper.GetRandomValueByTable(LineChoices)
 end
 
 local function InBubbleRange(Visitor)
@@ -131,7 +129,11 @@ function YX_VisitorBase:StopVisitBubble()
         self.ActiveBubble:HideBubble()
     end
     self.ActiveBubble, self.BubbleEndTime = nil, nil
-    self.CurrentLine = nil
+    self.CurrentLine, self.BubbleTreasure = nil, nil
+    local Bubble = self.VisitorBubble
+    if UGCObjectUtility.IsObjectValid(Bubble) and Bubble:IsComponentTickEnabled() then
+        Bubble:SetComponentTickEnabled(false)
+    end
 end
 
 local function ProjectBubble(Visitor)
@@ -154,7 +156,7 @@ end
 -- 同一帧只投影一次已显示的气泡，新发言直接加入本帧结果。
 function YX_VisitorBase:UpdateVisitBubble(Now)
     if UGCGameSystem.IsServer() then return end
-    if LastProjectionTime == Now then return end
+    if #ActiveVisitors == 0 or LastProjectionTime == Now then return end
     LastProjectionTime = Now
     local Index = 1
     while Index <= #ActiveVisitors do
@@ -176,7 +178,7 @@ function YX_VisitorBase:UpdateVisitBubble(Now)
     end
 end
 
-function YX_VisitorBase:TryVisitBubble(Now, CrowdMembers, LineGroup)
+function YX_VisitorBase:TryVisitBubble(Now, Treasure, LineGroup)
     if UGCGameSystem.IsServer() then return end
     if self.BubbleEndTime or not InBubbleRange(self) then return end
     if not UGCObjectUtility.IsObjectValid(self.VisitorBubble) then return end
@@ -190,13 +192,15 @@ function YX_VisitorBase:TryVisitBubble(Now, CrowdMembers, LineGroup)
     self:UpdateVisitBubble(Now)
     local Position = ProjectBubble(self)
     if not Position or OverlapsEarlier(Position, #ActiveVisitors) then return end
-    local Line = self:GetRandomVisitLine(CollectShowingLines(CrowdMembers), LineGroup)
+    local Line = self:GetRandomVisitLine(Treasure, LineGroup)
     if not Line then return end
     if UGCObjectUtility.IsObjectValid(Bubble.TextBlock_Bubble) then
         Bubble.TextBlock_Bubble:SetWrapTextAt(BubbleTextWidth)
     end
     local Duration = Bubble:ShowBubble(Line)
     if Duration then
+        self.VisitorBubble:SetComponentTickEnabled(true)
+        self.BubbleTreasure = Treasure
         self.ActiveBubble = Bubble
         self.CurrentLine, self.LastLine = Line, Line
         self.BubbleEndTime = Now + Duration
@@ -211,11 +215,6 @@ function YX_VisitorBase:SetPooled(Pooled)
         self:StopVisitBubble()
         self:SetActorHiddenInGame(true)
         self.PoolMeshes = {}
-        local Bubble = self.VisitorBubble
-        if UGCObjectUtility.IsObjectValid(Bubble) and Bubble:IsComponentTickEnabled() then
-            self.PooledBubbleTick = true
-            Bubble:SetComponentTickEnabled(false)
-        end
         for _, Mesh in ipairs(self.CrowdSkeletalMeshes) do
             if UGCObjectUtility.IsObjectValid(Mesh) and Mesh:IsComponentTickEnabled() then
                 self.PoolMeshes[#self.PoolMeshes + 1] = Mesh
@@ -227,12 +226,6 @@ function YX_VisitorBase:SetPooled(Pooled)
             if UGCObjectUtility.IsObjectValid(Mesh) then Mesh:SetComponentTickEnabled(true) end
         end
         self.PoolMeshes = nil
-        if self.PooledBubbleTick then
-            self.PooledBubbleTick = nil
-            if UGCObjectUtility.IsObjectValid(self.VisitorBubble) then
-                self.VisitorBubble:SetComponentTickEnabled(true)
-            end
-        end
         if not self.CrowdSlots then self:SetActorHiddenInGame(false) end
     end
 end
@@ -257,7 +250,7 @@ end
 function YX_VisitorBase:StartVisiting()
     if UGCGameSystem.IsServer() then return end
     if not UGCObjectUtility.IsObjectValid(self.MasterMesh) then return end
-    local Choices = {}
+    local Choices = AnimationChoices
     for Index = 1, self.VisitAnimations:Num() do
         local Animation = self.VisitAnimations:Get(Index)
         if UGCObjectUtility.IsObjectValid(Animation) then
@@ -265,6 +258,7 @@ function YX_VisitorBase:StartVisiting()
         end
     end
     local Animation = VectorHelper.GetRandomValueByTable(Choices)
+    VectorHelper.ArrayClear(Choices)
     if Animation then self.MasterMesh:PlayAnimation(Animation, true) end
 end
 

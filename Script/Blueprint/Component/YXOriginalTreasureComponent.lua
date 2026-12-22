@@ -607,6 +607,7 @@ end
 
 -- ⭐ 放下（仅服务端）：把当前携带的原始宝物放回地面（回到 Free，任何玩家可再拾取）⭐
 --- 把当前携带的原始宝物放回地面（回到 Free，任何玩家可再拾取）
+--- 在宝物所属区域内放下会传回出生点，出了区域才留在脚边
 --- 执行端：仅服务端
 function YXOriginalTreasureComponent:TryDropOriginalTreasure()
     if not UGCGameSystem.IsServer() then return false end
@@ -614,11 +615,12 @@ function YXOriginalTreasureComponent:TryDropOriginalTreasure()
         ugcprint("[YXOriginalTreasureComponent] 操作过于频繁，忽略本次放下")
         return false
     end
-    return self:ForceDropOriginalTreasure(self:GetOwnerPawn())
+    return self:ForceDropOriginalTreasure(self:GetOwnerPawn(), nil, true)
 end
 
 -- 服务端命中直接调用，跳过玩家按键冷却。传入受击时的 Pawn 和位置，避免误用复活后的角色。
-function YXOriginalTreasureComponent:ForceDropOriginalTreasure(Pawn, DropOrigin)
+-- bSettleByArea 为真时掉落后按区域结算落点。
+function YXOriginalTreasureComponent:ForceDropOriginalTreasure(Pawn, DropOrigin, bSettleByArea)
     if not UGCGameSystem.IsServer() then return false end
     if not UE.IsValid(Pawn) or Pawn ~= self:GetOwnerPawn() then return false end
     local Origin = DropOrigin or UGCActorComponentUtility.GetActorLocation(Pawn)
@@ -631,7 +633,7 @@ function YXOriginalTreasureComponent:ForceDropOriginalTreasure(Pawn, DropOrigin)
         local Rope = Pawn.YXRopeClimbingComponent:GetCurrentRope()
         if UE.IsValid(Rope) then RopeBottom = Rope.SdfRopeBottom end
     end
-    return OriginalTreasure:DropByPawn(Pawn, false, Origin, RopeBottom)
+    return OriginalTreasure:DropByPawn(Pawn, false, Origin, RopeBottom, bSettleByArea)
 end
 
 -- 与领地碰撞判定共用盒子中心和世界轴，换领地后按相对位置恢复。
