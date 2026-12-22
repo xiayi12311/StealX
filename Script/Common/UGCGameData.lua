@@ -2,8 +2,120 @@ UGCGameData = {}
 -- 同一份宝物表同时供生成点按区域抽取、原始宝物按类型读取。只缓存成功加载的配置。
 local TreasureIndexes = {}
 local SizePools = {}
+local Traits
+UGCGameData.RainbowTraitID = 3
+UGCGameData.SpinTraitID = 4
+UGCGameData.TraitTablePath = "Asset/Data/Table/YX_TraitTable.YX_TraitTable"
+
+local TraitOrder = { 1, 2, UGCGameData.RainbowTraitID, UGCGameData.SpinTraitID }
+local TraitLimit = 3
+local TraitSets = { [0] = { Prefix = "", Ratio = 1 } }
+
+function UGCGameData.GetTreasureTrait(ID)
+    if not ID or ID == 0 then return end
+    if not Traits then
+        local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(UGCGameData.TraitTablePath))
+        if not Rows then return end
+        local ByID, Keys = {}, {}
+        for _, Row in pairs(Rows) do
+            local TraitID = tonumber(Row.TraitID)
+            if TraitID and TraitID > 0 then ByID[TraitID] = Row end
+        end
+        Traits = {}
+        for _, TraitID in ipairs(TraitOrder) do
+            local Row = ByID[TraitID]
+            local Key = Row and tonumber(Row.Key)
+            -- 最低位留给隐藏款，词条 Key 必须是互不重复的 2 的幂。
+            local N = Key
+            while N and N >= 2 and N % 2 == 0 do N = N / 2 end
+            if Key and Key >= 2 and N == 1 and not Keys[Key] then
+                Keys[Key] = true
+                Traits[TraitID] = Row
+            else
+                ugcprint("[UGCGameData] 词条缺失或 Key 无效 TraitID=" .. TraitID .. " Key=" .. tostring(Key))
+            end
+        end
+    end
+    return Traits[ID]
+end
+
+-- 只在新生成原始宝物时抽取。超额时随机淘汰，避免表中排在前面的词条优先。
+function UGCGameData.RollTreasureTraits()
+    if not UGCGameSystem.IsServer() then return end
+    local Keys = {}
+    for _, ID in ipairs(TraitOrder) do
+        local Row = UGCGameData.GetTreasureTrait(ID)
+        if Row and UGCMathUtility.RandomFloat() < (tonumber(Row.Probability) or 0) then
+            Keys[#Keys + 1] = Row.Key
+        end
+    end
+    while #Keys > TraitLimit do
+        table.remove(Keys, math.min(#Keys, 1 + math.floor(UGCMathUtility.RandomFloat() * #Keys)))
+    end
+    local Mask = 0
+    for _, Key in ipairs(Keys) do Mask = Mask + Key end
+    return Mask
+end
+
+-- 同一组合共用名称、收益和表现。旋转独立叠加，单个 Tint1 优先彩虹、黄金、白银。
+function UGCGameData.GetTreasureTraits(Mask)
+    Mask = Mask or 0
+    if TraitSets[Mask] then return TraitSets[Mask] end
+    local Names, Sum, Ratio = {}, 0, 0
+    local Set = {}
+    for _, ID in ipairs(TraitOrder) do
+        local Row = UGCGameData.GetTreasureTrait(ID)
+        if Row and math.floor(Mask / Row.Key) % 2 == 1 then
+            Sum = Sum + Row.Key
+            Names[#Names + 1] = tostring(Row.Name)
+            Ratio = Ratio + tonumber(Row.IncomeRatio)
+            if ID == UGCGameData.SpinTraitID then
+                Set.bSpin = true
+            else
+                Set.ColorTrait = Row
+            end
+        end
+    end
+    if Sum ~= Mask or #Names > TraitLimit then return end
+    Set.Prefix = table.concat(Names, "·") .. "·"
+    Set.Ratio = Ratio
+    TraitSets[Mask] = Set
+    return Set
+end
+
+function UGCGameData.TreasureDisplayName(Config, Data)
+    local Set = UGCGameData.GetTreasureTraits(Data.TraitMask)
+    if not Set or Set.Prefix == "" then return Config.Name end
+    return Set.Prefix .. tostring(Config.Name)
+end
+
+function UGCGameData.TreasureIncome(Config, Scale, Mask)
+    local Set = UGCGameData.GetTreasureTraits(Mask)
+    if not Set then return 0 end
+    local Size = Scale <= 5 and Scale ^ 1.85 or 19.6379 * (Scale / 5) ^ 1.2
+    return (tonumber(Config.CoinsPerSecond) or 0) * Size * Set.Ratio
+end
+
+function UGCGameData.FormatTreasureIncome(Rate)
+    return (string.format("%.2f", Rate):gsub("%.?0+$", ""))
+end
+
+function UGCGameData.TreasureVariant(Item)
+    return Item.Hidden + (Item.TraitMask or 0)
+end
+
+function UGCGameData.DecodeTreasureVariant(Value)
+    Value = tonumber(Value)
+    if not Value or Value < 0 or Value % 1 ~= 0 then return end
+    local Hidden = Value % 2
+    local Mask = Value - Hidden
+    if not UGCGameData.GetTreasureTraits(Mask) then return end
+    return Hidden, Mask
+end
+
 local TreasureAssets = {}
 UGCGameData.TreasureTablePath = "Asset/Data/Table/YX_TreasureTable.YX_TreasureTable"
+UGCGameData.TreasureSizeTablePath = "Asset/Data/Table/YX_TreasureSizeTable.YX_TreasureSizeTable"
 -- 两个背包各自的格子数，服务端入包校验和客户端预创建统一读取。
 UGCGameData.TreasureBagCapacity = 250
 UGCGameData.OriginalTreasureBagCapacity = 115
@@ -102,6 +214,13 @@ function UGCGameData.GetDisplayTableID(Stand)
     local ID = tonumber(Stand.TableID)
     if ID and ID > 0 and ID % 1 == 0 then return ID end
     return 0
+end
+
+-- 未编号展台没有可存档的 ID，本局以宝物实际摆放状态为准。
+function UGCGameData.OccupiesTreasureBagSlot(Item)
+    if not UGCGameSystem.IsServer() then return false end
+    if not Item or Item.TableID ~= 0 then return false end
+    return not UE.IsValid(Item.Actor) or not Item.Actor:IsPlaced()
 end
 
 local AreaIndex
@@ -224,6 +343,19 @@ function UGCGameData.PickTreasureEntry(Pool)
         end
     end
     return Pool[Low]
+end
+
+-- 野外生成与 GM 发放共用同一次款式、尺寸档和档内缩放抽取。
+function UGCGameData.RollTreasureAttributes(Config, SizePath)
+    if not UGCGameSystem.IsServer() then return end
+    local Hidden = UGCGameData.HasHiddenTreasure(Config) and UGCMathUtility.RandomFloat() < 0.1 and 1 or 0
+    local Path = SizePath or UGCGameData.TreasureSizeTablePath
+    local Range = UGCGameData.PickTreasureEntry(UGCGameData.GetTreasureSizePool(Path))
+    if not Range then
+        ugcprint("[UGCGameData] 尺寸表无有效档位，使用缩放 1，表路径=" .. Path)
+        return 1, Hidden
+    end
+    return Range.Min + (Range.Max - Range.Min) * UGCMathUtility.RandomFloat(), Hidden
 end
 
 function UGCGameData.GetTreasureSalePrice(Config, bOriginal)

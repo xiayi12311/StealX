@@ -5,16 +5,17 @@
 ---@field TextBlock_TreasureName UTextBlock
 --Edit Below--
 local BPWidget_AuthenticateResult = {}
+local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 
-function BPWidget_AuthenticateResult:SetResult(Config)
-    if UGCGameSystem.IsServer() then return false end
+function BPWidget_AuthenticateResult:SetResult(Config, Appearance)
+    if UGCGameSystem.IsServer() or not Appearance or not Appearance.Income then return false end
     if not UE.IsValid(self.TextBlock_TreasureName) or not UE.IsValid(self.TextBlock_Description)
         or not UE.IsValid(self.TextBlock_Income) then return false end
 
     local Desc = tostring(Config.Desc or "")
-    self.TextBlock_TreasureName:SetText(Config.Name or "")
+    self.TextBlock_TreasureName:SetText(GameData.TreasureDisplayName(Config, Appearance))
     self.TextBlock_Description:SetText(Desc ~= "" and ("“" .. Desc .. "”") or "")
-    self.TextBlock_Income:SetText("+" .. tostring(tonumber(Config.CoinsPerSecond) or 0) .. "/s")
+    self.TextBlock_Income:SetText("+" .. GameData.FormatTreasureIncome(Appearance.Income) .. "/s")
     return true
 end
 

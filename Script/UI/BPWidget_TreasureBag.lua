@@ -145,7 +145,7 @@ function BPWidget_TreasureBag:RefreshOriginalTreasureBag(Items)
     if self.bOriginalTreasureTab then self:HideDetail() end
     local Rows = {}
     for Slot, Item in ipairs(Items or {}) do
-        Rows[#Rows + 1] = { BagSlot = Slot, TypeID = tonumber(Item.TypeID), Scale = Item.Scale }
+        Rows[#Rows + 1] = { BagSlot = Slot, TypeID = tonumber(Item.TypeID), Scale = Item.Scale, IncomeText = Item.IncomeText }
     end
     self.OriginalRows = Rows
     if self.bOriginalTreasureTab then self:RefreshCapacity() end
@@ -191,7 +191,7 @@ function BPWidget_TreasureBag:ShowDetail(Data, Config, Position, Icon)
     if bHasIcon then self.Image_DetailIcon:SetBrushFromTexture(Icon, false) end
     self.Image_DetailIcon:SetVisibility(bHasIcon and V.HitTestInvisible or V.Collapsed)
     self.TextBlock_DetailMissing:SetVisibility(bHasIcon and V.Collapsed or V.HitTestInvisible)
-    self.TextBlock_DetailName:SetText(Config.Name)
+    self.TextBlock_DetailName:SetText(GameData.TreasureDisplayName(Config, Data))
     local Held = self.bOriginalTreasureTab and (PC.HeldOriginalTreasureSlot or 0) or (self.HeldTreasureSlot or 0)
     self.Selection = { Position = Position, Data = Data, Held = Held, Config = Config }
     self:RefreshSelection()
@@ -205,7 +205,15 @@ function BPWidget_TreasureBag:RefreshSelection()
     self.Button_Carry:SetIsEnabled(Position ~= nil and not bHeld)
     self.Button_Return:SetIsEnabled(Held > 0)
     self.TextBlock_Carry:SetText(bHeld and "已抱起" or "抱起")
-    local Info = Position and string.format("缩放 ×%.2f", Data.Scale) or "该物品暂不可抱起"
+    local Info = "该物品暂不可抱起"
+    if Position then
+        local Amount = Data.IncomeText
+        if not self.bOriginalTreasureTab then
+            local Rate = GameData.TreasureIncome(self.Selection.Config, Data.Scale, Data.TraitMask)
+            Amount = GameData.FormatTreasureIncome(Rate)
+        end
+        Info = Amount and ("+" .. Amount .. " 金币/秒") or "收益暂不可用"
+    end
     self.TextBlock_DetailScale:SetText(Info)
 end
 function BPWidget_TreasureBag:CarrySelected()
@@ -239,7 +247,7 @@ function BPWidget_TreasureBag:RequestCarry(Position, Data, bReturn)
     if self.bOriginalTreasureTab then
         UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CarryOriginalTreasure", Position, Data.TypeID, Data.Scale, bReturn)
     else
-        UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CarryTreasure", Position, Data.TypeID, Data.Scale, Data.Hidden, bReturn)
+        UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CarryTreasure", Position, Data.TypeID, Data.Scale, GameData.TreasureVariant(Data), bReturn)
     end
     self:CloseMenu()
 end
@@ -280,9 +288,10 @@ function BPWidget_TreasureBag:ReceiveTreasurePage(Request, First, NextSlot, Rows
     Pending.NextSlot = NextSlot
     Pending.LastProgress = UGCGameSystem.GetTimeSeconds(PC)
     for Row in string.gmatch(Rows or "", "[^;]+") do
-        local Slot, TypeID, Scale, Hidden, Held = string.match(Row, "^(%d+),(%d+),([^,]+),([01]),([01])$")
+        local Slot, TypeID, Scale, Variant, Held = string.match(Row, "^(%d+),(%d+),([^,]+),(%d+),([01])$")
+        local Hidden, TraitMask = GameData.DecodeTreasureVariant(Variant)
         if Slot then
-            local Data = { TypeID = tonumber(TypeID), Scale = tonumber(Scale), Hidden = tonumber(Hidden) }
+            local Data = { TypeID = tonumber(TypeID), Scale = tonumber(Scale), Hidden = Hidden, TraitMask = TraitMask }
             if Held == "1" then
                 Pending.HeldSlot, Pending.HeldData = tonumber(Slot), Data
             end
@@ -342,7 +351,7 @@ end
 
 function BPWidget_TreasureBag.SameRow(A, B)
     return A ~= nil and B ~= nil and A.BagSlot == B.BagSlot and A.TypeID == B.TypeID
-        and A.Scale == B.Scale and A.Hidden == B.Hidden
+        and A.Scale == B.Scale and A.Hidden == B.Hidden and A.TraitMask == B.TraitMask and A.IncomeText == B.IncomeText
 end
 
 -- 只对显示行排序，BagSlot 始终保留服务端存档下标。

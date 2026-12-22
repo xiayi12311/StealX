@@ -6,6 +6,7 @@
 ---@field TextBlock_Name UTextBlock
 --Edit Below--
 local BPWidget_TreasureBagItem = {}
+local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 
 function BPWidget_TreasureBagItem:Construct()
     if UGCGameSystem.IsServer() then return end
@@ -43,7 +44,7 @@ function BPWidget_TreasureBagItem:SetItem(Data, Config, Bag, BagSlot, Icon)
     self.Config = Config
     self.ItemData = Data
     self.ItemIcon = Icon
-    self.TextBlock_Name:SetText(Config.Name)
+    self.TextBlock_Name:SetText(GameData.TreasureDisplayName(Config, Data))
     local V = ESlateVisibility
     local bHasIcon = UE.IsValid(Icon)
     if bHasIcon then

@@ -80,9 +80,9 @@ function YX_TreasureComponent:SpawnArchivedTreasure(State, Item, Location)
         { Roll = 0, Pitch = 0, Yaw = 0 }, Vector.New(Item.Scale, Item.Scale, Item.Scale), nil)
     if not UE.IsValid(Actor) then return nil end
     Actor.OwnerKey = UGCGameSystem.GetPlayerKeyByPlayerState(State)
-    Actor.CoinsPerSecond = tonumber(Config.CoinsPerSecond) or 0
+    Actor.CoinsPerSecond = GameData.TreasureIncome(Config, Item.Scale, Item.TraitMask)
     Actor:SetTreasureScale(Item.Scale)
-    Actor:SetTreasureAppearance(Item.TypeID, Item.Hidden)
+    Actor:SetTreasureAppearance(Item.TypeID, Item.Hidden, Item.TraitMask)
     Actor.ArchiveEntry = Item
     Actor.ArchiveState = State
     return Actor
@@ -104,7 +104,7 @@ end
 -- 展台、展演以及其他玩家手中的场景实例均不能再从背包取出。
 function YX_TreasureComponent:GetBagItemStatus(Item, Key)
     if not UGCGameSystem.IsServer() then return false, false end
-    if not Item or Item.TableID ~= 0 then return false, false end
+    if not GameData.OccupiesTreasureBagSlot(Item) then return false, false end
     if not UE.IsValid(Item.Actor) then return true, false end
     local bHeld = Item.Actor.ArchiveEntry == Item and Item.Actor:IsHeldByKey(Key)
     return bHeld, bHeld

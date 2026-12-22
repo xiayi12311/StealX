@@ -471,7 +471,7 @@ function UGCPlayerController:GetTreasureBagState()
     end
 end
 
-function UGCPlayerController:C2S_SellTreasure(Request, bOriginal, Slot, TypeID, Scale, Hidden)
+function UGCPlayerController:C2S_SellTreasure(Request, bOriginal, Slot, TypeID, Scale, Variant)
     if not UGCGameSystem.IsServer() then return end
     local State, Key = self:GetTreasureBagState()
     local function Reject(Reason)
@@ -490,7 +490,7 @@ function UGCPlayerController:C2S_SellTreasure(Request, bOriginal, Slot, TypeID, 
     if bOriginal then Bag = State.OriginalTreasureBag end
     local Item = Bag and Bag[Slot]
     if not Item or Item.TypeID ~= TypeID or type(Scale) ~= "number"
-        or not (math.abs(Item.Scale - Scale) < 0.0001) or (not bOriginal and Item.Hidden ~= Hidden) then
+        or not (math.abs(Item.Scale - Scale) < 0.0001) or (not bOriginal and GameData.TreasureVariant(Item) ~= Variant) then
         Reject("背包已变化，请重新选择")
         return
     end
@@ -555,7 +555,7 @@ function UGCPlayerController:C2S_RequestTreasurePage(Request, First)
         local Item = State.TreasureBag[Slot]
         local bAvailable, bHeld = self.YX_TreasureComponent:GetBagItemStatus(Item, Key)
         if bAvailable then
-            Rows[#Rows + 1] = string.format("%d,%d,%.17g,%d,%d", Slot, Item.TypeID, Item.Scale, Item.Hidden, bHeld and 1 or 0)
+            Rows[#Rows + 1] = string.format("%d,%d,%.17g,%d,%d", Slot, Item.TypeID, Item.Scale, GameData.TreasureVariant(Item), bHeld and 1 or 0)
         end
     end
     self.TreasurePageRequest = Request
@@ -572,7 +572,7 @@ function UGCPlayerController:S2C_TreasurePage(Request, First, NextSlot, Rows, Us
 end
 
 -- 格子始终取自服务端自己的背包，客户端的描述仅用于拒绝过期选择。
-function UGCPlayerController:C2S_CarryTreasure(Slot, TypeID, Scale, Hidden, bReturn)
+function UGCPlayerController:C2S_CarryTreasure(Slot, TypeID, Scale, Variant, bReturn)
     if not UGCGameSystem.IsServer() or self:IsTrapped() then return end
     local State, Key = self:GetTreasureBagState()
     if not State or type(Slot) ~= "number" or Slot < 1 or Slot % 1 ~= 0 or Slot > #State.TreasureBag
@@ -582,7 +582,7 @@ function UGCPlayerController:C2S_CarryTreasure(Slot, TypeID, Scale, Hidden, bRet
         return
     end
     local Item = State.TreasureBag[Slot]
-    if not Item or Item.TypeID ~= TypeID or Item.Hidden ~= Hidden or type(Scale) ~= "number"
+    if not Item or Item.TypeID ~= TypeID or GameData.TreasureVariant(Item) ~= Variant or type(Scale) ~= "number"
         or not (math.abs(Item.Scale - Scale) < 0.0001) then
         ugcprint("[UGCPlayerController] 成品背包数据不匹配 PlayerKey=" .. Key .. " Slot=" .. Slot)
         return
@@ -1183,11 +1183,11 @@ function UGCPlayerController:RegisterDefaultGMCommands()
         t2 = t1[InData[2]]
         return UGCLog.Print(t2)
     end
-    -- 无参命令只转发固定名称，目标和位置均由服务端确定。
-    local function ServerCommand(Name, Action)
-        return function(PC)
+    -- 固定命令名，服务端按实际发起者校验 GM 权限。
+    local function ServerCommand(Name, Action, bWithArgs)
+        return function(PC, InData)
             if not UGCGameSystem.IsServer() then
-                UnrealNetwork.CallUnrealRPC(PC, PC, "GM_Function", Name, {})
+                UnrealNetwork.CallUnrealRPC(PC, PC, "GM_Function", Name, bWithArgs and InData or {})
                 return
             end
             if not UGCGameSystem.IsEnableGM(PC) then
@@ -1195,7 +1195,7 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                     .. tostring(UGCGameSystem.GetPlayerKeyByPlayerController(PC)))
                 return
             end
-            Action(PC)
+            Action(PC, InData)
         end
     end
 
@@ -1207,6 +1207,37 @@ function UGCPlayerController:RegisterDefaultGMCommands()
             if PC:IsGameplayPawnDead(Pawn) then return end
             Pawn:BP_ForceDie()
         end),
+        ["GiveTreasure"] = ServerCommand("GiveTreasure", function(PC, InData)
+            if not UGCGameSystem.IsServer() then return end
+            local State, Key = PC:GetTreasureBagState()
+            local TypeID = type(InData) == "table" and tonumber(InData[1]) or nil
+            local TraitID = type(InData) == "table" and tonumber(InData[2]) or nil
+            local function Report(Message)
+                ugcprint("[UGCPlayerController] GiveTreasure PlayerKey=" .. tostring(Key)
+                    .. " TypeID=" .. tostring(TypeID) .. " TraitID=" .. tostring(TraitID) .. " " .. Message)
+                if UE.IsValid(PC.YXWidgetMangerComponent) then
+                    PC.YXWidgetMangerComponent:ShowTipsUI_Server(Message)
+                end
+            end
+            if not State then return Report("背包尚未就绪") end
+            if not TypeID or TypeID <= 0 or TypeID % 1 ~= 0 or InData[3] ~= nil then
+                return Report("用法 GiveTreasure <TypeID> [TraitID]")
+            end
+            local Trait = GameData.GetTreasureTrait(TraitID)
+            if InData[2] ~= nil and not Trait then
+                return Report("特性不可用，请选 1 白银、2 黄金、3 彩虹或 4 旋转")
+            end
+            local Index = GameData.GetTreasureIndex(GameData.TreasureTablePath)
+            local Config = Index and Index.ByType[TypeID]
+            if not Config or not GameData.GetTreasureMeshPath(Config, false) then return Report("宝物未配置 TypeID=" .. TypeID) end
+            local Scale, Hidden = GameData.RollTreasureAttributes(Config)
+            local Entry = { TypeID = TypeID, Scale = Scale, Hidden = Hidden, TraitMask = Trait and Trait.Key or 0 }
+            if not State:AddAppraisedTreasure(Entry) then
+                ugcprint("[UGCPlayerController] GiveTreasure 入包失败 PlayerKey=" .. Key .. " TypeID=" .. TypeID)
+                return
+            end
+            Report(string.format("已发放%s%s，缩放 %.3f", Hidden == 1 and "隐藏款" or "", tostring(GameData.TreasureDisplayName(Config, Entry)), Scale))
+        end, true),
         ["FinishAllAppraisals"] = ServerCommand("FinishAllAppraisals", function()
             if not UGCGameSystem.IsServer() then return end
             local Count = 0

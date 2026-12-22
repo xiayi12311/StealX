@@ -1,4 +1,7 @@
 ---@class BP_OriginalTreasure_Base_C:AActor
+---@field ParticleSystem_3 UParticleSystemComponent
+---@field ParticleSystem_2 UParticleSystemComponent
+---@field ParticleSystem_1 UParticleSystemComponent
 ---@field Camera UCameraComponent
 ---@field ShakeAnim UActorSequenceComponent
 ---@field Widget UWidgetComponent
@@ -31,7 +34,7 @@ BP_OriginalTreasure_Base.STATE_SHOWCASE = 4
 
 -- 宝物表和尺寸表路径
 BP_OriginalTreasure_Base.TreasureTablePath = GameData.TreasureTablePath
-BP_OriginalTreasure_Base.TreasureSizeTablePath = 'Asset/Data/Table/YX_TreasureSizeTable.YX_TreasureSizeTable'
+BP_OriginalTreasure_Base.TreasureSizeTablePath = GameData.TreasureSizeTablePath
 
 -- 宝物蓝图类固定，鉴定后的模型和材质由宝物表决定。
 -- 改宝物蓝图位置时同步改这里
@@ -218,7 +221,7 @@ end
 -- ⭐ 表数据 ⭐
 --- 新生成时随机尺寸，背包取出时恢复存档尺寸。
 --- 执行端：仅服务端
-function BP_OriginalTreasure_Base:LoadConfig(SavedScale, TypeID, SavedHidden)
+function BP_OriginalTreasure_Base:LoadConfig(SavedScale, TypeID, SavedHidden, SavedTraitMask)
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -238,41 +241,27 @@ function BP_OriginalTreasure_Base:LoadConfig(SavedScale, TypeID, SavedHidden)
     self.TypeID = TypeID
     self.OriginalTreasureAppearanceTypeID = TypeID
     -- 取出和换抱时沿用服务端背包中的款式。
-    if SavedScale then
-        self.Hidden = SavedHidden
-    else
-        self.Hidden = GameData.HasHiddenTreasure(Config) and UGCMathUtility.RandomFloat() < 0.1 and 1 or 0
+    if not SavedScale then
+        SavedTraitMask = GameData.RollTreasureTraits()
+        SavedScale, SavedHidden = GameData.RollTreasureAttributes(Config, self.TreasureSizeTablePath)
     end
+    self.Hidden = SavedHidden
+    self.TraitMask = SavedTraitMask or 0
     self.Config = Config
-    self:SetOriginalTreasureScale(SavedScale or self:RollTreasureScale())
+    self:SetOriginalTreasureScale(SavedScale)
     return true
-end
-
---- 服务端按浮点权重选尺寸档，再在该档的两个端点间均匀取值。
-function BP_OriginalTreasure_Base:RollTreasureScale()
-    if not UGCGameSystem.IsServer() then
-        return
-    end
-
-    local Pool = GameData.GetTreasureSizePool(self.TreasureSizeTablePath)
-    local Range = GameData.PickTreasureEntry(Pool)
-    if not Range then
-        ugcprint("[BP_OriginalTreasure_Base] 尺寸表无有效档位，使用缩放 1，表路径=" .. self.TreasureSizeTablePath)
-        return 1
-    end
-    return Range.Min + (Range.Max - Range.Min) * UGCMathUtility.RandomFloat()
 end
 
 --- 运行时生成的原始宝物用：先写入原始宝物类型 ID，再重新读一次表配置
 --- 原始宝物的 BeginPlay 早于外部对 TypeID 的赋值，光靠 BeginPlay 里的 LoadConfig 读不到配置
 --- 执行端：仅服务端
 ---@param TypeID number 原始宝物类型 ID（宝物表的 TypeID / ID）
-function BP_OriginalTreasure_Base:InitOriginalTreasureType(TypeID, SavedScale, SavedHidden)
+function BP_OriginalTreasure_Base:InitOriginalTreasureType(TypeID, SavedScale, SavedHidden, SavedTraitMask)
     if not UGCGameSystem.IsServer() then
         return
     end
 
-    return self:LoadConfig(SavedScale, TypeID, SavedHidden)
+    return self:LoadConfig(SavedScale, TypeID, SavedHidden, SavedTraitMask)
 end
 
 function BP_OriginalTreasure_Base:ApplyOriginalTreasureMesh(Config)
@@ -1145,14 +1134,14 @@ function BP_OriginalTreasure_Base:SpawnTreasure()
 
     -- 记录宝物归属：鉴定者（领地主人）的玩家 Key
     Treasure.OwnerKey = tonumber(self.IncubateOwnerKey) or 0
-    Treasure.CoinsPerSecond = tonumber(self.Config.CoinsPerSecond) or 0
+    Treasure.CoinsPerSecond = GameData.TreasureIncome(self.Config, Scale, self.TraitMask)
 
     -- 体型：Actor 缩放不参与网络复制，必须写进宝物的复制属性，客户端才能跟着变大变小
     if Treasure.SetTreasureScale ~= nil then
         Treasure:SetTreasureScale(Scale)
     end
 
-    Treasure:SetTreasureAppearance(self.TypeID, self.Hidden)
+    Treasure:SetTreasureAppearance(self.TypeID, self.Hidden, self.TraitMask)
 
     -- 先落档保护断线，展演结束前不允许从背包再次取出。
     local State = UGCGameSystem.GetPlayerStateByPlayerController(self.ShowcaseController)

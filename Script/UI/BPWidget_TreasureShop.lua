@@ -176,11 +176,12 @@ function BPWidget_TreasureShop:ReceiveTreasurePage(Request, First, NextSlot, Row
     Pending.NextSlot = NextSlot
     Pending.LastProgress = UGCGameSystem.GetTimeSeconds(PC)
     for Row in string.gmatch(Rows or "", "[^;]+") do
-        local Slot, TypeID, Scale, Hidden, Held = string.match(Row, "^(%d+),(%d+),([^,]+),([01]),([01])$")
+        local Slot, TypeID, Scale, Variant, Held = string.match(Row, "^(%d+),(%d+),([^,]+),(%d+),([01])$")
+        local Hidden, TraitMask = GameData.DecodeTreasureVariant(Variant)
         if Slot then
             if Held == "1" then Pending.HeldSlot = tonumber(Slot) end
             Pending.Rows[#Pending.Rows + 1] = {
-                BagSlot = tonumber(Slot), TypeID = tonumber(TypeID), Scale = tonumber(Scale), Hidden = tonumber(Hidden),
+                BagSlot = tonumber(Slot), TypeID = tonumber(TypeID), Scale = tonumber(Scale), Hidden = Hidden, TraitMask = TraitMask,
             }
         end
     end
@@ -224,7 +225,7 @@ end
 
 function BPWidget_TreasureShop.SameRow(A, B)
     return A ~= nil and B ~= nil and A.BagSlot == B.BagSlot and A.TypeID == B.TypeID
-        and A.Scale == B.Scale and A.Hidden == B.Hidden
+        and A.Scale == B.Scale and A.Hidden == B.Hidden and A.TraitMask == B.TraitMask
 end
 
 -- 两个页签分别复用格子。只有列表增长超过历史最大长度时才创建新控件。
@@ -295,7 +296,7 @@ function BPWidget_TreasureShop:ShowDetail(Data, Config, Position, Icon)
     if bHasIcon then self.Image_DetailIcon:SetBrushFromTexture(Icon, false) end
     self.Image_DetailIcon:SetVisibility(bHasIcon and V.HitTestInvisible or V.Collapsed)
     self.TextBlock_DetailMissing:SetVisibility(bHasIcon and V.Collapsed or V.HitTestInvisible)
-    self.TextBlock_DetailName:SetText(Config.Name)
+    self.TextBlock_DetailName:SetText(GameData.TreasureDisplayName(Config, Data))
     local Held = self.bOriginalTreasureTab and (PC.HeldOriginalTreasureSlot or 0) or (self.HeldTreasureSlot or 0)
     self.Selection = { Position = Position, Data = Data, Held = Held, Config = Config }
     self:RefreshSelection()
@@ -343,7 +344,7 @@ function BPWidget_TreasureShop:SellSelected()
     self:HideDetail()
     PC.SaleRequest = (PC.SaleRequest or 0) + 1
     UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_SellTreasure", PC.SaleRequest, self.bOriginalTreasureTab,
-        Choice.Position, Choice.Data.TypeID, Choice.Data.Scale, Choice.Data.Hidden or 0)
+        Choice.Position, Choice.Data.TypeID, Choice.Data.Scale, self.bOriginalTreasureTab and 0 or GameData.TreasureVariant(Choice.Data))
 end
 
 return BPWidget_TreasureShop

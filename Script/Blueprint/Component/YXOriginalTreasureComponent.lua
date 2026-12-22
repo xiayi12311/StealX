@@ -494,7 +494,7 @@ function YXOriginalTreasureComponent:CarryBagTreasure(PC, Position, Entry, bRetu
             return "手持状态已变化，请重试"
         end
         if Held.BagSlot == Position then return end
-        if not Held:InitOriginalTreasureType(Entry.TypeID, Entry.Scale, Entry.Hidden) then return "换抱失败，仍保留原物品" end
+        if not Held:InitOriginalTreasureType(Entry.TypeID, Entry.Scale, Entry.Hidden, Entry.TraitMask) then return "换抱失败，仍保留原物品" end
         Held.BagSlot = Position
         PC.HeldOriginalTreasureSlot = Position
         return
@@ -511,7 +511,7 @@ function YXOriginalTreasureComponent:CarryBagTreasure(PC, Position, Entry, bRetu
     -- PickUpByPawn 会立即刷新移速，先标记背包来源，成功后再占用控制器的手持槽。
     OriginalTreasure.BagController = PC
     OriginalTreasure.BagSlot = Position
-    if not OriginalTreasure:InitOriginalTreasureType(Entry.TypeID, Entry.Scale, Entry.Hidden) or not OriginalTreasure:PickUpByPawn(Pawn) then
+    if not OriginalTreasure:InitOriginalTreasureType(Entry.TypeID, Entry.Scale, Entry.Hidden, Entry.TraitMask) or not OriginalTreasure:PickUpByPawn(Pawn) then
         UGCActorComponentUtility.DestroyActor(OriginalTreasure)
         return "抱起失败，物品仍在背包中"
     end
@@ -700,7 +700,7 @@ function YXOriginalTreasureComponent:RestoreAppraisalArchive(State)
             local Class = self:GetOriginalTreasureClass()
             local Actor = Class and UGCActorComponentUtility.SpawnActor(UGCGameSystem.GetGameState(), Class, Pos,
                 { Roll = 0, Pitch = 0, Yaw = 0 }, Vector.New(Item.Scale, Item.Scale, Item.Scale), nil)
-            if UE.IsValid(Actor) and Actor:InitOriginalTreasureType(Item.TypeID, Item.Scale, Item.Hidden) then
+            if UE.IsValid(Actor) and Actor:InitOriginalTreasureType(Item.TypeID, Item.Scale, Item.Hidden, Item.TraitMask) then
                 Item.Actor = Actor
                 Actor.AppraisalEntry = Item
                 self:TrackAppraisalActor(Actor)

@@ -1,4 +1,8 @@
 ---@class BP_Treasure_Base_C:AActor
+---@field AnimSpin UActorSequenceComponent
+---@field ParticleSystem_3 UParticleSystemComponent
+---@field ParticleSystem_2 UParticleSystemComponent
+---@field ParticleSystem_1 UParticleSystemComponent
 ---@field Widget UWidgetComponent
 ---@field StaticMesh UStaticMeshComponent
 ---@field DefaultSceneRoot USceneComponent
@@ -55,7 +59,7 @@ end
 function BP_Treasure_Base:ApplyIncomeText(Data)
     if UGCGameSystem.IsServer() then return end
     StopIncomeText(self)
-    local Owner, Amount = (Data or ""):match("^(%d+):(%d+)$")
+    local Owner, Amount = (Data or ""):match("^(%d+):(%d+%.?%d*)$")
     if not Owner then return end
     local OwnerKey = tonumber(Owner)
     local PC = UGCGameSystem.GetLocalPlayerController()
@@ -112,6 +116,7 @@ function BP_Treasure_Base:ReceiveEndPlay()
             self.VisitTargetChanged:Broadcast(false, "")
             self.VisitTargetChanged = nil
         end
+        self:StopTreasureTrait()
         StopIncomeText(self)
         if self.IncomeTextChanged then
             self.IncomeTextChanged:Remove(self.ApplyIncomeText, self)
@@ -136,10 +141,65 @@ function BP_Treasure_Base:GetAvailableServerRPCs()
     return
 end
 
-function BP_Treasure_Base:SetTreasureAppearance(TypeID, Hidden)
+function BP_Treasure_Base:SetTreasureAppearance(TypeID, Hidden, TraitMask)
     if not UGCGameSystem.IsServer() then return end
-    self.TreasureAppearance = { TypeID = TypeID, Hidden = Hidden }
+    self.TreasureAppearance = { TypeID = TypeID, Hidden = Hidden, TraitMask = TraitMask or 0, Income = self.CoinsPerSecond }
     self:ApplyTreasureAppearance()
+end
+
+function BP_Treasure_Base:StopTreasureTrait()
+    if UGCGameSystem.IsServer() then return end
+    if self.bSpinPlaying then
+        self.bSpinPlaying = false
+        if UE.IsValid(self.AnimSpin) then self.AnimSpin:StopPlay() end
+    end
+    if self.RainbowTimer then
+        UGCTimerUtility.RemoveLuaTimer(self.RainbowTimer)
+        self.RainbowTimer = nil
+    end
+end
+
+function BP_Treasure_Base:ApplyTreasureTrait(TraitMask)
+    if UGCGameSystem.IsServer() then return end
+    local Set = GameData.GetTreasureTraits(TraitMask)
+    if not Set then return end
+    if Set.bSpin then
+        local Spin = self.AnimSpin
+        if UE.IsValid(Spin) and Spin.StartPlay and Spin.StopPlay then
+            Spin:StartPlay(0, true)
+            self.bSpinPlaying = true
+        else
+            ugcprint("[BP_Treasure_Base] AnimSpin 组件或播放接口不可用 TraitMask=" .. tostring(TraitMask))
+        end
+    end
+    local Trait = Set.ColorTrait
+    if not Trait then return end
+    local Material = self.StaticMesh:CreateDynamicMaterialInstance(0, nil)
+    if not UE.IsValid(Material) then
+        ugcprint("[BP_Treasure_Base] 动态材质创建失败 TraitID=" .. tostring(Trait.TraitID))
+        return
+    end
+    if Trait.TraitID ~= GameData.RainbowTraitID then
+        local Tint = Trait.Tint1
+        Material:SetVectorParameterValue("Tint1", KismetMathLibrary.MakeColor(Tint.X, Tint.Y, Tint.Z, 1))
+        return
+    end
+
+    local function UpdateRainbow()
+        if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
+        if not UE.IsValid(Material) then
+            self:StopTreasureTrait()
+            return
+        end
+        local T = UGCGameSystem.GetTimeSeconds(self) * 2
+        local Phase = 2 * math.pi / 3
+        Material:SetVectorParameterValue("Tint1", KismetMathLibrary.MakeColor(
+            0.5 + 0.5 * math.sin(T),
+            0.5 + 0.5 * math.sin(T + Phase),
+            0.5 + 0.5 * math.sin(T + 2 * Phase), 1))
+    end
+    UpdateRainbow()
+    self.RainbowTimer = UGCTimerUtility.CreateLuaTimer(0.05, UpdateRainbow, true)
 end
 
 function BP_Treasure_Base:ApplyTreasureAppearance()
@@ -147,7 +207,9 @@ function BP_Treasure_Base:ApplyTreasureAppearance()
     if not Data or not Data.TypeID then return end
     local Index = GameData.GetTreasureIndex(GameData.TreasureTablePath)
     local Config = Index and Index.ByType[Data.TypeID]
-    GameData.ApplyTreasureAppearance(self.StaticMesh, Config, false, Data.Hidden)
+    if not UGCGameSystem.IsServer() then self:StopTreasureTrait() end
+    local Mesh = GameData.ApplyTreasureAppearance(self.StaticMesh, Config, false, Data.Hidden)
+    if Mesh and not UGCGameSystem.IsServer() then self:ApplyTreasureTrait(Data.TraitMask) end
 end
 
 function BP_Treasure_Base:OnRep_TreasureAppearance()
@@ -224,7 +286,7 @@ local function SettleIncome(Treasure, Income)
     if not UGCGameSystem.IsServer() then return end
     -- 按累计整秒扣除实际到账数，避免定时器漂移和取回时重复结算。
     local Seconds = math.floor(UGCGameSystem.GetTimeSeconds(Treasure) - Income.Start)
-    local Due = Seconds * Treasure.CoinsPerSecond - Income.Paid
+    local Due = math.floor(Seconds * Treasure.CoinsPerSecond) - Income.Paid
     if Due <= 0 then return end
 
     local PC = UGCGameSystem.GetPlayerControllerByPlayerKey(Income.OwnerKey)
@@ -245,7 +307,7 @@ function BP_Treasure_Base:StartIncome()
     if Key <= 0 or self.CoinsPerSecond <= 0 or self.DisplayIncome then return end
     local Income = { OwnerKey = Key, Start = UGCGameSystem.GetTimeSeconds(self), Paid = 0 }
     self.DisplayIncome = Income
-    self.IncomeTextData = string.format("%d:%d", Key, self.CoinsPerSecond)
+    self.IncomeTextData = string.format("%d:%s", Key, GameData.FormatTreasureIncome(self.CoinsPerSecond))
     Income.Timer = UGCTimerUtility.CreateLuaTimer(SettlementSeconds, function()
         if UGCObjectUtility.IsObjectValid(self) and self.DisplayIncome == Income and self:IsPlaced() then
             SettleIncome(self, Income)
@@ -281,7 +343,7 @@ function BP_Treasure_Base:RefreshAuthenticateResult()
         local Index = GameData.GetTreasureIndex(GameData.TreasureTablePath)
         local Config = Index and Index.ByType[TypeID]
         local Widget = UGCWidgetUtility.GetWidgetComponentUserWidget(Component)
-        if Config and UE.IsValid(Widget) and Widget.SetResult and Widget:SetResult(Config) then
+        if Config and UE.IsValid(Widget) and Widget.SetResult and Widget:SetResult(Config, self.TreasureAppearance) then
             self:StopResultRetry()
             UGCActorComponentUtility.SetComponentVisible(Component, true)
             return
@@ -418,7 +480,7 @@ function BP_Treasure_Base:BindHeldBagTreasure(Key)
         if Item == Entry then
             self.BagHolderController = PC
             PC.HeldBagTreasureActor = self
-            PC.HeldBagTreasure = { Slot = Slot, TypeID = Item.TypeID, Scale = Item.Scale, Hidden = Item.Hidden }
+            PC.HeldBagTreasure = { Slot = Slot, TypeID = Item.TypeID, Scale = Item.Scale, Variant = GameData.TreasureVariant(Item) }
             return
         end
     end

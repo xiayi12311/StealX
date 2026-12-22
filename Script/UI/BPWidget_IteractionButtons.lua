@@ -173,7 +173,7 @@ function BPWidget_IteractionButtons:Button_TakeBack_OnClicked()
 	if bOriginal then
 		UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CarryOriginalTreasure", Slot, Item.TypeID, Item.Scale, true)
 	else
-		UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CarryTreasure", Slot, Item.TypeID, Item.Scale, Item.Hidden, true)
+		UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CarryTreasure", Slot, Item.TypeID, Item.Scale, Item.Variant, true)
 	end
 end
 
