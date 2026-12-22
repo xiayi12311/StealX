@@ -178,7 +178,8 @@ function Surface.GradientAt(state, index, x, y, z)
     end
     local gy, gz
     local base, last = state.base, state.last
-    if not state.bSparseSamples and x > base[1] and y > base[2] and z > base[3]
+    -- 贴边只调整交点。法线始终取原始距离梯度，避免引入额外的脏格依赖。
+    if not state.bSparseSamples and not state.bClipped and x > base[1] and y > base[2] and z > base[3]
         and x < last[1] and y < last[2] and z < last[3] then
         local values, slab = state.values, nodeSide * nodeSide
         gx = values[index + 1] - values[index - 1]
@@ -331,7 +332,8 @@ function Surface.IsZeroThickness(state, tetrahedron, opposite, a, b, c, bKnownZe
     local x, y, z = bx + offsets[1], by + offsets[2], bz + offsets[3]
     local field, counts = state.field, state.field.counts
     local bRejected = x >= 0 and x < counts[1] and y >= 0 and y < counts[2] and z >= 0 and z < counts[3]
-        and Grid.Sample(field, bx + point[1], by + point[2], bz + point[3]) > 0
+        and (Grid.Sample(field, bx + point[1], by + point[2], bz + point[3]) > 0
+            or (field.digRegion and Grid.IsOpenDigCorner(field, x, y, z)))
     if bRejected and diagnostics then diagnostics.zeroThicknessRejected = (diagnostics.zeroThicknessRejected or 0) + 1 end
     return bRejected
 end
@@ -507,6 +509,30 @@ function Surface.FixedVertex(state, point, triangle)
     return vertex
 end
 
+-- 仅供本模块处理挖空的盒角。按原四面体的外侧三角形封边，保留与邻格一致的对角线。
+function Surface.EmitDigCorner(state)
+    local values, node = state.values, state.node
+    local air
+    for i, offset in ipairs(cornerOffsets) do
+        if values[node + offset] > 0 then air = i break end
+    end
+    if not air then return end
+    for id, tet in ipairs(tetrahedra) do
+        for opposite, neighbor in ipairs(neighbors[id]) do
+            local offset = neighbor.offset
+            if offset[1] ~= 0 or offset[2] ~= 0 or offset[3] ~= 0 then
+                local a, b, c = tet[opposite%4+1], tet[(opposite+1)%4+1], tet[(opposite+2)%4+1]
+                if values[node+cornerOffsets[a]] == 0 and values[node+cornerOffsets[b]] == 0
+                    and values[node+cornerOffsets[c]] == 0
+                    and not Surface.IsZeroThickness(state, id, opposite, a, b, c, true) then
+                    Surface.AddTriangle(state, Surface.ResolveEdge(state,a,air), Surface.ResolveEdge(state,b,air),
+                        Surface.ResolveEdge(state,c,air), -offset[1], -offset[2], -offset[3])
+                end
+            end
+        end
+    end
+end
+
 -- 仅供本模块生成单格表面，零值格点沿用跨格退化检查。
 function Surface.EmitCell(state, mask, node, x, y, z, zeroMask)
     local bHasZero = zeroMask ~= 0
@@ -548,7 +574,10 @@ function Surface.EmitCell(state, mask, node, x, y, z, zeroMask)
             if state.bFixedDetail then counts.fixedTriangles = (counts.fixedTriangles or 0)+#fixedCases[mask] end
         end
     end
-    if bUseFixed then
+    if state.field.digRegion and mask == zeroMask
+        and Grid.IsOpenDigCorner(state.field, state.base[1]+x, state.base[2]+y, state.base[3]+z) then
+        Surface.EmitDigCorner(state)
+    elseif bUseFixed then
         local geometry = state.geometry
         for _, triangle in ipairs(fixedCases[mask]) do
             geometry.projectionAxes[#geometry.indices + 1] = triangle.axis
@@ -565,6 +594,7 @@ end
 
 function Surface.CreateBuildState(field, base, last, geometry, profile)
     local state = {geometry=geometry, field=field, base=base, last=last, values={}, edges={}, endpoints={},
+        sample=field.digRegion and Grid.SurfaceSample or Grid.Sample,
         profile=profile, counts=profile and profile.counts, bFixedDetail=profile and profile.bFixedDetail,
         gradientX={}, gradientY={}, gradientZ={}, planes={}, flat={}, cell={}, planeTolerance=field.spacing * 1e-5}
     local exposed = field.exposed
@@ -592,7 +622,7 @@ function Surface.BuildChunk(field, chunk, profile)
     local state = Surface.CreateBuildState(field, base, last, geometry, profile)
     local values, signs = state.values, {}
     local sizeX, sizeY, sizeZ = last[1] - base[1], last[2] - base[2], last[3] - base[3]
-    local sample = Grid.Sample
+    local sample = state.sample
     local baseX, baseY, baseZ = base[1], base[2], base[3]
     local insideCount = 0
     for z = 0, sizeZ do
@@ -600,7 +630,8 @@ function Surface.BuildChunk(field, chunk, profile)
             local row = Surface.NodeIndex(0, y, z)
             for x = 0, sizeX do
                 local node = row + x
-                local value = sample(field, baseX + x, baseY + y, baseZ + z)
+                local value, bClipped = sample(field, baseX + x, baseY + y, baseZ + z)
+                if bClipped then state.bClipped = true end
                 local sign = value <= 0 and 1 or 0
                 values[node], signs[node] = value, sign
                 insideCount = insideCount + sign
@@ -688,7 +719,7 @@ function Surface.LoadCellSamples(state, node, worldX, worldY, worldZ, bClassify)
         local sampleIndex = node + cornerOffsets[index]
         local value = values[sampleIndex]
         if value == nil then
-            value = Grid.Sample(field, worldX + corner[1], worldY + corner[2], worldZ + corner[3])
+            value = state.sample(field, worldX + corner[1], worldY + corner[2], worldZ + corner[3])
             values[sampleIndex] = value
         end
         if bClassify then
@@ -737,7 +768,7 @@ function Surface.HasUncutPlane(state, node, x, y, z, face)
             local key = planeNode + dx + dy * nodeSide
             local value = values[key]
             if value == nil then
-                value = Grid.Sample(field, x + dx, y + dy, planeZ)
+                value = state.sample(field, x + dx, y + dy, planeZ)
                 values[key] = value
             end
             if value ~= 0 then return false end
@@ -748,7 +779,7 @@ function Surface.HasUncutPlane(state, node, x, y, z, face)
             local key = planeNode + dx + dy * nodeSide + inward * nodeSlab
             local value = values[key]
             if value == nil then
-                value = Grid.Sample(field, x + dx, y + dy, planeZ + inward)
+                value = state.sample(field, x + dx, y + dy, planeZ + inward)
                 values[key] = value
             end
             if value > 0 then return false end

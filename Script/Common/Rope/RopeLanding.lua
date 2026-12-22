@@ -129,7 +129,7 @@ function Landing.Search(terrain,pawn,preferredPosition,ropeLocation,direction,mi
         local lo, hi = Rope.BoxZRange(transform,extent,p.X,p.Y,p.Z)
         if not (lo and hi > lo) then return end
         local surfaceZ = Query.GetSurfaceHeight(terrain,p.X,p.Y)
-        local bHit, hit = UGCSceneQueryUtility.QueryByLineSingle(terrain,Vector.New(p.X,p.Y,hi),
+        local bHit, hit = UGCSceneQueryUtility.QueryByLineSingle(pawn,Vector.New(p.X,p.Y,hi),
             Vector.New(p.X,p.Y,lo),ESceneQueryType.TraceTeleport,{pawn},true)
         if not Landing.IsStandableHit(bHit,hit,walkable,pawnClass) then return end
         local floor = hit.ImpactPoint
@@ -146,7 +146,7 @@ function Landing.Search(terrain,pawn,preferredPosition,ropeLocation,direction,mi
         bFitsInBox = bFitsInBox or bInside
         bCollisionPending = bCollisionPending or (bInside and not bCollisionReady)
         if not bCollisionReady then return end
-        local bSupport, contact = UGCSceneQueryUtility.QueryByCapsuleSingle(terrain,
+        local bSupport, contact = UGCSceneQueryUtility.QueryByCapsuleSingle(pawn,
             Vector.New(p.X,p.Y,restZ+10),Vector.New(p.X,p.Y,restZ-4),
             ESceneQueryType.Teleport,radius,half,{pawn},true)
         if not Landing.IsStandableHit(bSupport,contact,walkable,pawnClass) then return end
@@ -180,6 +180,54 @@ function Landing.Search(terrain,pawn,preferredPosition,ropeLocation,direction,mi
     if bWalkableFloor then return nil,"capsule_outside_box" end
     if bBelowSurface then return nil,"no_surface_level_floor" end
     return nil,"no_walkable_floor"
+end
+
+-- 仅玩家返程使用。水平朝向沿用安全落点，按上绳时的移速选滞空时间，重力取角色实际值。
+function Landing.PlanJump(terrain,pawn,start,landing,speed)
+    if not UGCGameSystem.IsServer() then return end
+    local movement,capsule = pawn.STCharacterMovement,pawn.CapsuleComponent
+    if not UE.IsValid(movement) or not UE.IsValid(capsule) then return nil,"no_movement" end
+    if not movement.GetGravityZ or not pawn.LaunchCharacter then return nil,"jump_unavailable" end
+    local gravity = -movement:GetGravityZ()
+    local dx,dy,dz = landing.X-start.X,landing.Y-start.Y,landing.Z-start.Z
+    local distance = math.sqrt(dx*dx+dy*dy)
+    if not speed or speed <= 0 or gravity <= 0 or distance < 1 or distance > 900 then return nil,"jump_range" end
+    local time = math.max(0.60,math.min(0.90,distance/speed))
+    local vz = dz/time + gravity*time*0.5
+    if vz <= 0 or vz >= gravity*time then return nil,"jump_height" end
+    local velocity = Vector.New(dx/time,dy/time,vz)
+
+    -- 独立查询显式排除移动时忽略的体积和队友。区块碰撞属于 terrain，不能把它加入忽略列表。
+    local ignored = {pawn}
+    for _,actor in ipairs(capsule:CopyArrayOfMoveIgnoreActors() or {}) do
+        if UE.IsValid(actor) and actor ~= terrain then ignored[#ignored+1] = actor end
+    end
+    local radius,half = capsule:GetScaledCapsuleRadius(),capsule:GetScaledCapsuleHalfHeight()
+    if not Query.IsCollisionReady(terrain,start,half+distance+math.abs(dz)+vz*vz/(2*gravity))
+        or Query.IntersectsCapsule(terrain,pawn,start) then return nil,"jump_clearance" end
+    local previous = start
+    for i=1,6 do
+        local t = time*i/6
+        local point = Vector.New(start.X+velocity.X*t,start.Y+velocity.Y*t,start.Z+vz*t-gravity*t*t*0.5)
+        local bHit,hit = UGCSceneQueryUtility.QueryByCapsuleSingle(pawn,previous,point,
+            ESceneQueryType.Teleport,radius,half,ignored,true)
+        if bHit and hit and hit.bBlockingHit then return nil,"jump_blocked" end
+        previous = point
+    end
+    return velocity
+end
+
+-- 用实际着地位置验收，不把角色硬拉回预计落点，也不在洞底结算。
+function Landing.IsSurfaceArrival(terrain,pawn,location)
+    if not UGCGameSystem.IsServer() then return false end
+    local box = UE.IsValid(terrain) and terrain.LandingSearchBox
+    local capsule = pawn.CapsuleComponent
+    if not UE.IsValid(box) or not UE.IsValid(capsule) then return false end
+    local radius,half = capsule:GetScaledCapsuleRadius(),capsule:GetScaledCapsuleHalfHeight()
+    local surface = Query.GetSurfaceHeight(terrain,location.X,location.Y)
+    return surface and location.Z-half >= surface-Landing.LandingSurfaceTolerance
+        and Landing.ContainsCapsule(box:K2_GetComponentToWorld(),box:GetUnscaledBoxExtent(),location,radius,half)
+        and not Query.IntersectsCapsule(terrain,pawn,location)
 end
 
 return Landing

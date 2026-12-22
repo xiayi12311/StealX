@@ -38,9 +38,10 @@ function Guardian_Attack:DropPawnOriginalTreasure()
         return
     end
 
-    -- 与玩家挥击一致，先使用命中时的位置和当前绳索处理掉落，再清理攀爬状态。
+    -- 门卫命中：人还在宝物所属区域内就传回出生点，出区域才掉在原地。
+    -- 先按命中位置和当前绳索处理掉落，再清理攀爬状态。
     if DropOrigin and UE.IsValid(Controller.YXOriginalTreasureComponent) then
-        Controller.YXOriginalTreasureComponent:ForceDropOriginalTreasure(Target, DropOrigin)
+        Controller.YXOriginalTreasureComponent:ForceDropOriginalTreasure(Target, DropOrigin, true)
     end
     local Rope = Target.YXRopeClimbingComponent
     if UE.IsValid(Rope) then

@@ -3,18 +3,24 @@
 local YXDumbbellTrainingComponent = {}
 
 local HandSocket = "item_lSocket"
-local ArmSlot = "PostAO_LeftRightArm"
-local UpperBodySlot = "PostAO_UpBody"
 local SpeedAttribute = "UGCGeneralMoveSpeedScale"
 local WalkSpeedCm = 180
 local DefaultWalkScaleCap = 0.25
+-- 只接管双臂，保留原版移动姿势的前倾与躯干转动。双臂槽未生效时再回退到上身槽。
+local CurlSlots = { "PostAO_LeftRightArm", "PostAO_UpBody", "PreAO_UpBody" }
+local MoveBlend = 0.14
+local MoveStartSpeed, MoveStopSpeed = 18, 6
 local HolsterSettleSeconds = 0.25
 local HolsterTimeoutSeconds = 1.5
 local BlockedStateTagNames = {
-    "PawnState.Action.Sprint", "PawnState.Action.SwitchWeapon",
-    "PawnState.Pose.Crouch", "PawnState.Pose.Prone",
+    "PawnState.Action.Sprint",
+    "PawnState.Pose.Crouch", "PawnState.Pose.Prone", "PawnState.Action.Vault",
 }
 local BlendTime = 0.06
+-- 拔出武器时立刻让出动作槽。仅淡出举铃的权重，不推迟换武器或攻击。
+local WeaponBlendOut = 0.16
+-- 只控制普通收起进入放下动作时的混合，起手接循环仍用原来的时长。
+local EndBlendIn = 0.10
 local TransitionBlend = 0.025
 -- 覆盖一次 33 ms 的表现轮询，在起手尚有权重时接入下一段。
 local StartLead = 0.055
@@ -43,6 +49,11 @@ end
 
 function YXDumbbellTrainingComponent:IsTraining()
     return self.Session ~= nil or self.Holster ~= nil or self.Visual ~= nil
+end
+
+-- 收铲期间拦截迟到的首击。重新装备后立刻允许挥击，不等待训练模型销毁消息。
+function YXDumbbellTrainingComponent:BlocksShovelSwing()
+    return self.Holster ~= nil or (self:IsTraining() and not YXDumbbellTrainingComponent.HasEquippedWeapon(self:GetOwner()))
 end
 
 -- 仅供本模块使用。专服只接受来自实际背包物品的配置，等级从玩家存档读取。
@@ -182,6 +193,10 @@ function YXDumbbellTrainingComponent:StartWhenReady(Pawn, Config)
     if YXDumbbellTrainingComponent.HasEquippedWeapon(Pawn) then
         local Now = UGCGameSystem.GetTimeSeconds(Pawn)
         self.Holster = { ReadyAt = Now + HolsterSettleSeconds, ExpiresAt = Now + HolsterTimeoutSeconds, Config = Config }
+        -- 先使旧挥击和挥空补判失效，再请求收武器。仍等空手确认后才生成模型。
+        Pawn.ShovelInterruptSerial = (Pawn.ShovelInterruptSerial or 0) + 1
+        local Controller = UGCGameSystem.GetPlayerControllerByPlayerPawn(Pawn)
+        if UE.IsValid(Controller) then Controller:InterruptShovelSwing(Pawn) end
         UGCWeaponManagerSystem.SwitchWeaponBySlot(Pawn, ESurviveWeaponPropSlot.SWPS_None, false)
         YXDumbbellTrainingComponent.LogPickup("pending", "holstering_weapon")
         return
@@ -229,7 +244,7 @@ function YXDumbbellTrainingComponent:StartWhenReady(Pawn, Config)
     self.Session = Session
     Prop.TrainingComponent = self
     self:UpdateWalkLimit(State.bRunningMachine)
-    if not self.Session then return end
+    if self.Session ~= Session then return end
     YXDumbbellTrainingComponent.Publish(Session)
     ugcprint("[OLA] type=event module=TrainingBar side=server event=pickup result=accepted reason=started level="
         .. Config.Level .. " base=" .. Config.Amount .. " rate=" .. Config.Rate .. " serial=" .. Session.Serial)
@@ -300,12 +315,17 @@ function YXDumbbellTrainingComponent:AdvanceTraining()
     end
     local Session = self.Session
     if not Session or not UE.IsValid(Session.Prop) or Session.Prop.TrainingComponent ~= self
-        or not UE.IsValid(Session.State) or YXDumbbellTrainingComponent.HasEquippedWeapon(Pawn) then
+        or not UE.IsValid(Session.State) then
         self:FinishTraining()
         return
     end
+    -- 换武器与手动收起分开。切换时只结算已经练满的整秒，不再等待循环结束。
+    local bSwitchedWeapon = YXDumbbellTrainingComponent.HasEquippedWeapon(Pawn)
     local GameState = UGCGameSystem.GetGameState()
-    if not UE.IsValid(GameState) then return end
+    if not UE.IsValid(GameState) then
+        if bSwitchedWeapon then self:FinishTraining() end
+        return
+    end
     local Seconds = GameState:GetServerWorldTimeSeconds() - Session.Start - StartSeconds / Session.Rate
     local Limit = Session.StopAfter and Session.StopAfter * LoopSeconds / Session.Rate
     local Active = Limit and math.min(Seconds, Limit) or Seconds
@@ -326,10 +346,12 @@ function YXDumbbellTrainingComponent:AdvanceTraining()
             Controller.YXRunningMachineComponent:NotifyStep(Amount, true)
         end
     end
-    if Limit and Seconds >= Limit + EndSeconds / Session.Rate then self:FinishTraining() end
+    if bSwitchedWeapon or (Limit and Seconds >= Limit + EndSeconds / Session.Rate) then
+        self:FinishTraining()
+    end
 end
 
--- 跑步机负责整身单节点动画。普通举铃时只让原动画蓝图控制双臂。
+-- 跑步机负责整身单节点动画。平地举铃优先使用双臂槽，普通移动仍由原动画蓝图控制。
 function YXDumbbellTrainingComponent:GetRunningAnimation()
     if UGCGameSystem.IsServer() then return end
     local Visual = self.Visual
@@ -386,12 +408,14 @@ function YXDumbbellTrainingComponent.RefreshRunningPose(Pawn)
     end
 end
 
-function YXDumbbellTrainingComponent:ReleaseVisual(Prop)
+function YXDumbbellTrainingComponent:ReleaseVisual(Prop, BlendOut)
     if UGCGameSystem.IsServer() then return end
     local Visual = self.Visual
     if not Visual or Visual.Prop ~= Prop then return end
     if UE.IsValid(Visual.Instance) and UE.IsValid(Visual.Montage) then
-        Visual.Instance:Montage_Stop(BlendTime, Visual.Montage)
+        -- 销毁消息可能先于装备同步。没有收到收尾指令的中断也从当前姿势淡出。
+        local Duration = BlendOut or (Visual.StopAfter and BlendTime or WeaponBlendOut)
+        Visual.Instance:Montage_Stop(Duration, Visual.Montage)
     end
     self.Visual = nil
     if Visual.bRunning then YXDumbbellTrainingComponent.RefreshRunningPose(self:GetOwner()) end
@@ -418,6 +442,43 @@ function YXDumbbellTrainingComponent.PhaseAt(Prop, Visual, Elapsed)
     return "loop", Prop.LoopAnimation, LoopSeconds, Offset % LoopSeconds, 9999
 end
 
+-- 仅供本模块使用。平地切换只更换循环素材，起手、下机衔接和收尾仍按原时序执行。
+function YXDumbbellTrainingComponent.IsWalking(Pawn, bWasWalking)
+    local Movement = Pawn:GetCharacterMovementComponent()
+    if not UE.IsValid(Movement) or not Movement:IsMovingOnGround() then return false end
+    local Velocity = Pawn:GetVelocity()
+    local Threshold = bWasWalking and MoveStopSpeed or MoveStartSpeed
+    return Velocity.X * Velocity.X + Velocity.Y * Velocity.Y >= Threshold * Threshold
+end
+
+-- 仅供本模块使用。蒙太奇仍在播放时也可能被基础姿势覆盖。
+-- 只在本机弯举接近最高点时检查左肘，连续两次仍伸直才尝试下一个上身槽。
+function YXDumbbellTrainingComponent.CheckCurlPose(Pawn, Visual, Offset, Now)
+    if UGCGameSystem.IsServer() then return true end
+    if Visual.SlotIndex >= #CurlSlots or Now < Visual.CheckPoseAt then return true end
+    if Offset < 0.4 * LoopSeconds or Offset > 0.6 * LoopSeconds then return true end
+    Visual.CheckPoseAt = Now + 0.08
+    if Pawn ~= UGCGameSystem.GetLocalPlayerPawn() then return true end
+    local Mesh = Pawn.Mesh
+    local Shoulder = Mesh:GetSocketLocation("upperarm_l")
+    local Elbow = Mesh:GetSocketLocation("lowerarm_l")
+    local Wrist = Mesh:GetSocketLocation("hand_l")
+    -- 弯举顶点约 50 度，普通待机约 140 度。点积非负表示已弯到 90 度以内。
+    local Dot = (Shoulder.X - Elbow.X) * (Wrist.X - Elbow.X)
+        + (Shoulder.Y - Elbow.Y) * (Wrist.Y - Elbow.Y)
+        + (Shoulder.Z - Elbow.Z) * (Wrist.Z - Elbow.Z)
+    if Dot >= 0 then
+        Visual.bMissedCurl = nil
+        Visual.CheckPoseAt = Now + 0.5 * LoopSeconds / Visual.Rate
+        return true
+    end
+    if not Visual.bMissedCurl then
+        Visual.bMissedCurl = true
+        return true
+    end
+    return false
+end
+
 function YXDumbbellTrainingComponent:ApplyTrainingState(Prop, Data)
     if UGCGameSystem.IsServer() then return end
     local Pawn = self:GetOwner()
@@ -426,6 +487,11 @@ function YXDumbbellTrainingComponent:ApplyTrainingState(Prop, Data)
     local Now = UGCGameSystem.GetTimeSeconds(Pawn)
     local Visual = self.Visual
     if Visual and Visual.Prop ~= Prop and Visual.Start >= Data.Start then return end
+    -- 装备同步先到时，立即隐藏手里的哑铃。旧训练快照不能在拔铲后重播弯举。
+    if YXDumbbellTrainingComponent.HasEquippedWeapon(Pawn) then
+        self:ReleaseVisual(Prop, WeaponBlendOut)
+        return
+    end
     if not Visual or Visual.Prop ~= Prop or Visual.Serial ~= Data.Serial or Visual.Start ~= Data.Start then
         if Visual then self:ReleaseVisual(Visual.Prop) end
         local Age = math.max(0, GameState:GetServerWorldTimeSeconds() - Data.Start)
@@ -465,7 +531,6 @@ function YXDumbbellTrainingComponent:ApplyTrainingState(Prop, Data)
     if Visual.bRunning then return end
     local Phase, Animation, Duration, Offset, Repeats, RejoinRate = YXDumbbellTrainingComponent.PhaseAt(Prop, Visual, Visual.Elapsed)
     local Instance = Pawn.Mesh:GetAnimInstance()
-    if Visual.Phase == Phase and Visual.Instance == Instance then return end
     if Phase == "done" or not UE.IsValid(Instance) or not UE.IsValid(Animation) then
         if (Phase == "done" or Phase == "end") and (Visual.Phase == "loop" or Visual.Phase == "rejoin")
             and UE.IsValid(Visual.Instance) and UE.IsValid(Visual.Montage) then
@@ -475,26 +540,56 @@ function YXDumbbellTrainingComponent:ApplyTrainingState(Prop, Data)
         return
     end
     if Now < (Visual.RetryAt or 0) then return end
+    -- 平地举铃只允许慢走，保留双臂动画和移动切换。以后开放平地跑步时，需让右臂摆动跟随步频。
+    -- RunningAnimation 仍用于跑步机，按跑步机原有的倍速播放。
+    local bWalking = Phase == "loop" and UE.IsValid(Prop.WalkingAnimation)
+        and YXDumbbellTrainingComponent.IsWalking(Pawn, Visual.bWalking)
+    if bWalking then Animation = Prop.WalkingAnimation end
+    local bSameInstance = Visual.Instance == Instance
+    local SlotIndex = bSameInstance and Visual.SlotIndex or 1
+    if bSameInstance and Visual.Phase == Phase and Visual.bWalking == bWalking then
+        if Phase ~= "loop" then return end
+        local bPlaying = UE.IsValid(Visual.Montage)
+        if bPlaying and Now >= Visual.CheckPlayingAt then
+            bPlaying = Instance:Montage_IsPlaying(Visual.Montage)
+            Visual.CheckPlayingAt = Now + AnimationRetryInterval
+        end
+        if bPlaying then
+            if YXDumbbellTrainingComponent.CheckCurlPose(Pawn, Visual, Offset, Now) then return end
+            SlotIndex = SlotIndex + 1
+        end
+    end
     -- 同槽切换交给蒙太奇混合，避免先停旧动作时短暂露出基础姿势。
     local BlendIn = Visual.Phase == "start" and JoinBlend or (Visual.Phase and TransitionBlend or BlendTime)
+    if Phase == "loop" and Visual.Phase == "loop" then BlendIn = MoveBlend end
+    if Phase == "end" then
+        -- 倍速和迟到的同步都会缩短剩余时间，至少留一半给收尾本身。
+        BlendIn = math.min(EndBlendIn, (Duration - Offset) / Visual.Rate * 0.5)
+    end
     local BlendOut = Phase == "start" and StartBlendOut or (Phase == "end" and BlendTime or TransitionBlend)
     local OutTrigger = Phase == "start" and 0 or -1
     local Scale = Animation:GetPlayLength() / Duration
     local Rate, Position = Scale * Visual.Rate * (RejoinRate or 1), Scale * Offset
-    local Slot = ArmSlot
-    local Montage = Instance:PlaySlotAnimationAsDynamicMontage(Animation, Slot, BlendIn, BlendOut, Rate, Repeats, OutTrigger, Position)
-    if not UE.IsValid(Montage) then
-        Slot = UpperBodySlot
+    local Slot, Montage
+    for Index = SlotIndex, #CurlSlots do
+        Slot = CurlSlots[Index]
         Montage = Instance:PlaySlotAnimationAsDynamicMontage(Animation, Slot, BlendIn, BlendOut, Rate, Repeats, OutTrigger, Position)
+        if UE.IsValid(Montage) then
+            SlotIndex = Index
+            break
+        end
     end
     if UE.IsValid(Montage) then
-        if Visual.Instance ~= Instance and UE.IsValid(Visual.Instance) and UE.IsValid(Visual.Montage) then
+        if (not bSameInstance or Visual.SlotIndex ~= SlotIndex)
+            and UE.IsValid(Visual.Instance) and UE.IsValid(Visual.Montage) then
             Visual.Instance:Montage_Stop(BlendTime, Visual.Montage)
         end
+        Visual.bWalking, Visual.SlotIndex, Visual.bMissedCurl = bWalking, SlotIndex, nil
+        Visual.CheckPlayingAt, Visual.CheckPoseAt = Now + AnimationRetryInterval, Now + MoveBlend + 0.06
         Visual.Phase, Visual.Instance, Visual.Montage = Phase, Instance, Montage
         Visual.RetryAt = nil
         ugcprint("[OLA] type=event module=TrainingBar side=client event=playback result=started phase=" .. Phase
-            .. " slot=" .. Slot .. " serial=" .. Visual.Serial)
+            .. " slot=" .. Slot .. " walking=" .. tostring(bWalking) .. " serial=" .. Visual.Serial)
     else
         Visual.RetryAt = Now + AnimationRetryInterval
     end

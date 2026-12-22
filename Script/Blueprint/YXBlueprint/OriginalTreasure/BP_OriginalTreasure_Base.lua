@@ -777,7 +777,8 @@ end
 ---@param bForAppraisal boolean|nil 仅鉴定允许从背包移出，须先写档成功。
 ---@param DropOrigin FVector|nil 服务端在放下或受击时记录的角色中心。
 ---@param RopeBottom FVector|nil 受击时所在绳索的下探终点。
-function BP_OriginalTreasure_Base:DropByPawn(Pawn, bForAppraisal, DropOrigin, RopeBottom)
+---@param bSettleByArea boolean|nil 掉落后按区域结算：同区域传回出生点，跨区域留原地。
+function BP_OriginalTreasure_Base:DropByPawn(Pawn, bForAppraisal, DropOrigin, RopeBottom, bSettleByArea)
     if not UGCGameSystem.IsServer() then return false end
     if bForAppraisal then
         if not self:IsHeld() then return false end
@@ -822,8 +823,10 @@ function BP_OriginalTreasure_Base:DropByPawn(Pawn, bForAppraisal, DropOrigin, Ro
     self:SetHolderKey(0)
     self:SetState(self.STATE_FREE)
 
-    -- 死亡或离线才按区域回收，不能把刚在脚边放好的宝物再次传走。
-    if not bForAppraisal and not DropOrigin then self:SettleDroppedOriginalTreasure() end
+    -- 死亡、离线按区域回收，受击掉落按调用方要求结算；主动放下不传走。
+    if not bForAppraisal and (not DropOrigin or bSettleByArea) then
+        self:SettleDroppedOriginalTreasure()
+    end
     NewGuide.Notify(bForAppraisal and "lost" or "originalTreasure",self,bForAppraisal and self.OriginalTreasureSpawnArea or nil)
     return true
 end
@@ -832,7 +835,7 @@ end
 --- 由「生成这件原始宝物的点位」决定落点：
 ---   落点在 AreaID 对应的区域盒内 → 传回原生成点；否则留在原地
 --- 不是点位生成的原始宝物（没有 OriginalTreasureSpawnArea）直接返回 false，不改动位置
---- 死亡或离线释放时调用。普通放下和受击掉落直接使用搜索到的位置。
+--- 死亡、离线或按区域结算的受击掉落时调用。其余掉落直接使用搜索到的位置。
 --- 执行端：仅服务端
 ---@return boolean 已传回生成点为 true
 function BP_OriginalTreasure_Base:SettleDroppedOriginalTreasure()

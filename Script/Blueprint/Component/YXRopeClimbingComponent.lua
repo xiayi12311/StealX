@@ -11,6 +11,7 @@ local inputDeadZone, fullInput, speedSteps = 0.15, 0.8, 16
 local ropeFallGraceSpeed = 300
 local ropeRiseMargin = 2
 local ropeRiseTolerance = 0.5
+local ropeAttackStates = {"PawnState.Action.MeleeAttack", "PawnState.Gun.GunFire"}
 
 -- 悬停仍占用绳索。松手后的脱困下落只占用移动控制，不再算作攀爬。
 function YXRopeClimbingComponent:IsClimbing()
@@ -61,7 +62,7 @@ function YXRopeClimbingComponent:ReceiveEndPlay()
     YXRopeClimbingComponent.SuperClass.ReceiveEndPlay(self)
 end
 
--- 记录返程失败和异常中止。
+-- 记录正常起跳、传送回退和异常中止。
 function YXRopeClimbingComponent:ReportSdfRopeHold(serial,result)
     if not UGCGameSystem.IsServer() then return end
     ugcprint(string.format("[OLA] type=event module=SdfRope side=server event=hold serial=%s result=%s",tostring(serial),result))
@@ -81,13 +82,16 @@ function YXRopeClimbingComponent.ResolveRopeInput(x,y,bTouched)
 end
 
 -- 仅供本组件使用。按镜头还原摇杆方向，保留输入幅度，不随角色转身改变升降轴。
-function YXRopeClimbingComponent.ReadRopeInput(pc,pawn,axis)
+function YXRopeClimbingComponent.ReadRopeInput(pc,pawn,axis,bEntering)
     if UGCGameSystem.IsServer() then return end
     local touched = pc:IsJoystickTouched()
     local bTouched = touched == true or touched == 1
     local bReleased = axis.bTouched and not bTouched
     axis.bTouched = bTouched
-    if bReleased then return 0,0 end
+    if bReleased then
+        axis.upX,axis.upY = nil,nil
+        return 0,0
+    end
     local x,y = pawn.MoveRightInputValue or 0,pawn.MoveForwardInputValue or 0
     if bTouched or (x == 0 and y == 0) then
         local input = pawn:GetLastMovementInputVector()
@@ -96,6 +100,20 @@ function YXRopeClimbingComponent.ReadRopeInput(pc,pawn,axis)
             local c,s = math.cos(yaw),math.sin(yaw)
             x,y = input.Y*c - input.X*s,input.X*c + input.Y*s
         end
+    end
+    -- 只在触碰绳索时记住这一次推杆方向。松手或回中后，本轮都恢复屏幕上方为上。
+    if bTouched and (bEntering or axis.upX) then
+        local lengthSq = x*x + y*y
+        if lengthSq <= inputDeadZone*inputDeadZone then
+            axis.upX,axis.upY = nil,nil
+            return 0,0
+        end
+        if bEntering then
+            local length = math.sqrt(lengthSq)
+            axis.upX,axis.upY = x/length,y/length
+        end
+        -- 投影到临时的右轴和上轴，保留推杆幅度，沿原方向推不会同时转身。
+        x,y = x*axis.upY - y*axis.upX,x*axis.upX + y*axis.upY
     end
     return YXRopeClimbingComponent.ResolveRopeInput(x,y,bTouched)
 end
@@ -208,6 +226,14 @@ function YXRopeClimbingComponent:CheckRopeEntry(dt)
         self.RopePath = nil
         return
     end
+    -- 等待专服确认期间也要识别松手，避免重新推杆时沿用上一次的方向。
+    if self.RopeExcluded then
+        for _,entry in pairs(self.RopeExcluded) do
+            if entry.request and entry.axis and entry.axis.upX then
+                YXRopeClimbingComponent.ReadRopeInput(self.RopeController,pawn,entry.axis)
+            end
+        end
+    end
     local bGrounded,bLanded,groundZ = self:TrackRopeGround(pawn)
     if bGrounded == nil then return end
     -- 落地帧补查，避免最后一段下落短于扫描间隔。
@@ -221,7 +247,7 @@ function YXRopeClimbingComponent:CheckRopeEntry(dt)
     if not actor then return end
     local serial = actor.SdfRopeInfo.serial
     local axis = {}
-    local input = YXRopeClimbingComponent.ReadRopeInput(self.RopeController,pawn,axis)
+    local input = YXRopeClimbingComponent.ReadRopeInput(self.RopeController,pawn,axis,true)
     -- begin 携带本机请求号，move 和 release 仍使用专服确认的攀爬轮次。
     self.RopeEntryRequest = (self.RopeEntryRequest or 0) + 1
     self.RopeExcluded[serial] = {actor=actor,axis=axis,request=self.RopeEntryRequest,bRetried=retry==actor}
@@ -280,7 +306,7 @@ function YXRopeClimbingComponent:HandleRopeInput(action,serial,attempt,input,tur
         return
     end
     if action == "release" then
-        if arrival and arrival.serial == serial and arrival.attempt == attempt then
+        if arrival and not self.SdfRopeJump and arrival.serial == serial and arrival.attempt == attempt then
             self:ReleaseSdfRopeArrival(arrival)
         end
         return
@@ -359,7 +385,7 @@ function YXRopeClimbingComponent:ClearSdfRopeArrival()
     self.SdfRopeArrival = nil
 end
 
--- 仅供返程交互使用。安排客户端竖直上升，到位后再传送到落点。
+-- 仅供返程交互使用。双端竖直上升，到顶再决定跳跃或传送。
 function YXRopeClimbingComponent:BeginSdfRopeArrival(serial,pawn,landing,terrain,ropePosition,input)
     if not UGCGameSystem.IsServer() then return end
     -- 切换到飞行模式前取一次移动上限，双端在本轮上绳期间使用相同的厘米每秒值。
@@ -420,7 +446,7 @@ function YXRopeClimbingComponent:InterruptClimbing(onReleased)
         or self.RopeController:IsGameplayPawnDead(pawn) then return false end
     if arrival then
         if arrival.pawn ~= pawn then return false end
-        if Query.IntersectsCapsule(arrival.terrain, pawn, pawn:K2_GetActorLocation()) then
+        if not self.SdfRopeJump and Query.IntersectsCapsule(arrival.terrain, pawn, pawn:K2_GetActorLocation()) then
             self:ReleaseSdfRopeArrival(arrival)
         else
             -- 不发送落点，避免客户端用旧位置和 StopMovementImmediately 覆盖击飞。
@@ -497,10 +523,54 @@ function YXRopeClimbingComponent:FinishSdfRopeFall(arrival,pawn,bFallback)
     if not bClear then self:ReportSdfRopeHold(arrival.serial,"release_fallback_blocked") end
 end
 
--- 仅供返程交互使用，到位或超时后传送并恢复输入；绳索保留到区域刷新。
+-- 专服与当前角色的客户端各执行一次。保留攀爬轮次，松手请求不能取消已经起跳的返程。
+function YXRopeClimbingComponent:BeginRopeJump(attempt,velocity)
+    local pawn,rise = self:GetOwner(),self.SdfRopeRise
+    if not rise or rise.attempt ~= attempt or self.SdfRopeActiveAttempt ~= attempt
+        or pawn ~= self.SdfRopeFlightPawn or not UE.IsValid(pawn) then return false end
+    local movement = pawn.STCharacterMovement
+    if not UE.IsValid(movement) or not pawn.LaunchCharacter then return false end
+    self.SdfRopeRise = nil
+    self.SdfRopeJump = {started=KismetSystemLibrary.GetGameTimeInSeconds(self.RopeController), bAirPose=true}
+    pawn:SetRopeClimbing(false,nil,true)
+    -- 持续按住前进也不能在空中改变服务器选定的避陷阱方向。
+    if self.RopeController:IsLocalController() and self.RopeController.SetIgnoreMoveInput then
+        self.SdfRopeJump.controller = self.RopeController
+        self.RopeController:SetIgnoreMoveInput(true)
+    end
+    movement:StopMovementImmediately()
+    movement:SetMovementMode(EMovementMode.MOVE_Falling,0)
+    pawn:LaunchCharacter(velocity,true,true)
+    return true
+end
+
+-- 仅供本组件使用。真实落地后再解除地下限制，受击和陷阱可以在空中打断本轮。
+function YXRopeClimbingComponent:UpdateRopeJump(arrival,jump)
+    if not UGCGameSystem.IsServer() then return end
+    local pawn = self:GetOwner()
+    local actor = Rope.GetBySerial(arrival.serial)
+    if pawn ~= arrival.pawn or self.RopeController:IsGameplayPawnDead(pawn) or not UE.IsValid(actor) then
+        self:AbortSdfRopeArrival(arrival,"interrupted")
+        return
+    end
+    local elapsed = KismetSystemLibrary.GetGameTimeInSeconds(self.RopeController)-jump.started
+    local movement = pawn.STCharacterMovement
+    if not UE.IsValid(movement) or elapsed > 2 then
+        self:AbortSdfRopeArrival(arrival,"jump_timeout")
+    elseif movement:IsMovingOnGround() then
+        local location = pawn:K2_GetActorLocation()
+        if not Landing.IsSurfaceArrival(arrival.terrain,pawn,location) then
+            self:AbortSdfRopeArrival(arrival,"jump_off_surface")
+            return
+        end
+        self:FinishRopeReturn(arrival,actor,nil,"jump_landed")
+    end
+end
+
+-- 仅供返程交互使用。重查安全落点，上方有实体或弧线受阻时保留原传送路径。
 function YXRopeClimbingComponent:CompleteSdfRopeArrival(arrival,reason)
     if not UGCGameSystem.IsServer() then return end
-    if self.SdfRopeArrival ~= arrival then return end
+    if self.SdfRopeArrival ~= arrival or self.SdfRopeJump then return end
     local pawn, actor = self:GetOwner(), Rope.GetBySerial(arrival.serial)
     if pawn ~= arrival.pawn or self.RopeController:IsGameplayPawnDead(pawn) or not UE.IsValid(actor) then
         self:AbortSdfRopeArrival(arrival,"interrupted")
@@ -512,18 +582,39 @@ function YXRopeClimbingComponent:CompleteSdfRopeArrival(arrival,reason)
         self:ReleaseSdfRopeArrival(arrival)
         return
     end
+    local rise = self.SdfRopeRise
+    if reason == "server_arrived" and rise then
+        local velocity,result = Landing.PlanJump(arrival.terrain,pawn,pawn:K2_GetActorLocation(),landing,rise.riseSpeed)
+        if velocity and self:BeginRopeJump(arrival.attempt,velocity) then
+            local pc = self.RopeController
+            if not pc:IsLocalController() then
+                UnrealNetwork.CallUnrealRPC(pc,pc,"RPC_BeginSdfRopeJump",arrival.attempt,velocity.X,velocity.Y,velocity.Z)
+            end
+            self:ReportSdfRopeHold(arrival.serial,"jump_started")
+            return
+        end
+        reason = velocity and "jump_unavailable" or result
+    end
     local position = self:TryTeleportSdfRopePawn(pawn,arrival.terrain,landing)
+    if self.SdfRopeArrival ~= arrival then return end
     if not position then
         self:ReportSdfRopeHold(arrival.serial,"landing_not_applied")
         self:ReleaseSdfRopeArrival(arrival)
         return
     end
+    self:FinishRopeReturn(arrival,actor,position,"teleport_"..reason)
+end
+
+-- 仅供本组件使用。只有传送需要同步终点，正常跳跃交给角色移动组件落地。
+function YXRopeClimbingComponent:FinishRopeReturn(arrival,actor,position,result)
+    if not UGCGameSystem.IsServer() then return end
+    if self.SdfRopeArrival ~= arrival then return end
     self:ClearSdfRopeArrival()
     self:NotifySdfRopeRiseEnd(arrival.attempt,position)
+    self:ReportSdfRopeHold(arrival.serial,result)
     Rope.Notify("returned",actor,tonumber(UGCGameSystem.GetPlayerKeyByPlayerController(self.RopeController)))
     local sound = UE.IsValid(actor) and actor.ReturnSound
     local soundPath = UE.IsValid(sound) and UGCObjectUtility.GetObjectPathName(sound)
-    if reason == "rise_blocked" then self:ReportSdfRopeHold(arrival.serial,reason) end
     if soundPath then UnrealNetwork.CallUnrealRPC(self.RopeController,self.RopeController,"RPC_PlaySdfRopeReturnSound",soundPath) end
 end
 
@@ -602,6 +693,19 @@ function YXRopeClimbingComponent:RestoreRopePeers()
     end
 end
 
+-- 仅供本组件使用。禁攻随返程轮次持有，起跳或脱困时停播爬绳动画不提前解锁。
+function YXRopeClimbingComponent:BlockRopeAttacks(pawn)
+    if not UGCGameSystem.IsServer() or self.RopeAttackTags then return end
+    self.RopeAttackTags = {}
+    for _,name in ipairs(ropeAttackStates) do
+        local tag = UGCGameplayTagSystem.RequestGameplayTag(name)
+        if tag and UGCGameplayTagSystem.IsValidTag(tag) then
+            self.RopeAttackTags[#self.RopeAttackTags+1] = tag
+            UGCPersistEffectSystem.SetDynamicStateDisabled(pawn,tag,true,true)
+        end
+    end
+end
+
 -- 仅供返程交互使用，进入上升状态并锁定移动输入（双端各自驱动）。
 function YXRopeClimbingComponent:BeginSdfRopeRise(serial,attempt,targetZ,terrain,ropeX,ropeY,input,riseSpeed)
     if self:IsUsingRope() then self:ClearSdfRopeRise() end
@@ -615,6 +719,9 @@ function YXRopeClimbingComponent:BeginSdfRopeRise(serial,attempt,targetZ,terrain
     self.RopePath = nil
     self.RopeLastGroundZ, self.bRopeWasAirborne = nil, nil
     self.SdfRopeActiveAttempt, self.SdfRopeFlightPawn = attempt,pawn
+    self:BlockRopeAttacks(pawn)
+    if UE.IsValid(self.RopeController) then self.RopeController:InterruptShovelSwing(pawn) end
+    if self.SdfRopeActiveAttempt ~= attempt or not UE.IsValid(pawn) then return end
     self:RefreshRopePeers(pawn,0)
     local startZ = pawn:K2_GetActorLocation().Z
     pawn:K2_SetActorLocation(Vector.New(ropeX,ropeY,startZ),false,nil,true)
@@ -640,7 +747,7 @@ end
 
 function YXRopeClimbingComponent:ApplyFall(terrain,attempt)
     if UGCGameSystem.IsServer() then return end
-    if self.SdfRopeActiveAttempt == attempt and not self.SdfRopeFall then self:BeginSdfRopeFall(terrain) end
+    if self.SdfRopeActiveAttempt == attempt and self.SdfRopeRise then self:BeginSdfRopeFall(terrain) end
 end
 
 -- 仅供返程交互使用。只在当前角色上临时忽略目标地形的区块，其他碰撞仍生效。
@@ -674,9 +781,19 @@ function YXRopeClimbingComponent:ClearSdfRopeRise()
             }
         end
     end
+    local controller = self.SdfRopeJump and self.SdfRopeJump.controller
+    if UE.IsValid(controller) then controller:SetIgnoreMoveInput(false) end
+    self.SdfRopeJump = nil
     self.SdfRopeRise, self.SdfRopeFall, self.RopeMovementBackup = nil,nil,nil
     if UE.IsValid(pawn) then pawn:SetRopeClimbing(false) end
     self.SdfRopeActiveAttempt, self.SdfRopeFlightPawn = nil, nil
+    local tags = self.RopeAttackTags
+    self.RopeAttackTags = nil
+    if tags and UGCGameSystem.IsServer() and UE.IsValid(pawn) then
+        for _,tag in ipairs(tags) do
+            UGCPersistEffectSystem.SetDynamicStateDisabled(pawn,tag,false,false)
+        end
+    end
     local movement = UE.IsValid(pawn) and pawn.STCharacterMovement
     if stats and stats.maxFlySpeed and movement and UE.IsValid(movement) then movement.MaxFlySpeed = stats.maxFlySpeed end
     if movement and UE.IsValid(movement) and movement.MovementMode == EMovementMode.MOVE_Flying then
@@ -738,7 +855,7 @@ function YXRopeClimbingComponent:UpdateClimbing(dt,controller)
         or UGCGameSystem.GetPlayerPawnByPlayerController(controller) ~= pawn then
         if self.RopeController then self:ResetClimbing() end
         -- 远端角色不驱动攀爬，只让本地移动也能经过正在爬绳的队友。
-        if not UGCGameSystem.IsServer() and UE.IsValid(pawn) and (pawn.RopeAnimState or 0) > 0
+        if not UGCGameSystem.IsServer() and UE.IsValid(pawn) and (pawn.RopeAnimState == 1 or pawn.RopeAnimState == 2)
             and pawn ~= UGCGameSystem.GetLocalPlayerPawn() then
             self:RefreshRopePeers(pawn,dt)
         elseif self.PeerRefresh then
@@ -749,6 +866,19 @@ function YXRopeClimbingComponent:UpdateClimbing(dt,controller)
     self:BindController(controller)
     if self.PeerRefresh then self:RefreshRopePeers(pawn,dt) end
     local arrival = self.SdfRopeArrival
+    local jump = self.SdfRopeJump
+    if jump then
+        -- LaunchCharacter 在下一次移动更新才生效。到顶点后只恢复原版下落姿势，不提前结束返程。
+        if jump.bAirPose then
+            local elapsed = KismetSystemLibrary.GetGameTimeInSeconds(controller) - jump.started
+            if elapsed >= 0.90 or (elapsed >= 0.06 and pawn:GetVelocity().Z <= 0) then
+                jump.bAirPose = nil
+                pawn:SetRopeClimbing(false)
+            end
+        end
+        if arrival then self:UpdateRopeJump(arrival,jump) end
+        return
+    end
     if arrival and UGCGameSystem.IsServer() then
         arrival.checkIn = (arrival.checkIn or arrivalCheckInterval) - dt
         if arrival.checkIn <= 0 then

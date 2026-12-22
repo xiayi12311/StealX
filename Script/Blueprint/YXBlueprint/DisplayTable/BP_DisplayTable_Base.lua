@@ -77,21 +77,41 @@ function BP_DisplayTable_Base:GetDisplayMesh()
     return self.STCustomMesh
 end
 
+local RowSpacing, RowStagger = 55, 32
+
 function BP_DisplayTable_Base:GetVisitPoints()
     if UGCGameSystem.IsServer() then return end
     if self.VisitPoints then return self.VisitPoints end
 
     local Points = {}
-    local function AddSide(Side, Count, Arrows)
+    local function AddSide(Count, Arrows)
+        local First = #Points + 1
+        local Out = { X = 0, Y = 0, Z = 0 }
         for Index = 1, math.min(Count or 0, 3) do
             local Arrow = Arrows[Index]
             if UGCObjectUtility.IsObjectValid(Arrow) then
-                Points[#Points + 1] = { Side = Side, Index = Index, Arrow = Arrow }
+                local Yaw = math.rad(Arrow:K2_GetComponentRotation().Yaw)
+                Out.X, Out.Y = Out.X - math.cos(Yaw), Out.Y - math.sin(Yaw)
+                Points[#Points + 1] = { Row = 1, Arrow = Arrow, Location = Arrow:K2_GetComponentLocation() }
+            end
+        end
+        -- 同侧用平均朝向向外平移，避免扇形箭头把后排推到相邻展台。
+        if First > #Points or VectorHelper.LengthSquared(Out) < 0.001 then return end
+        Out = VectorHelper.Normalize(Out)
+        for Index = First, #Points do
+            local Front = Points[Index]
+            for Row = 2, 3 do
+                local Offset = VectorHelper.MulNumber(Out, (Row - 1) * RowSpacing)
+                if Row == 2 then
+                    Offset.X = Offset.X - Out.Y * RowStagger
+                    Offset.Y = Offset.Y + Out.X * RowStagger
+                end
+                Points[#Points + 1] = { Row = Row, Location = VectorHelper.Add(Front.Location, Offset) }
             end
         end
     end
-    AddSide("Left", self.LeftVisitCount, { self.Left_01, self.Left_02, self.Left_03 })
-    AddSide("Right", self.RightVisitCount, { self.Right_01, self.Right_02, self.Right_03 })
+    AddSide(self.LeftVisitCount, { self.Left_01, self.Left_02, self.Left_03 })
+    AddSide(self.RightVisitCount, { self.Right_01, self.Right_02, self.Right_03 })
     self.VisitPoints = Points
     return Points
 end

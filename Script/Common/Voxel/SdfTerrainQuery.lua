@@ -27,16 +27,27 @@ function Query.OverlapsDigRegion(terrain, point, radius, above, below)
     return dx*dx + dy*dy <= (radius + 0.01)^2
 end
 
-function Query.IsChunkActor(terrain, actor)
+-- 地形还挂着进洞触发盒等组件，只接受已登记的区块碰撞。
+function Query.IsChunkHit(terrain, hitComponent)
     local state = UE.IsValid(terrain) and terrain.SdfRuntime
-    return state and UE.IsValid(actor) and state.chunkActors[UGCObjectUtility.GetObjectName(actor)] == true
+    if not state or not hitComponent then return false end
+    local bResolved, component = pcall(UGCObjectUtility.GetObjectFromWeakObjectPtr, hitComponent)
+    if not bResolved then component = hitComponent end
+    return UE.IsValid(component) and state.collisionComponents[component] == true
 end
 
 -- 仅供本模块使用。四面体切分的底面和体对角线都经过面中心。
 function Query.HasAnchorVolume(field, x, y, z)
-    local bottomA, bottomB = Grid.Sample(field,x,y,z), Grid.Sample(field,x+1,y+1,z)
-    local diagonalTop = Grid.Sample(field,x+1,y+1,z+1)
-    return bottomA + bottomB <= 0 and bottomA + diagonalTop < 0
+    local sample = field.digRegion and Grid.SurfaceSample or Grid.Sample
+    local bottomA, bClippedA = sample(field,x,y,z)
+    local bottomB = sample(field,x+1,y+1,z)
+    if bottomA + bottomB > 0 then return false end
+    local diagonalTop, bClippedTop = sample(field,x+1,y+1,z+1)
+    -- 贴边后体对角线可能两端都为零。与格内判定一致，保留墙外的实体，排除挖空的内角。
+    if bottomA == 0 and diagonalTop == 0 and (bClippedA or bClippedTop) then
+        return not Grid.IsOpenDigCorner(field,x,y,z)
+    end
+    return bottomA + diagonalTop < 0
 end
 
 -- 在底层查找距世界坐标竖线最近的有效实心格，碰撞尚未提交时不返回锚点。
@@ -180,13 +191,13 @@ function Query.IntersectsCapsule(terrain, pawn, center)
     local traceRadius, traceHalf = math.max(1,radius-1),math.max(1,half-1)
     local ignored, seen = {pawn}, {[pawn]=true}
     while true do
-        local bHit, hit = UGCSceneQueryUtility.QueryByCapsuleSingle(terrain,center,traceEnd,
+        local bHit, hit = UGCSceneQueryUtility.QueryByCapsuleSingle(pawn,center,traceEnd,
             ESceneQueryType.Teleport,traceRadius,traceHalf,ignored,true)
         if not bHit or not hit or not hit.bStartPenetrating or not hit.Actor then return false end
         local bResolved, hitActor = pcall(UGCObjectUtility.GetObjectFromWeakObjectPtr,hit.Actor)
         if not bResolved then hitActor = hit.Actor end
         if not UE.IsValid(hitActor) or seen[hitActor] then return false end
-        if Query.IsChunkActor(terrain,hitActor) then return true end
+        if hitActor == terrain and Query.IsChunkHit(terrain,hit.Component) then return true end
         seen[hitActor] = true
         ignored[#ignored+1] = hitActor
     end

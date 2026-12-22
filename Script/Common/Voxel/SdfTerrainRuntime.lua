@@ -3,7 +3,8 @@ local Surface = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainSurface"
 local Mesh = UGCGameSystem.UGCRequire("Script.Common.Voxel.VoxelMineMesh")
 local Runtime = {}
 
-local chunkPath = "Asset/Blueprint/Voxel/BP_VoxelChunk_Mesh.BP_VoxelChunk_Mesh_C"
+local terrainPath = "Asset/Blueprint/Voxel/BP_SdfTerrain.BP_SdfTerrain_C"
+local terrainClass
 local brushPath = "Asset/Blueprint/Voxel/BP_SdfBrush.BP_SdfBrush_C"
 local chunksPerTick = 12
 local defaultMaterialPath = "/Engine/EngineMaterials/WorldGridMaterial.WorldGridMaterial"
@@ -76,9 +77,8 @@ function Runtime.Create(actor)
     local scale = actor:GetActorScale3D()
     assert(scale.X > 0 and math.abs(scale.X - scale.Y) < 1e-4 and math.abs(scale.X - scale.Z) < 1e-4,
         "SDF terrain requires a positive uniform scale")
-    local chunkClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(chunkPath))
     local componentClass = UGCObjectUtility.FindClass("ProceduralMeshComponent")
-    assert(UE.IsValid(chunkClass) and UE.IsValid(componentClass), "SDF terrain mesh classes unavailable")
+    assert(UE.IsValid(componentClass), "SDF terrain mesh class unavailable")
     local grid = Grid.Create(actor.CellsX, actor.CellsY, actor.CellsZ, actor.CellSizeCm,
         Runtime.GetSurfaceMask(actor), actor.bEnableSdfInterpolation)
     if actor.bEnableDigRegion == true then
@@ -102,8 +102,8 @@ function Runtime.Create(actor)
         local x, y, z = Grid.Position(grid, grid.solidMin[1], grid.solidMin[2], grid.solidMin[3])
         textureTile = {cells=cells, inverseSize=1 / (grid.spacing * cells), x=x, y=y, z=z}
     end
-    local state = {actor=actor, grid=grid, chunkClass=chunkClass, componentClass=componentClass, bEnableSdfTiming=false,
-        targets={}, chunkActors={}, initial=Grid.InitialSurfaceChunks(grid), nextInitial=1,
+    local state = {actor=actor, grid=grid, componentClass=componentClass, bEnableSdfTiming=false,
+        targets={}, collisionComponents={}, initial=Grid.InitialSurfaceChunks(grid), nextInitial=1,
         bIsServer=bIsServer, bUnifiedCollision=actor.bEnableSdfCollisionUnion ~= false,
         protectedRegions={}, collisionDirty={},
         scale=scale.X, edits={}, applied=0, fieldApplied=0, pendingGeometry={}, pendingChunks={}, surfaceCache={},
@@ -165,16 +165,11 @@ end
 function Runtime.IgnoreTerrainCollision(terrain, capsule)
     local state = UE.IsValid(terrain) and terrain.SdfRuntime
     if not state or not UE.IsValid(capsule) then return end
-    local ignored, added = {}, {}
-    for _, actor in ipairs(capsule:CopyArrayOfMoveIgnoreActors() or {}) do ignored[actor] = true end
-    for _, target in pairs(state.targets) do
-        local actor = target.actor
-        if UE.IsValid(actor) and not ignored[actor] then
-            capsule:IgnoreActorWhenMoving(actor,true)
-            added[#added+1] = actor
-        end
+    for _, actor in ipairs(capsule:CopyArrayOfMoveIgnoreActors() or {}) do
+        if actor == terrain then return {} end
     end
-    return added
+    capsule:IgnoreActorWhenMoving(terrain, true)
+    return {terrain}
 end
 
 function Runtime.RestoreTerrainCollision(capsule, added)
@@ -364,40 +359,41 @@ function Runtime.SubmitCollision(target, geometry)
     Mesh.Submit(target, collision, nil)
 end
 
+-- 仅供本模块使用。翻越校验需要双端共用同一个命中 Actor，区块网格仍由各端独立生成。
+function Runtime.CreateChunkComponent(state, key, bRenderOnly)
+    local name = (bRenderOnly and "SdfRender_" or "SdfChunk_") .. key
+    local component = STExtraBlueprintFunctionLibrary.FindOrCreateComponent(
+        state.actor, state.componentClass, name, not bRenderOnly, true)
+    assert(UE.IsValid(component), "SDF mesh component unavailable: " .. name)
+    local snap = EAttachmentRule.SnapToTarget
+    local bAttached = component:K2_AttachToComponent(UGCActorComponentUtility.GetRootComponent(state.actor),
+        "", snap, snap, snap, false)
+    assert(bAttached, "SDF mesh attachment failed: " .. name)
+    component.bGenerateOverlapEvents = false
+    component:SetReceivesDecals(false)
+    if bRenderOnly then
+        component:SetCollisionEnabled(0)
+    else
+        -- 保留原来的各通道响应，只将碰撞类别设为原生翻越可识别的静态地形。
+        component:SetCollisionProfileName("BlockAllDynamic")
+        component:SetCollisionObjectType(ECollisionChannel.ECC_WorldStatic)
+        state.collisionComponents[component] = true
+    end
+    return component
+end
+
 function Runtime.Submit(state, chunk, geometry)
     local target = state.targets[chunk.key]
     if not target then
         if #geometry.indices == 0 then return end
-        local root = state.actor
-        local actor = UGCActorComponentUtility.SpawnActor(root, state.chunkClass, root:K2_GetActorLocation(),
-            root:K2_GetActorRotation(), root:GetActorScale3D(), root)
-        assert(UE.IsValid(actor), "could not spawn SDF terrain chunk")
-        local component = actor.ChunkMesh
-        local renderComponent = state.bRenderMeshes and (state.bUnifiedCollision or state.bDrawWounds or state.digFaces)
-            and actor.WoundRenderMesh
-        if not UE.IsValid(component) then
-            local components = UGCActorComponentUtility.GetComponentsByClass(actor, state.componentClass) or {}
-            for _, candidate in ipairs(components) do
-                if UGCObjectUtility.GetObjectName(candidate) == "ChunkMesh" then
-                    component = candidate
-                    break
-                end
-            end
-        end
-        if not UE.IsValid(component) then
-            actor:K2_DestroyActor()
-            error("SDF terrain chunk needs a ProceduralMeshComponent")
-        end
-        component:SetReceivesDecals(false)
-        target = {actor=actor, component=component, meshBinding=state.meshBinding, sections={}}
-        if renderComponent and UE.IsValid(renderComponent) then
-            renderComponent:SetCollisionEnabled(0)
-            renderComponent:SetReceivesDecals(false)
+        local component = Runtime.CreateChunkComponent(state, chunk.key, false)
+        target = {component=component, meshBinding=state.meshBinding, sections={}}
+        if state.bRenderMeshes and (state.bUnifiedCollision or state.bDrawWounds or state.digFaces) then
+            local renderComponent = Runtime.CreateChunkComponent(state, chunk.key, true)
             component:SetVisibility(false, false, false)
             target.render = {component=renderComponent, meshBinding=state.meshBinding, sections={}, bDisableCollision=true}
         end
         state.targets[chunk.key] = target
-        state.chunkActors[UGCObjectUtility.GetObjectName(actor)] = true
     end
     local display = state.digFaces and Surface.DigRegionGeometry(state.grid, chunk, geometry, state.digFaces) or geometry
     if target.render then
@@ -1553,22 +1549,34 @@ function Runtime.IsValidShovelContact(point, normal)
         and (normal.X ~= 0 or normal.Y ~= 0 or normal.Z ~= 0)
 end
 
--- Called by a shovel skill after its server-side sweep reports a blocking hit.
-function Runtime.TryShovelDig(attacker, shovel, chunkActor, point, normal, swing, shovelLevel, profile)
+-- 挥击的阻挡对象是地形本身，交给地形核对本次命中的区块组件。
+function Runtime.TryShovelDig(attacker, shovel, terrain, hit, swing, shovelLevel, profile)
     if not UGCGameSystem.IsServer() then return false end
-    if not UE.IsValid(chunkActor) then return false,"invalid_hit_actor" end
-    local terrain = UGCActorComponentUtility.GetOwner(chunkActor)
-    if not UE.IsValid(terrain) or not terrain.QueueSdfShovelHit then return false,"hit_other_actor" end
+    if not UE.IsValid(terrain) then return false,"invalid_hit_actor" end
+    -- 普通地面没有蓝图脚本，直接读取其自定义方法会触发 LuaExtend_GetProp。
+    if not UE.IsValid(terrainClass) then
+        terrainClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(terrainPath))
+    end
+    if not UE.IsValid(terrainClass) or not UGCObjectUtility.IsA(terrain, terrainClass) then
+        return false,"hit_other_actor"
+    end
     if profile then profile.bHit = terrain.bEnableSdfTiming == true and terrain.bMonitorSdfHit ~= false end
-    return terrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, normal, swing, shovelLevel, profile)
+    return terrain:QueueSdfShovelHit(attacker, shovel, hit.Component, hit.ImpactPoint, hit.ImpactNormal,
+        swing, shovelLevel, profile)
 end
 
 function Runtime.Destroy(state)
     if not state then return end
     Runtime.SetTimingEnabled(state, false)
     for _, target in pairs(state.targets) do
-        if UE.IsValid(target.actor) then target.actor:K2_DestroyActor() end
+        if target.render and UE.IsValid(target.render.component) then
+            target.render.component:K2_DestroyComponent(target.render.component)
+            target.render.component = nil
+        end
+        if UE.IsValid(target.component) then target.component:K2_DestroyComponent(target.component) end
+        target.component = nil
     end
+    state.targets, state.collisionComponents = {}, {}
     if UE.IsValid(state.brush) then state.brush:K2_DestroyActor() end
 end
 
