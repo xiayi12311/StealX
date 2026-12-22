@@ -10,7 +10,7 @@ local UGCPlayerPawn = {
     RunningMachineYaw = -1, -- 负值表示未上机，0 是有效朝向
     HeldTreasureCount = 0,
     RunningTrackID = 0, -- 只同步外观 ID，收益由专服查表。
-    RopeAnimState = 0, -- 0 脱离，1 悬停，2 升降
+    RopeAnimState = 0, -- 0 脱离，1 悬停，2 升降，3 绳顶腾空上升（仅姿势）
 }
 local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
@@ -21,7 +21,7 @@ local WorldGuideCompletion = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.
 local shovelStaggerDuration = 0.5
 local shovelHitBack = {HorizontalSpeed=700, VerticalSpeed=500, HorizontalFriction=0.1, Duration=1, Priority=0}
 local staggerStates = {"PawnState.Action.Jump", "PawnState.Action.MeleeAttack",
-    "PawnState.Gun.GunFire", "PawnState.Action.Sprint"}
+    "PawnState.Gun.GunFire", "PawnState.Action.Sprint", "PawnState.Action.Vault"}
 
 -- 入厅事件按碰撞盒重叠触发。保留中心点判断，覆盖刚生成或传送后重叠尚未刷新的时刻。
 function UGCPlayerPawn:HasLobbyProtection(location)
@@ -75,7 +75,9 @@ end
 -- 本机停止连挥，专服独立拦截起手、命中和挥空补判。
 function UGCPlayerPawn:IsShovelSwingBlocked()
     local rope = self.YXRopeClimbingComponent
+    local training = self.YXDumbbellTrainingComponent
     return self:IsActionRestricted() or (UE.IsValid(rope) and rope:IsUsingRope())
+        or (UE.IsValid(training) and training:BlocksShovelSwing())
 end
 
 -- 筛选目标时排除大厅玩家，实际受击和爬绳脱困后再核验双方当前位置。
@@ -293,6 +295,28 @@ function UGCPlayerPawn:AlignToRunningMachine()
     end
 end
 
+-- 仅供本角色使用。所有地形共用蓝图开关，关闭时也要显式关闭引擎翻越，保留普通跳跃。
+function UGCPlayerPawn:UpdateNativeVault(controller,bUsingRope)
+    local training = self.YXDumbbellTrainingComponent
+    local bEnable = self.bEnableNativeVault == true and not bUsingRope
+        and not (UE.IsValid(training) and training:IsTraining())
+    if self.NativeVaultController == controller and self.bNativeVaultActive == bEnable
+        and (bEnable or (not self.bVaultIsOpen and not self.bEnableAutoVaultWhenJumpBtnPressed)) then return end
+    if not UE.IsValid(controller) or UGCGameSystem.GetPlayerPawnByPlayerController(controller) ~= self
+        or (not UGCGameSystem.IsServer() and controller ~= UGCGameSystem.GetLocalPlayerController()) then
+        self.NativeVaultController = nil
+        return
+    end
+    self.NativeVaultController = controller
+    self.bNativeVaultActive = bEnable
+    if self.SetVaultOpening then
+        self:SetVaultOpening(bEnable,bEnable and self.bEnableDoubleVault == true)
+    else
+        self.bVaultIsOpen = bEnable
+    end
+    self.bEnableAutoVaultWhenJumpBtnPressed = bEnable
+end
+
 -- 复用 Pawn 的 Tick，避免组件与角色重复更新位移。
 function UGCPlayerPawn:ReceiveTick(DeltaTime)
     UGCPlayerPawn.SuperClass.ReceiveTick(self, DeltaTime)
@@ -311,10 +335,14 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
         self:EnsureMoveOrientationMode()
         self:AlignToRunningMachine()
     end
+    local controller = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
     local climbing = self.YXRopeClimbingComponent
+    local bUsingRope = false
     if UE.IsValid(climbing) then
-        climbing:UpdateClimbing(DeltaTime,UGCGameSystem.GetPlayerControllerByPlayerPawn(self))
+        climbing:UpdateClimbing(DeltaTime,controller)
+        bUsingRope = climbing:IsUsingRope()
     end
+    self:UpdateNativeVault(controller,bUsingRope)
     self:UpdateCarryAnim()
 end
 
@@ -412,7 +440,7 @@ function UGCPlayerPawn:OnRep_RopeAnimState()
     end
 end
 
-function UGCPlayerPawn:SetRopeClimbing(bClimbing, Direction)
+function UGCPlayerPawn:SetRopeClimbing(bClimbing, Direction, bAirPose)
     -- 悬停和升降都屏蔽移动自动转身，脱绳立即交回原来的朝向规则。
     if self.bRopeControlsFacing ~= bClimbing then
         -- 短暂上绳后即使已经松手，上绳前的挥击也不能恢复。
@@ -422,7 +450,7 @@ function UGCPlayerPawn:SetRopeClimbing(bClimbing, Direction)
         self.bRopeControlsFacing = bClimbing
         self:EnsureMoveOrientationMode()
     end
-    local State = bClimbing and (Direction == 0 and 1 or 2) or 0
+    local State = bClimbing and (Direction == 0 and 1 or 2) or (bAirPose and 3 or 0)
     if UGCGameSystem.IsServer() then
         self.RopeAnimState = State
         return
@@ -456,6 +484,7 @@ end
 -- 状态变化和强制死亡共用，控制器对同一次死亡只调用一次。
 function UGCPlayerPawn:CleanupOnDeath()
     if not UGCGameSystem.IsServer() then return end
+    self.NativeVaultController = nil
     if self.TrapHolder then self:EndTrapHold() end
     if self.ShovelStagger then self:EndShovelStagger() end
     local Training = self.YXDumbbellTrainingComponent
@@ -665,24 +694,30 @@ function UGCPlayerPawn:ApplyCarryAnim(ForceRestore)
     end
     local Climbing = State == 1 or State == 2
     if self.OriginalTreasureHoldAnim and not Climbing then return end
-    if ForceRestore ~= true and not Climbing and not self.RopeAnimOn and bCarrying == (self.CarryAnimOn == true) then return end
+    -- 绳顶离开后直接使用空中姿势，避免基础动画蓝图在正向竖直速度下重新播放蹬地起跳。
+    -- 持宝时仍走原来的搬运分支。未配置空中动画时正常交回动画蓝图。
+    local Air = State == 3 and not bCarrying and self.ExtraAnimList and self.ExtraAnimList:Get("RopeAir") or nil
+    local bAir = UE.IsValid(Air)
+    if ForceRestore ~= true and not Climbing and not bAir and not self.RopeAnimOn
+        and bCarrying == (self.CarryAnimOn == true) then return end
     local Mesh = self.Mesh
     if Mesh == nil or not UGCObjectUtility.IsObjectValid(Mesh) then return end
-    if Climbing then
+    if Climbing or bAir then
         if self.OriginalTreasureHoldAnim then self:ClearOriginalTreasureHoldVisual() end
         local Rate = State == 1 and 0 or 1
-        if self.RopeAnimOn then
+        local Key = bAir and "RopeAir" or "RopeClimb"
+        if self.RopeAnimOn == Key then
             Mesh:SetPlayRate(Rate)
             return
         end
-        local Anim = self.ExtraAnimList and self.ExtraAnimList:Get("RopeClimb")
+        local Anim = Air or (self.ExtraAnimList and self.ExtraAnimList:Get("RopeClimb"))
         if not UGCObjectUtility.IsObjectValid(Anim) then
             ugcprint("[SdfRope] ExtraAnimList 未取到动画 RopeClimb")
             return
         end
-        self.RopeAnimOn = true
+        self.RopeAnimOn = Key
         self.CarryAnimOn = false
-        Mesh:PlayAnimation(Anim, true)
+        Mesh:PlayAnimation(Anim, Climbing)
         Mesh:SetPlayRate(Rate)
         return
     end
@@ -710,8 +745,10 @@ function UGCPlayerPawn:UpdateCarryAnim()
     if not self.CarryAnimOn then return end
     local Mesh = self.Mesh
     if Mesh == nil or not UGCObjectUtility.IsObjectValid(Mesh) then return end
+    -- 恢复走路或举铃的动画蓝图后，搬运状态可能晚一帧清除。仅单节点实例可接收混合空间输入。
+    if Mesh:GetAnimationMode() ~= ((EAnimationMode and EAnimationMode.AnimationSingleNode) or 1) then return end
     local AnimInst = Mesh:GetAnimInstance()
-    if AnimInst == nil or AnimInst.SetBlendSpaceInput == nil then return end
+    if not UE.IsValid(AnimInst) then return end
     -- 搬运中上了跑步机：人被吸附、速度为 0，固定喂前进跑采样，步频交给播放速率（与跑步机同一套换算）
     local PC = UGCGameSystem.GetLocalPlayerController()
     local RunComp = PC and PC.YXRunningMachineComponent

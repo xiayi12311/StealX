@@ -65,6 +65,7 @@ YXRunningMachineComponent.SnapPinTolerance = 20
 -- bInterrupt 传 true 会连同「正在跳 / 正在蹲 / 正在开火」的当前状态一起打断
 YXRunningMachineComponent.BlockedStateTagNames = {
     "PawnState.Action.Jump",
+    "PawnState.Action.Vault",
     "PawnState.Pose.Crouch",
     "PawnState.Gun.GunFire",
     "PawnState.Action.MeleeAttack",

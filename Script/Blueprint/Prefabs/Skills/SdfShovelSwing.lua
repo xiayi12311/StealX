@@ -9,6 +9,12 @@ local coneCos = math.sqrt(0.5) -- 半角 45 度，距离沿用铲子有效距离
 local swingStates = {"AttackLeft", "AttackRight", "AttackMid"}
 
 function SdfShovelSwing:GroundAttack_Entry()
+    -- 首击由引擎直接激活，在进入任一挥击动画前结束被禁止的技能。
+    local attacker = self:GetOwnerActor()
+    if not UE.IsValid(attacker) or attacker:IsShovelSwingBlocked() then
+        self:CancelSkill()
+        return
+    end
     self:JumpToState(swingStates[math.random(1, #swingStates)])
 end
 
@@ -291,7 +297,7 @@ function SdfShovelSwing:TryTerrain(attacker, shovel, origin, rotation, aim, reac
     local hitActor = SdfShovelSwing.HitActor(hit)
     local level = self:SyncShovelLevel(attacker)
     local bAccepted, result = Runtime.TryShovelDig(
-        attacker, shovel, hitActor, hit.ImpactPoint, hit.ImpactNormal, swing, level, profile)
+        attacker, shovel, hitActor, hit, swing, level, profile)
     local bContact = bAccepted or (result ~= "hit_other_actor" and result ~= "invalid_hit_actor")
     return bContact, result or (bAccepted and "accepted" or "rejected"), hitActor
 end

@@ -406,13 +406,14 @@ end
 
 -- 仅服务端：从 fromZ 向下做射线查询，返回命中的地面高度；查不到返回 nil。
 function BP_Guardian_Base:FindSdfRopeFloorZ(terrain, x, y, fromZ, toZ)
+    if not UGCGameSystem.IsServer() then return nil end
     if not UE.IsValid(terrain) or toZ >= fromZ then return nil end
-    -- 体积只挡移动不挡查询，必须排除；PlayerPawn 通道打不到体素地面，改用落点查找同款通道。
+    -- 区块碰撞挂在地形本身。用守卫做查询上下文，避免 IgnoreSelf 略过洞口的实体。
     local ignored = {self}
     local game = UGCGameSystem.GetGameState()
     local volume = UE.IsValid(game) and game:GetSpecialBlockingVolume() or nil
     if volume then ignored[#ignored+1] = volume end
-    local bHit, hit = UGCSceneQueryUtility.QueryByLineSingle(terrain,Vector.New(x,y,fromZ),Vector.New(x,y,toZ),
+    local bHit, hit = UGCSceneQueryUtility.QueryByLineSingle(self,Vector.New(x,y,fromZ),Vector.New(x,y,toZ),
         ESceneQueryType.TraceTeleport,ignored,true)
     if bHit and hit and hit.bBlockingHit then return hit.ImpactPoint.Z end
     return nil

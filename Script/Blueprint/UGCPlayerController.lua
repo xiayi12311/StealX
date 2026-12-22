@@ -19,6 +19,7 @@ local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGui
 local GuideCompletion = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.WorldGuideCompletion")
 local GuideSession = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.WorldGuideSession")
 local DeadTag = nil
+local shovelSkillPath = "Asset/Blueprint/Prefabs/Skills/SdfShovelSwing.SdfShovelSwing_C"
 
 -- 离开跑步机委托
 UGCPlayerController.LeaveRunningMachineDelegate = Delegate.New()
@@ -30,7 +31,7 @@ function UGCPlayerController:BeginDigHold()
     if not UE.IsValid(pawn) or pawn:IsShovelSwingBlocked() then return end
     local item = UGCWeaponManagerSystem.GetCurrentWeapon(pawn)
     if not UE.IsValid(item) then return end
-    local path = UGCGameSystem.GetUGCResourcesFullPath("Asset/Blueprint/Prefabs/Skills/SdfShovelSwing.SdfShovelSwing_C")
+    local path = UGCGameSystem.GetUGCResourcesFullPath(shovelSkillPath)
     local skills = UGCPersistEffectSystem.GetSkillsByClass(pawn, path)
     for _, skill in pairs(skills or {}) do
         if UE.IsValid(skill) and skill:GetOwnerActor() == pawn then
@@ -93,6 +94,18 @@ function UGCPlayerController:EndDigHold()
     hold.Timer, hold.Callback, hold.Item, hold.Skill = nil, nil, nil, nil
     if UGCGameSystem.IsDebug() then
         ugcprint("[OLA] type=event module=DigHold side=client event=stop")
+    end
+end
+
+-- 上绳或收武器时停止连挥，只取消当前角色自己的铲子技能，保留其他技能和蒙太奇。
+function UGCPlayerController:InterruptShovelSwing(pawn)
+    if not UE.IsValid(pawn) or UGCGameSystem.GetPlayerPawnByPlayerController(self) ~= pawn then return end
+    if not UGCGameSystem.IsServer() then self:EndDigHold() end
+    local path = UGCGameSystem.GetUGCResourcesFullPath(shovelSkillPath)
+    for _, skill in pairs(UGCPersistEffectSystem.GetSkillsByClass(pawn, path) or {}) do
+        if UE.IsValid(skill) and skill:GetOwnerActor() == pawn and skill:IsActivating() then
+            skill:CancelSkill()
+        end
     end
 end
 
@@ -672,6 +685,14 @@ function UGCPlayerController:RPC_BeginSdfRopeRise(serial,attempt,targetZ,terrain
     climbing:BeginSdfRopeRise(serial,attempt,targetZ,terrain,ropeX,ropeY,input,riseSpeed)
 end
 
+-- S2C 起跳速度由专服计算，组件只接受当前角色尚未结束的爬绳轮次。
+function UGCPlayerController:RPC_BeginSdfRopeJump(attempt,vx,vy,vz)
+    if UGCGameSystem.IsServer() then return end
+    if self ~= UGCGameSystem.GetLocalPlayerController() or self.LastRopeAttempt ~= attempt then return end
+    local climbing = self:GetRopeComponent()
+    if climbing then climbing:BeginRopeJump(attempt,Vector.New(vx,vy,vz)) end
+end
+
 -- S2C 仅当前轮次可开始脱困下落。
 function UGCPlayerController:RPC_BeginSdfRopeFall(terrain,attempt)
     if UGCGameSystem.IsServer() then return end
@@ -690,7 +711,7 @@ function UGCPlayerController:RPC_EndSdfRopeRise(attempt,x,y,z)
     if climbing then climbing:ApplyRiseEnd(attempt,x,y,z) end
 end
 
--- S2C：仅在完成传送的客户端播放音效。
+-- S2C 仅在完成返程的客户端播放音效。
 function UGCPlayerController:RPC_PlaySdfRopeReturnSound(soundPath)
     if UGCGameSystem.IsServer() then return end
     local sound = UE.LoadObject(soundPath)

@@ -448,9 +448,9 @@ function BP_SdfTerrain:QueuePreparedSdfHit(operation, worldRadius)
     return true, "queued"
 end
 
-function BP_SdfTerrain:QueueSdfShovelHit(attacker, shovel, chunkActor, point, normal, swing, shovelLevel, profile)
+function BP_SdfTerrain:QueueSdfShovelHit(attacker, shovel, hitComponent, point, normal, swing, shovelLevel, profile)
     if not UGCGameSystem.IsServer() or not self:HasAuthority() then return false end
-    if not Query.IsChunkActor(self, chunkActor) then return false,"hit_other_actor" end
+    if not Query.IsChunkHit(self, hitComponent) then return false,"hit_other_actor" end
     local shovelClasses = self.AllowedShovelClasses
     if not shovelClasses or not UE.IsValid(attacker) or not UE.IsValid(shovel) then return false end
 

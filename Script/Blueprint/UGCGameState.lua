@@ -81,7 +81,11 @@ function UGCGameState:GetSpecialBlockingVolume()
     local centerZ = actor:K2_GetActorLocation().Z
     local halfZ
     local root = UGCActorComponentUtility.GetRootComponent(actor)
-    if root then
+    if UE.IsValid(root) then
+        -- 双端的翻越检测只应找到真实地形。保留阻挡体积对守卫的通道响应。
+        if root:GetCollisionObjectType() == ECollisionChannel.ECC_WorldStatic then
+            root:SetCollisionObjectType(ECollisionChannel.ECC_WorldDynamic)
+        end
         local ok, ext = pcall(function() return root:GetBoundsBoxExtent() end)
         if ok and ext and ext.Z and ext.Z > 0 and ext.Z ~= centerZ then halfZ = ext.Z end
     end

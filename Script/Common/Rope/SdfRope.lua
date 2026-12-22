@@ -122,7 +122,7 @@ function Rope.Create(terrain, pawn, contact, triggerTransform, triggerExtent)
     local ignored = {pawn}
     local volume = game:GetSpecialBlockingVolume()
     if volume then ignored[#ignored+1] = volume end
-    local bHit, hit = UGCSceneQueryUtility.QueryByLineSingle(terrain,start,limit,
+    local bHit, hit = UGCSceneQueryUtility.QueryByLineSingle(pawn,start,limit,
         ESceneQueryType.PlayerPawn,ignored,true)
     local bottom = bHit and hit and hit.bBlockingHit and hit.ImpactPoint.Z or limit.Z
     if surface.Z-bottom < 1 then return false,"no_clearance_below_anchor" end

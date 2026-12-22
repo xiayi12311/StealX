@@ -54,7 +54,8 @@ function Grid.CreateDigRegion(field, cellsX, cellsY, cellsZ, offsetX, offsetY, o
     -- 已放置的旧实例可能把新增整数字段保留为 0，与构造脚本使用相同的默认格数。
     local size = {cellsX > 0 and cellsX or 10, cellsY > 0 and cellsY or 10, cellsZ > 0 and cellsZ or field.solid[3]}
     local offset = {offsetX, offsetY, math.max(0, offsetZ)}
-    local region = {first={}, last={}, lower={}, upper={}, writeMin={}, writeMax={}}
+    local region = {first={}, last={}, lower={}, upper={}, writeMin={}, writeMax={},
+        inward={{}, {}, {}}}
     for axis = 1, 3 do
         local count = field.solid[axis]
         local start = math.floor((count - size[axis]) / 2) + offset[axis]
@@ -66,6 +67,8 @@ function Grid.CreateDigRegion(field, cellsX, cellsY, cellsZ, offsetX, offsetY, o
         region.upper[axis] = field.origin[axis] + last * field.spacing
         region.writeMin[axis] = first == field.solidMin[axis] and 0 or first + 1
         region.writeMax[axis] = last == field.solidMax[axis] and field.counts[axis] or last - 1
+        if first < region.writeMin[axis] then region.inward[axis][first] = first + 1 end
+        if last > region.writeMax[axis] then region.inward[axis][last] = last - 1 end
         if first >= last or region.writeMin[axis] > region.writeMax[axis] then region.bEmpty = true end
     end
     return region
@@ -127,6 +130,35 @@ function Grid.Sample(field, x, y, z)
     return Grid.InitialDistance(field, x, y, z)
 end
 
+-- 内侧相邻格点挖空后，将交点贴到可挖盒内边界。笔刷、血量和回滚仍读原始距离。
+function Grid.SurfaceSample(field, x, y, z)
+    local value = Grid.Sample(field, x, y, z)
+    local region = field.digRegion
+    if value >= 0 or not region or region.bEmpty then return value end
+    local inward = region.inward
+    local ix, iy, iz = inward[1][x], inward[2][y], inward[3][z]
+    -- 棱和角同时向内取样，不能沿另一个受保护的面取样。
+    if (ix or iy or iz) and Grid.Sample(field, ix or x, iy or y, iz or z) > 0 then return 0, true end
+    return value
+end
+
+-- 仅当格子同时贴着至少两面内边界，且可写角点全部挖空，才移除对角线留下的楔形残块。
+function Grid.IsOpenDigCorner(field, x, y, z)
+    local region = field.digRegion
+    if not region or region.bEmpty then return false end
+    local first, last = region.first, region.last
+    if x < first[1] or x >= last[1] or y < first[2] or y >= last[2] or z < first[3] or z >= last[3] then
+        return false
+    end
+    local inward = region.inward
+    local ix = inward[1][x] or inward[1][x+1]
+    local iy = inward[2][y] or inward[2][y+1]
+    local iz = inward[3][z] or inward[3][z+1]
+    if not ((ix and iy) or (ix and iz) or (iy and iz)) then return false end
+    return Grid.Sample(field, ix or x, iy or y, iz or z) > 0
+        and Grid.Sample(field, ix or x+1, iy or y+1, iz or z+1) > 0
+end
+
 -- 用表面提取的同一条体对角线判断局部点是否在实体内。
 function Grid.IsSolidAt(field, px, py, pz)
     local point = {px, py, pz}
@@ -138,11 +170,17 @@ function Grid.IsSolidAt(field, px, py, pz)
         cell[axis], axes[axis] = first, {axis=axis, fraction=sample-first}
     end
     table.sort(axes, function(a,b) return a.fraction > b.fraction end)
-    local value = 0
+    local sample = field.digRegion and Grid.SurfaceSample or Grid.Sample
+    local x, y, z = cell[1], cell[2], cell[3]
+    local value, bClipped, bHasAir = 0, false, false
     for index = 0, 3 do
         local high = index == 0 and 1 or axes[index].fraction
         local low = index == 3 and 0 or axes[index+1].fraction
-        local distance = Grid.Sample(field, cell[1], cell[2], cell[3])
+        local distance, bBoundary = sample(field, cell[1], cell[2], cell[3])
+        if high > low then
+            if bBoundary then bClipped = true end
+            if distance > 0 then bHasAir = true end
+        end
         if not field.bEnableInterpolation then
             distance = distance < 0 and -1 or (distance > 0 and 1 or 0)
         end
@@ -152,7 +190,8 @@ function Grid.IsSolidAt(field, px, py, pz)
             cell[axis] = cell[axis] + 1
         end
     end
-    return value < 0
+    -- 未跨入空气时保留原实体，防止墙外与顶面交界的四面体全为零。
+    return value < 0 or (bClipped and not bHasAir and not Grid.IsOpenDigCorner(field, x, y, z))
 end
 
 function Grid.Gradient(field, x, y, z)
