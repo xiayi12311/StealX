@@ -1,14 +1,10 @@
 ---@class YX_VisitorBase_C:YX_SpecialCharacterBase_C
----@field ShoesSTMesh UStaticMeshComponent
+---@field VisitorBubble UWidgetComponent
 ---@field ShoesSKMesh USkeletalMeshComponent
----@field LowerBodySTMesh UStaticMeshComponent
 ---@field LowerBodySKMesh USkeletalMeshComponent
----@field HeadSTMesh UStaticMeshComponent
 ---@field HeadSKMesh USkeletalMeshComponent
----@field HairSTMesh UStaticMeshComponent
 ---@field HairSKMesh USkeletalMeshComponent
 ---@field MasterMesh USkeletalMeshComponent
----@field VisitorBubble UWidgetComponent
 ---@field WalkAnimation UAnimSequence
 ---@field VisitAnimations ULuaArrayHelper<UAnimSequence>
 --Edit Below--
@@ -85,13 +81,6 @@ local ActiveVisitors = {}
 local LastProjectionTime
 local BubbleSize
 local BubbleTextWidth = 257
-local AllVisitLines = {}
--- 各档句数不同，合并后按句等概率抽取。
-for _, Lines in pairs(VisitLines) do
-    for _, Line in ipairs(Lines) do
-        AllVisitLines[#AllVisitLines + 1] = Line
-    end
-end
 
 -- 排除表由调用方按展物筛好：本人上一句和同一展物游客当前气泡里的台词都不能重复。
 local function CollectShowingLines(CrowdMembers)
@@ -105,10 +94,12 @@ local function CollectShowingLines(CrowdMembers)
     return Showing
 end
 
-function YX_VisitorBase:GetRandomVisitLine(Excluded)
+function YX_VisitorBase:GetRandomVisitLine(Excluded, LineGroup)
     if UGCGameSystem.IsServer() then return end
+    local Lines = VisitLines[LineGroup]
+    if not Lines then return end
     local Candidates = {}
-    for _, Line in ipairs(AllVisitLines) do
+    for _, Line in ipairs(Lines) do
         if Line ~= self.LastLine and not (Excluded and Excluded[Line]) then
             Candidates[#Candidates + 1] = Line
         end
@@ -185,7 +176,7 @@ function YX_VisitorBase:UpdateVisitBubble(Now)
     end
 end
 
-function YX_VisitorBase:TryVisitBubble(Now, CrowdMembers)
+function YX_VisitorBase:TryVisitBubble(Now, CrowdMembers, LineGroup)
     if UGCGameSystem.IsServer() then return end
     if self.BubbleEndTime or not InBubbleRange(self) then return end
     if not UGCObjectUtility.IsObjectValid(self.VisitorBubble) then return end
@@ -199,7 +190,7 @@ function YX_VisitorBase:TryVisitBubble(Now, CrowdMembers)
     self:UpdateVisitBubble(Now)
     local Position = ProjectBubble(self)
     if not Position or OverlapsEarlier(Position, #ActiveVisitors) then return end
-    local Line = self:GetRandomVisitLine(CollectShowingLines(CrowdMembers))
+    local Line = self:GetRandomVisitLine(CollectShowingLines(CrowdMembers), LineGroup)
     if not Line then return end
     if UGCObjectUtility.IsObjectValid(Bubble.TextBlock_Bubble) then
         Bubble.TextBlock_Bubble:SetWrapTextAt(BubbleTextWidth)
@@ -220,6 +211,11 @@ function YX_VisitorBase:SetPooled(Pooled)
         self:StopVisitBubble()
         self:SetActorHiddenInGame(true)
         self.PoolMeshes = {}
+        local Bubble = self.VisitorBubble
+        if UGCObjectUtility.IsObjectValid(Bubble) and Bubble:IsComponentTickEnabled() then
+            self.PooledBubbleTick = true
+            Bubble:SetComponentTickEnabled(false)
+        end
         for _, Mesh in ipairs(self.CrowdSkeletalMeshes) do
             if UGCObjectUtility.IsObjectValid(Mesh) and Mesh:IsComponentTickEnabled() then
                 self.PoolMeshes[#self.PoolMeshes + 1] = Mesh
@@ -231,6 +227,12 @@ function YX_VisitorBase:SetPooled(Pooled)
             if UGCObjectUtility.IsObjectValid(Mesh) then Mesh:SetComponentTickEnabled(true) end
         end
         self.PoolMeshes = nil
+        if self.PooledBubbleTick then
+            self.PooledBubbleTick = nil
+            if UGCObjectUtility.IsObjectValid(self.VisitorBubble) then
+                self.VisitorBubble:SetComponentTickEnabled(true)
+            end
+        end
         if not self.CrowdSlots then self:SetActorHiddenInGame(false) end
     end
 end
@@ -239,6 +241,15 @@ function YX_VisitorBase:StartWalking()
     if UGCGameSystem.IsServer() then return end
     self:StopVisitBubble()
     if UGCObjectUtility.IsObjectValid(self.MasterMesh) and UGCObjectUtility.IsObjectValid(self.WalkAnimation) then
+        if not self.FollowerTicksDisabled then
+            for _, Mesh in ipairs(self.CrowdSkeletalMeshes or {}) do
+                if (Mesh == self.HairSKMesh or Mesh == self.HeadSKMesh or Mesh == self.LowerBodySKMesh or Mesh == self.ShoesSKMesh)
+                    and UGCObjectUtility.IsObjectValid(Mesh) and Mesh:GetAttachParent() == self.MasterMesh then
+                    Mesh:SetComponentTickEnabled(false)
+                end
+            end
+            self.FollowerTicksDisabled = true
+        end
         self.MasterMesh:PlayAnimation(self.WalkAnimation, true)
     end
 end

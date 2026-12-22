@@ -163,6 +163,24 @@ function UGCGameData.GetTreasureIndex(Path)
     return Index
 end
 
+local VisitorByQuality = {
+    [1] = { LineGroup = "普通", Min = 1, Max = 2 },
+    [2] = { LineGroup = "稀有", Min = 2, Max = 3 },
+    [3] = { LineGroup = "珍贵", Min = 3, Max = 5 },
+    [4] = { LineGroup = "传世", Min = 5, Max = 8 },
+    [5] = { LineGroup = "国宝", Min = 8, Max = 12 },
+    [6] = { LineGroup = "神话", Min = 12, Max = 15 },
+    [7] = { LineGroup = "隐藏", Min = 15, Max = 20 },
+}
+
+function UGCGameData.GetVisitorConfig(TypeID)
+    TypeID = tonumber(TypeID)
+    if not TypeID or TypeID <= 0 then return end
+    local Index = UGCGameData.GetTreasureIndex(UGCGameData.TreasureTablePath)
+    local Row = Index and Index.ByType[TypeID]
+    return Row and VisitorByQuality[tonumber(Row.Quality)]
+end
+
 -- 体型表只决定掉落时的随机缩放，不参与持宝减速。
 function UGCGameData.GetTreasureSizePool(Path)
     if not UGCGameSystem.IsServer() then return end
