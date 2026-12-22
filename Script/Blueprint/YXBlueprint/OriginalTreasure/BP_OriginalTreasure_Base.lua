@@ -133,14 +133,26 @@ function BP_OriginalTreasure_Base:RefreshStatePresentation()
         self.StaticMesh:SetHiddenInGame(self:IsShowcase(), false)
     end
 
-    -- 仅鉴定中的本地标牌需要 Tick。
     local bActive = self:IsIncubating()
-    if UGCGameSystem.IsServer() and not self:GetHostController() then
-        UGCActorComponentUtility.SetActorTickEnabled(self, false)
-        return
+    if UGCGameSystem.IsServer() then
+        local bHasHost = self:GetHostController() ~= nil
+        UGCActorComponentUtility.SetActorTickEnabled(self, bActive and bHasHost)
+        if not bHasHost then return end
+        self.ProgressElapsed = 0
+    elseif bActive then
+        self.LastProgressTime = UGCGameSystem.GetTimeSeconds(self)
+        if not self.ProgressTimer then
+            self.ProgressTimer = UGCTimerUtility.CreateLuaTimer(0.1, function()
+                if not UE.IsValid(self) or not self:IsIncubating() then return end
+                local Now = UGCGameSystem.GetTimeSeconds(self)
+                local Elapsed = Now - self.LastProgressTime
+                self.LastProgressTime = Now
+                self:TickIncubateWidget(Elapsed)
+            end, true)
+        end
+    else
+        self:StopProgressTimer()
     end
-    UGCActorComponentUtility.SetActorTickEnabled(self, bActive)
-    self.ProgressElapsed = 0
     if bActive then
         self:TickIncubateWidget(0)
     else
@@ -149,9 +161,18 @@ function BP_OriginalTreasure_Base:RefreshStatePresentation()
     end
 end
 
---- 累计实际帧间隔，每 0.1 秒左右更新一次距离、文本和进度。
+function BP_OriginalTreasure_Base:StopProgressTimer()
+    if UGCGameSystem.IsServer() then return end
+    if self.ProgressTimer then
+        UGCTimerUtility.RemoveLuaTimer(self.ProgressTimer)
+        self.ProgressTimer = nil
+    end
+end
+
+--- 主机累计实际帧间隔，客户端由本地定时器刷新。
 function BP_OriginalTreasure_Base:ReceiveTick(DeltaTime)
     BP_OriginalTreasure_Base.SuperClass.ReceiveTick(self, DeltaTime)
+    if not UGCGameSystem.IsServer() or not self:IsIncubating() then return end
     self.ProgressElapsed = (self.ProgressElapsed or 0) + DeltaTime
     if self.ProgressElapsed >= 0.1 then
         self:TickIncubateWidget(self.ProgressElapsed)
@@ -162,6 +183,7 @@ end
 --- 销毁前停止鉴定和展演，清理持有状态及围观教授。
 --- 执行端：双端可用
 function BP_OriginalTreasure_Base:ReceiveEndPlay()
+    self:StopProgressTimer()
     self:StopIncubateTimer()
     if UGCGameSystem.IsServer() then
         if UE.IsValid(self.AppraisalComponent) and self.AppraisalComponent.AppraisalActors then
@@ -413,7 +435,7 @@ function BP_OriginalTreasure_Base:OnRep_IncubateTime()
     if UGCGameSystem.IsServer() then return end
     self.ClientIncubateRemain = nil
     if self:IsIncubating() then
-        self.ProgressElapsed = 0
+        self.LastProgressTime = UGCGameSystem.GetTimeSeconds(self)
         self:TickIncubateWidget(0)
     end
 end
@@ -637,6 +659,19 @@ function BP_OriginalTreasure_Base:PickUpByPawn(Pawn)
     NewGuide.Notify("originalTreasure",self,HolderKey)
 
     return true
+end
+
+-- 大厅写档后沿用当前附着和持有者，转为背包手持物。
+function BP_OriginalTreasure_Base:BindStoredOriginalTreasure(PC, Slot)
+    if not UGCGameSystem.IsServer() then return end
+    self.BagController = PC
+    self.BagSlot = Slot
+    PC.HeldOriginalTreasureSlot = Slot
+    self:UpdateCarrySpeed(PC, true)
+    local SpawnArea = self.OriginalTreasureSpawnArea
+    self.OriginalTreasureSpawnArea = nil
+    self.OriginalTreasureSpawnLocation = nil
+    if SpawnArea then NewGuide.Notify("lost", self, SpawnArea) end
 end
 
 function BP_OriginalTreasure_Base:ReleaseBagSlot()
@@ -1127,7 +1162,7 @@ function BP_OriginalTreasure_Base:SpawnTreasure()
         return nil
     end
 
-    -- 场景模型仅供展演，收进背包时移除。
+    -- 展演与领取共用同一个成品，离线时由组件统一清理。
     self.ShowcaseController.YXOriginalTreasureComponent:TrackAppraisalActor(Treasure)
     self.HatchedTreasure = Treasure
 
@@ -1298,6 +1333,8 @@ function BP_OriginalTreasure_Base:StartShowcaseView()
     local OriginalTreasures = PC.YXOriginalTreasureComponent
     if not UE.IsValid(OriginalTreasures) or UE.IsValid(OriginalTreasures.ActiveShowcaseOriginalTreasure) then return false end
 
+    local State = UGCGameSystem.GetPlayerStateByPlayerController(PC)
+    if not UE.IsValid(State) or not State:HasTreasureBagSpace(false) then return false end
     OriginalTreasures.ActiveShowcaseOriginalTreasure = self
     self.ShowcaseController = PC
     self.ShowcasePawn = Pawn
@@ -1338,7 +1375,30 @@ function BP_OriginalTreasure_Base:ResetShowcase()
     self.ShowcasePawn = nil
 end
 
--- 成品在生成成功时已写档，只移除展演模型，不再生成物品或触发抱持。
+-- 正常领取时直接抱起已写档的成品。中断或附着失败时只保留背包记录。
+function BP_OriginalTreasure_Base:TryCarryShowcaseTreasure()
+    if not UGCGameSystem.IsServer() then return false end
+    local PC, Pawn, Treasure = self.ShowcaseController, self.ShowcasePawn, self.HatchedTreasure
+    if not UE.IsValid(PC) or not UE.IsValid(Pawn) or not UE.IsValid(Treasure)
+        or PC:IsGameplayPawnDead(Pawn) or UGCGameSystem.GetPlayerPawnByPlayerController(PC) ~= Pawn
+        or UGCGameSystem.GetPlayerKeyByPlayerPawn(Pawn) ~= self.IncubateOwnerKey
+        or Treasure.ArchiveState ~= UGCGameSystem.GetPlayerStateByPlayerController(PC)
+        or self.CompletedEntry.Actor ~= Treasure or Pawn.HeldTreasureCount > 0 then return false end
+
+    local Originals = PC.YXOriginalTreasureComponent
+    if not UE.IsValid(Originals) then return false end
+    local Held = Originals:FindMyHeldOriginalTreasure()
+    if Held then
+        if not Held.BagSlot or Held.BagController ~= PC or Held:GetAttachParentActor() ~= Pawn then return false end
+    elseif Pawn:NeedsCarryPose() then
+        return false
+    end
+    if not Treasure:PickUpByPawn(Pawn) then return false end
+    self.HatchedTreasure = nil
+    if Held then Held:ReturnToBag() end
+    return true
+end
+
 function BP_OriginalTreasure_Base:StoreShowcaseTreasure()
     if not UGCGameSystem.IsServer() then return end
     local Treasure = self.HatchedTreasure
@@ -1368,12 +1428,18 @@ function BP_OriginalTreasure_Base:StopShowcaseTimer()
     end
 end
 
---- 点击收入背包后立即清除展演模型，回镜完成后释放操作。
+--- 点击收入背包后抱起成品，回镜完成后释放操作。
 function BP_OriginalTreasure_Base:EndShowcase()
     if not UGCGameSystem.IsServer() then return false end
     if not UE.IsValid(self) or not self:IsShowcase() or not self.CompletedEntry or self.bStoredInBag then return false end
     self.bStoredInBag = true
-    self:StoreShowcaseTreasure()
+    if not self:TryCarryShowcaseTreasure() then
+        self:StoreShowcaseTreasure()
+        local PC = self.ShowcaseController
+        if UE.IsValid(PC) and UE.IsValid(PC.YXWidgetMangerComponent) then
+            PC.YXWidgetMangerComponent:ShowTipsUI_Server("无法抱起，鉴定宝物已存入背包")
+        end
+    end
     local Pawn = self.ShowcasePawn
     local Blend = tonumber(self.ShowcaseBlendTime) or 0
     if self.bShowcaseActive and UE.IsValid(Pawn) and Blend > 0 then

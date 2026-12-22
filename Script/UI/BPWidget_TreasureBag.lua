@@ -4,6 +4,7 @@
 ---@field Button_Close UButton
 ---@field Button_OriginalTreasure UButton
 ---@field Button_Return UButton
+---@field Button_Shop UButton
 ---@field Button_Treasure UButton
 ---@field CanvasPanel_Detail UCanvasPanel
 ---@field CanvasPanel_OriginalTreasure UCanvasPanel
@@ -26,15 +27,19 @@
 ---@field Image_Well UImage
 ---@field ScrollBox_OriginalTreasure UScrollBox
 ---@field ScrollBox_Treasure UScrollBox
+---@field TextBlock_Capacity UTextBlock
 ---@field TextBlock_Carry UTextBlock
 ---@field TextBlock_DetailMissing UTextBlock
 ---@field TextBlock_DetailName UTextBlock
 ---@field TextBlock_DetailScale UTextBlock
 ---@field TextBlock_Return UTextBlock
+---@field TextBlock_Shop UTextBlock
+---@field TextBlock_Title UTextBlock
+---@field WidgetSwitcher_Treasure UWidgetSwitcher
 ---@field WrapBox_OriginalTreasure UWrapBox
 ---@field WrapBox_Treasure UWrapBox
 --Edit Below--
-local BPWidget_TreasureBag = {}
+local BPWidget_TreasureBag = { MenuName = "TreasureBag", OtherMenuName = "Shop" }
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local TreasureTablePath = GameData.TreasureTablePath
 local ItemClassPath = "Asset/UI/BPWidget_TreasureBagItem.BPWidget_TreasureBagItem_C"
@@ -42,8 +47,67 @@ function BPWidget_TreasureBag:Construct()
     if UGCGameSystem.IsServer() then return end
     self.Button_OriginalTreasure.OnClicked:Add(self.ShowOriginalTreasure, self)
     self.Button_Treasure.OnClicked:Add(self.ShowTreasure, self)
-    self.Button_Close.OnClicked:Add(self.CloseBag, self)
+    self.Button_Close.OnClicked:Add(self.CloseMenu, self)
     self.Button_Cancel.OnClicked:Add(self.HideDetail, self)
+    self.Button_Shop.OnClicked:Add(self.SwitchMenu, self)
+    self.CanvasPanel_OriginalTreasureEmpty:SetVisibility(ESlateVisibility.Collapsed)
+    self.CanvasPanel_TreasureEmpty:SetVisibility(ESlateVisibility.Collapsed)
+    self:BindActions()
+    self:PreloadItemClass()
+end
+
+function BPWidget_TreasureBag:PreloadItemClass()
+    if UGCGameSystem.IsServer() or self.bLoadingItems then return end
+    if UE.IsValid(self.ItemClass) then
+        self:PrepareSlots()
+        return
+    end
+    self.bLoadingItems = true
+    local Path = UGCGameSystem.GetUGCResourcesFullPath(ItemClassPath)
+    local function Loaded(Class)
+        if not UE.IsValid(self) then return end
+        self.bLoadingItems = false
+        if not UE.IsValid(Class) then
+            ugcprint("[BPWidget_TreasureBag] 格子预加载失败 " .. ItemClassPath)
+            return
+        end
+        self.ItemClass = Class
+        self:PrepareSlots()
+    end
+    local bAccepted = UGCObjectUtility.AsyncLoadClass(Path, Loaded, nil)
+    if not bAccepted and self.bLoadingItems then Loaded(UE.LoadClass(Path)) end
+end
+
+function BPWidget_TreasureBag:PrepareSlots()
+    if UGCGameSystem.IsServer() then return end
+    local PC = UGCGameSystem.GetLocalPlayerController()
+    if not UE.IsValid(PC) then return end
+    self.OriginalRows = self.OriginalRows or {}
+    self.TreasureRows = self.TreasureRows or {}
+    self.OriginalSlots = self.OriginalSlots or {}
+    self.TreasureSlots = self.TreasureSlots or {}
+    for _, bOriginal in ipairs({ true, false }) do
+        local Slots = bOriginal and self.OriginalSlots or self.TreasureSlots
+        local Wrap = bOriginal and self.WrapBox_OriginalTreasure or self.WrapBox_Treasure
+        local Capacity = bOriginal and GameData.OriginalTreasureBagCapacity or GameData.TreasureBagCapacity
+        for Position = #Slots + 1, Capacity do
+            local Item = UserWidget.NewWidgetObjectBP(PC, self.ItemClass)
+            if not UE.IsValid(Item) or not Wrap:AddChildWrapBox(Item) then
+                ugcprint("[BPWidget_TreasureBag] 创建格子失败 Original=" .. tostring(bOriginal) .. " Position=" .. Position)
+                return
+            end
+            Item:ClearItem()
+            Slots[Position] = Item
+        end
+    end
+    self.bSlotsReady = true
+    -- 打开界面或收到分页响应可能早于异步加载完成。
+    self:FillSlots(true)
+    self:FillSlots(false)
+end
+
+function BPWidget_TreasureBag:BindActions()
+    if UGCGameSystem.IsServer() then return end
     self.Button_Carry.OnClicked:Add(self.CarrySelected, self)
     self.Button_Return.OnClicked:Add(self.ReturnHeld, self)
 end
@@ -52,22 +116,23 @@ function BPWidget_TreasureBag:OnOpen()
     local PC = UGCGameSystem.GetLocalPlayerController()
     if not UE.IsValid(PC) then return end
     self:OnClose()
+    if not self.bSlotsReady then self:PreloadItemClass() end
     self.OriginalTreasureBagChanged = PC:GetOriginalTreasureBagChanged()
     self.OriginalTreasureBagChanged:Add(self.RefreshOriginalTreasureBag, self)
     self:RefreshOriginalTreasureBag(PC.OriginalTreasureBag)
     self:ShowOriginalTreasure()
-    self:RefreshCarryButtons()
+    self:RefreshActionButtons()
     self.TrapHoldChanged = PC:GetTrapHoldChanged()
-    self.TrapHoldChanged:Add(self.RefreshCarryButtons, self)
+    self.TrapHoldChanged:Add(self.RefreshActionButtons, self)
 end
 function BPWidget_TreasureBag:OnClose()
     if UGCGameSystem.IsServer() then return end
     self:HideDetail()
     local PC = UGCGameSystem.GetLocalPlayerController()
     if UE.IsValid(PC) and PC.TreasureBagView == self then PC.TreasureBagView = nil end
-    self.TreasureRequest = nil
+    self.PendingTreasure = nil
     if self.TrapHoldChanged then
-        self.TrapHoldChanged:Remove(self.RefreshCarryButtons, self)
+        self.TrapHoldChanged:Remove(self.RefreshActionButtons, self)
         self.TrapHoldChanged = nil
     end
     if self.OriginalTreasureBagChanged then
@@ -77,18 +142,29 @@ function BPWidget_TreasureBag:OnClose()
 end
 function BPWidget_TreasureBag:RefreshOriginalTreasureBag(Items)
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
-    self:ClearItems(true)
-    for Position, Item in ipairs(Items or {}) do
-        self:AddItem(Item, true, Position)
+    if self.bOriginalTreasureTab then self:HideDetail() end
+    local Rows = {}
+    for Slot, Item in ipairs(Items or {}) do
+        Rows[#Rows + 1] = { BagSlot = Slot, TypeID = tonumber(Item.TypeID), Scale = Item.Scale }
     end
+    self.OriginalRows = Rows
+    if self.bOriginalTreasureTab then self:RefreshCapacity() end
+    self:FillSlots(true)
 end
+
 function BPWidget_TreasureBag:Destruct()
     if UGCGameSystem.IsServer() then return end
     self:OnClose()
     self.Button_OriginalTreasure.OnClicked:Remove(self.ShowOriginalTreasure, self)
     self.Button_Treasure.OnClicked:Remove(self.ShowTreasure, self)
-    self.Button_Close.OnClicked:Remove(self.CloseBag, self)
+    self.Button_Close.OnClicked:Remove(self.CloseMenu, self)
     self.Button_Cancel.OnClicked:Remove(self.HideDetail, self)
+    self.Button_Shop.OnClicked:Remove(self.SwitchMenu, self)
+    self:UnbindActions()
+end
+
+function BPWidget_TreasureBag:UnbindActions()
+    if UGCGameSystem.IsServer() then return end
     self.Button_Carry.OnClicked:Remove(self.CarrySelected, self)
     self.Button_Return.OnClicked:Remove(self.ReturnHeld, self)
 end
@@ -98,7 +174,7 @@ function BPWidget_TreasureBag:HideDetail()
     self.CanvasPanel_Detail:SetVisibility(ESlateVisibility.Collapsed)
 end
 -- 仅供本控件使用。受困时仍能浏览两个页签，解除后沿用当前格子的可操作状态。
-function BPWidget_TreasureBag:RefreshCarryButtons()
+function BPWidget_TreasureBag:RefreshActionButtons()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
     local bCanUse = UE.IsValid(PC) and not PC:IsTrapped()
@@ -117,14 +193,20 @@ function BPWidget_TreasureBag:ShowDetail(Data, Config, Position, Icon)
     self.TextBlock_DetailMissing:SetVisibility(bHasIcon and V.Collapsed or V.HitTestInvisible)
     self.TextBlock_DetailName:SetText(Config.Name)
     local Held = self.bOriginalTreasureTab and (PC.HeldOriginalTreasureSlot or 0) or (self.HeldTreasureSlot or 0)
+    self.Selection = { Position = Position, Data = Data, Held = Held, Config = Config }
+    self:RefreshSelection()
+    self.CanvasPanel_Detail:SetVisibility(V.Visible)
+end
+
+function BPWidget_TreasureBag:RefreshSelection()
+    if UGCGameSystem.IsServer() then return end
+    local Position, Data, Held = self.Selection.Position, self.Selection.Data, self.Selection.Held
     local bHeld = Position ~= nil and Held == Position
-    self.Selection = { Position = Position, Data = Data, Held = Held }
     self.Button_Carry:SetIsEnabled(Position ~= nil and not bHeld)
     self.Button_Return:SetIsEnabled(Held > 0)
     self.TextBlock_Carry:SetText(bHeld and "已抱起" or "抱起")
     local Info = Position and string.format("缩放 ×%.2f", Data.Scale) or "该物品暂不可抱起"
     self.TextBlock_DetailScale:SetText(Info)
-    self.CanvasPanel_Detail:SetVisibility(V.Visible)
 end
 function BPWidget_TreasureBag:CarrySelected()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
@@ -159,48 +241,78 @@ function BPWidget_TreasureBag:RequestCarry(Position, Data, bReturn)
     else
         UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CarryTreasure", Position, Data.TypeID, Data.Scale, Data.Hidden, bReturn)
     end
-    self:CloseBag()
+    self:CloseMenu()
 end
 function BPWidget_TreasureBag:ShowOriginalTreasure()
-    if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
+    if UGCGameSystem.IsServer() or not UE.IsValid(self) or self.bOriginalTreasureTab then return end
     self:SelectTab(true)
 end
-function BPWidget_TreasureBag:ShowTreasure()
+
+function BPWidget_TreasureBag:ShowTreasure(bForceRefresh)
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
     if not UE.IsValid(PC) then return end
-    self:SelectTab(false)
-    self:ClearItems(false)
-    self.HeldTreasureSlot, self.HeldTreasureData = 0, nil
+    local bSwitching = self.bOriginalTreasureTab ~= false
+    if bSwitching then self:SelectTab(false) end
+    -- 快速切回时复用在途请求。限流或丢包导致长时间无响应时，允许再次点击重试。
+    local Pending = self.PendingTreasure
+    local Now = UGCGameSystem.GetTimeSeconds(PC)
+    if not bForceRefresh then
+        if Pending and Now - Pending.LastProgress < 3 then return end
+        if not Pending and not bSwitching then return end
+    end
     PC.TreasureBagView = self
     PC.TreasureRequestSerial = (PC.TreasureRequestSerial or 0) % 2147483647 + 1
-    self.TreasureRequest = PC.TreasureRequestSerial
-    self.NextTreasureSlot = 1
-    UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_RequestTreasurePage", self.TreasureRequest, 1)
+    self.PendingTreasure = {
+        Request = PC.TreasureRequestSerial, NextSlot = 1, Rows = {}, HeldSlot = 0, LastProgress = Now,
+    }
+    UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_RequestTreasurePage", PC.TreasureRequestSerial, 1)
 end
--- 分页时保留服务端格子号。关闭、切页或重新打开后丢弃旧响应。
-function BPWidget_TreasureBag:ReceiveTreasurePage(Request, First, NextSlot, Rows)
+
+-- 分页期间不改动已显示的格子、容量和手持状态。关闭或发起新请求后丢弃旧响应。
+function BPWidget_TreasureBag:ReceiveTreasurePage(Request, First, NextSlot, Rows, Used)
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
-    if self.bOriginalTreasureTab or self.TreasureRequest ~= Request or self.NextTreasureSlot ~= First then return end
+    local Pending = self.PendingTreasure
+    if not Pending or Pending.Request ~= Request or Pending.NextSlot ~= First then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
     if not UE.IsValid(PC) or PC.TreasureBagView ~= self then return end
-    self.NextTreasureSlot = NextSlot
+    if First == 1 and Used and Used >= 0 then Pending.Used = Used end
+    Pending.NextSlot = NextSlot
+    Pending.LastProgress = UGCGameSystem.GetTimeSeconds(PC)
     for Row in string.gmatch(Rows or "", "[^;]+") do
         local Slot, TypeID, Scale, Hidden, Held = string.match(Row, "^(%d+),(%d+),([^,]+),([01]),([01])$")
         if Slot then
             local Data = { TypeID = tonumber(TypeID), Scale = tonumber(Scale), Hidden = tonumber(Hidden) }
             if Held == "1" then
-                self.HeldTreasureSlot, self.HeldTreasureData = tonumber(Slot), Data
-                if self.Selection then
-                    self.Selection.Held = self.HeldTreasureSlot
-                    self.Button_Return:SetIsEnabled(true)
-                end
+                Pending.HeldSlot, Pending.HeldData = tonumber(Slot), Data
             end
-            self:AddItem(Data, false, tonumber(Slot))
+            Data.BagSlot = tonumber(Slot)
+            Pending.Rows[#Pending.Rows + 1] = Data
         end
     end
     if NextSlot > 0 then
         UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_RequestTreasurePage", Request, NextSlot)
+        return
+    end
+
+    self.PendingTreasure = nil
+    self.TreasureRows = Pending.Rows
+    self.TreasureUsed = Pending.Used or #Pending.Rows
+    self.HeldTreasureSlot, self.HeldTreasureData = Pending.HeldSlot, Pending.HeldData
+    self:FillSlots(false)
+    if self.bOriginalTreasureTab then return end
+    self:RefreshCapacity()
+    -- 用户可能在刷新期间打开了缓存物品的详情。
+    local Choice = self.Selection
+    if Choice then
+        for _, Row in ipairs(Pending.Rows) do
+            if BPWidget_TreasureBag.SameRow(Choice.Data, Row) then
+                Choice.Data, Choice.Held = Row, Pending.HeldSlot
+                self:RefreshSelection()
+                return
+            end
+        end
+        self:HideDetail()
     end
 end
 function BPWidget_TreasureBag:SelectTab(bOriginalTreasure)
@@ -208,63 +320,69 @@ function BPWidget_TreasureBag:SelectTab(bOriginalTreasure)
     self:HideDetail()
     local V = ESlateVisibility
     self.bOriginalTreasureTab = bOriginalTreasure
-    self.CanvasPanel_OriginalTreasure:SetVisibility(bOriginalTreasure and V.SelfHitTestInvisible or V.Collapsed)
-    self.CanvasPanel_Treasure:SetVisibility(bOriginalTreasure and V.Collapsed or V.SelfHitTestInvisible)
+    self.WidgetSwitcher_Treasure:SetActiveWidgetIndex(bOriginalTreasure and 0 or 1)
+    self:RefreshCapacity()
     self.Image_OriginalTreasureSelected:SetVisibility(bOriginalTreasure and V.HitTestInvisible or V.Collapsed)
     self.Image_TreasureSelected:SetVisibility(bOriginalTreasure and V.Collapsed or V.HitTestInvisible)
-    self:RefreshEmptyState()
 end
--- WrapBox 按添加顺序自动换行，BagSlot 保留服务端格子号。
-function BPWidget_TreasureBag:AddItem(Data, bOriginalTreasure, BagSlot)
+
+function BPWidget_TreasureBag:RefreshCapacity()
     if UGCGameSystem.IsServer() then return end
-    local TypeID = type(Data) == "table" and tonumber(Data.TypeID) or tonumber(Data)
-    local Index = GameData.GetTreasureIndex(TreasureTablePath)
-    local Config = Index and Index.ByType[TypeID]
-    if not Config then
-        ugcprint("[BPWidget_TreasureBag] 未找到宝物配置 TypeID=" .. tostring(TypeID))
-        return
+    local Used = self.TreasureUsed
+    local Capacity = GameData.TreasureBagCapacity
+    if self.bOriginalTreasureTab then
+        Used = #(self.OriginalRows or {})
+        Capacity = GameData.OriginalTreasureBagCapacity
     end
+    local Text = tostring(Used or "--") .. "/" .. tostring(Capacity)
+    if self.CapacityText == Text then return end
+    self.CapacityText = Text
+    self.TextBlock_Capacity:SetText(Text)
+end
+
+function BPWidget_TreasureBag.SameRow(A, B)
+    return A ~= nil and B ~= nil and A.BagSlot == B.BagSlot and A.TypeID == B.TypeID
+        and A.Scale == B.Scale and A.Hidden == B.Hidden
+end
+
+-- 只对显示行排序，BagSlot 始终保留服务端存档下标。
+function BPWidget_TreasureBag:FillSlots(bOriginal)
+    if UGCGameSystem.IsServer() or not self.bSlotsReady then return end
+    local Slots = bOriginal and self.OriginalSlots or self.TreasureSlots
+    local Rows = bOriginal and self.OriginalRows or self.TreasureRows
+    table.sort(Rows, function(A, B)
+        if A.TypeID == B.TypeID then return A.BagSlot < B.BagSlot end
+        return A.TypeID < B.TypeID
+    end)
+    local Index = #Rows > 0 and GameData.GetTreasureIndex(TreasureTablePath)
+    for Position, Item in ipairs(Slots) do
+        local Row = Rows[Position]
+        local Config = Row and Index and Index.ByType[Row.TypeID]
+        if Config and not BPWidget_TreasureBag.SameRow(Item.ItemData, Row) then
+            local Appearance = GameData.TreasureAppearanceIndex(Config, bOriginal, Row.Hidden)
+            local Icon = GameData.TreasureArrayItem(Config.Image, Appearance)
+            Item:SetItem(Row, Config, self, Row.BagSlot, Icon)
+        elseif not Config and Item.ItemData then
+            Item:ClearItem()
+        end
+    end
+end
+
+function BPWidget_TreasureBag:SwitchMenu()
+    if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
-    if not UE.IsValid(PC) then return end
-    if not UE.IsValid(self.ItemClass) then
-        self.ItemClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(ItemClassPath))
-    end
-    if not UE.IsValid(self.ItemClass) then
-        ugcprint("[BPWidget_TreasureBag] 加载物品控件失败 " .. ItemClassPath)
-        return
-    end
-    local Item = UserWidget.NewWidgetObjectBP(PC, self.ItemClass)
-    if not UE.IsValid(Item) then return end
-    local WrapBox = bOriginalTreasure and self.WrapBox_OriginalTreasure or self.WrapBox_Treasure
-    if not WrapBox:AddChildWrapBox(Item) then return end
-    local Entry = type(Data) == "table" and Data or { TypeID = TypeID }
-    local Appearance = GameData.TreasureAppearanceIndex(Config, bOriginalTreasure, Entry.Hidden)
-    Item:SetItem(Entry, Config, self, BagSlot, GameData.TreasureArrayItem(Config.Image, Appearance))
-    self:RefreshEmptyState()
-    return Item
+    if not UE.IsValid(PC) or not UE.IsValid(PC.YXWidgetMangerComponent) then return end
+    local Target = self.OtherMenuName
+    self:CloseMenu()
+    PC.YXWidgetMangerComponent:ShowUIByName(Target)
 end
-function BPWidget_TreasureBag:ClearItems(bOriginalTreasure)
-    if UGCGameSystem.IsServer() then return end
-    self:HideDetail()
-    local WrapBox = bOriginalTreasure and self.WrapBox_OriginalTreasure or self.WrapBox_Treasure
-    WrapBox:ClearChildren()
-    self:RefreshEmptyState()
-end
--- 填充或清空物品列表后调用。
-function BPWidget_TreasureBag:RefreshEmptyState()
-    if UGCGameSystem.IsServer() then return end
-    local V = ESlateVisibility
-    self.CanvasPanel_OriginalTreasureEmpty:SetVisibility(self.WrapBox_OriginalTreasure:GetChildrenCount() == 0
-        and V.HitTestInvisible or V.Collapsed)
-    self.CanvasPanel_TreasureEmpty:SetVisibility(self.WrapBox_Treasure:GetChildrenCount() == 0
-        and V.HitTestInvisible or V.Collapsed)
-end
-function BPWidget_TreasureBag:CloseBag()
+
+function BPWidget_TreasureBag:CloseMenu()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
     local Manager = UE.IsValid(PC) and PC.YXWidgetMangerComponent
-    if Manager and UE.IsValid(Manager) and Manager:GetWidgetWithName("TreasureBag", false) == self then
-        Manager:CloseUIByName("TreasureBag")
+    if Manager and UE.IsValid(Manager) and Manager:GetWidgetWithName(self.MenuName, false) == self then
+        Manager:CloseUIByName(self.MenuName)
     else
         self:RemoveFromParent()
     end

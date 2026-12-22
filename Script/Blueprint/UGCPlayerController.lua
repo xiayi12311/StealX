@@ -112,6 +112,8 @@ function UGCPlayerController:ReceiveBeginPlay()
                 local Key = tonumber(First == self and Second or First)
                 if Key and Key == UGCGameSystem.GetPlayerKeyByPlayerController(self) then
                     self.bDeathRespawnPending = false
+                    local Machine = self.YXRunningMachineComponent
+                    if UE.IsValid(Machine) then Machine:OnOwnerPawnRespawn() end
                 end
             end)
         -- 背包 V2 组件由 GamePart 在玩家进场时动态创建，早于它发物品必然取不到组件
@@ -427,7 +429,7 @@ end
 
 function UGCPlayerController:GetAvailableServerRPCs()
     return "RPC_RecoverTrap", "RPC_TrapHand", "GM_Function", "RPC_RequestSdfHistory", "RPC_SetStrengthTraining", "C2S_CarryOriginalTreasure",
-        "C2S_RequestTreasurePage", "C2S_CarryTreasure"
+        "C2S_RequestTreasurePage", "C2S_CarryTreasure", "C2S_SellTreasure"
 end
 
 -- 客户端只指定选择，实际生成数据以所属 PlayerState 的存档为准。
@@ -469,6 +471,60 @@ function UGCPlayerController:GetTreasureBagState()
     end
 end
 
+function UGCPlayerController:C2S_SellTreasure(Request, bOriginal, Slot, TypeID, Scale, Hidden)
+    if not UGCGameSystem.IsServer() then return end
+    local State, Key = self:GetTreasureBagState()
+    local function Reject(Reason)
+        ugcprint("[UGCPlayerController] 拒绝出售 PlayerKey=" .. tostring(Key) .. " Slot=" .. tostring(Slot)
+            .. " 原因=" .. Reason)
+        if UE.IsValid(self.YXWidgetMangerComponent) then self.YXWidgetMangerComponent:ShowTipsUI_Server(Reason) end
+    end
+    if not State or State.bSaleBlocked or self:IsTrapped() or type(bOriginal) ~= "boolean"
+        or type(Request) ~= "number" or Request % 1 ~= 0 or Request <= (self.LastSaleRequest or 0)
+        or Request > 2147483647 or type(Slot) ~= "number" or Slot % 1 ~= 0 or Slot < 1 then
+        Reject("当前无法出售")
+        return
+    end
+    self.LastSaleRequest = Request
+    local Bag = State.TreasureBag
+    if bOriginal then Bag = State.OriginalTreasureBag end
+    local Item = Bag and Bag[Slot]
+    if not Item or Item.TypeID ~= TypeID or type(Scale) ~= "number"
+        or not (math.abs(Item.Scale - Scale) < 0.0001) or (not bOriginal and Item.Hidden ~= Hidden) then
+        Reject("背包已变化，请重新选择")
+        return
+    end
+    -- 删除前面的格子会使手持物的格子号失效。
+    local Held = bOriginal and (self.HeldOriginalTreasureSlot or 0) or self.HeldBagTreasure.Slot
+    if Held >= Slot then
+        Reject("请先收回手持物")
+        return
+    end
+    if not bOriginal then
+        local bAvailable, bHeld = self.YX_TreasureComponent:GetBagItemStatus(Item, Key)
+        if not bAvailable or bHeld then
+            Reject("只能出售背包内的宝物")
+            return
+        end
+    end
+    local Index = GameData.GetTreasureIndex(GameData.TreasureTablePath)
+    local Price = GameData.GetTreasureSalePrice(Index and Index.ByType[Item.TypeID], bOriginal)
+    if not Price or not State:SellBagItem(self, bOriginal, Slot, Price) then
+        Reject("出售失败，物品已保留")
+        return
+    end
+    if UE.IsValid(self.YXWidgetMangerComponent) then
+        self.YXWidgetMangerComponent:ShowTipsUI_Server("出售成功，获得 " .. Price .. " 金币")
+    end
+    if not bOriginal then UnrealNetwork.CallUnrealRPC(self, self, "S2C_TreasureSold") end
+end
+
+function UGCPlayerController:S2C_TreasureSold()
+    if UGCGameSystem.IsServer() then return end
+    local View = self.TreasureBagView
+    if UE.IsValid(View) and not View.bOriginalTreasureTab then View:ShowTreasure(true) end
+end
+
 function UGCPlayerController:C2S_RequestTreasurePage(Request, First)
     if not UGCGameSystem.IsServer() then return end
     local State, Key = self:GetTreasureBagState()
@@ -504,13 +560,15 @@ function UGCPlayerController:C2S_RequestTreasurePage(Request, First)
     end
     self.TreasurePageRequest = Request
     self.NextTreasureSlot = Last < #State.TreasureBag and Last + 1 or 0
-    UnrealNetwork.CallUnrealRPC(self, self, "S2C_TreasurePage", Request, First, self.NextTreasureSlot, table.concat(Rows, ";"))
+    -- 首页带回总占用，避免用当前页的物品数或预创建的控件数计算容量。
+    local Used = First == 1 and State:GetTreasureBagUsed() or -1
+    UnrealNetwork.CallUnrealRPC(self, self, "S2C_TreasurePage", Request, First, self.NextTreasureSlot, table.concat(Rows, ";"), Used)
 end
 
-function UGCPlayerController:S2C_TreasurePage(Request, First, NextSlot, Rows)
+function UGCPlayerController:S2C_TreasurePage(Request, First, NextSlot, Rows, Used)
     if UGCGameSystem.IsServer() then return end
     local View = self.TreasureBagView
-    if UE.IsValid(View) then View:ReceiveTreasurePage(Request, First, NextSlot, Rows) end
+    if UE.IsValid(View) then View:ReceiveTreasurePage(Request, First, NextSlot, Rows, Used) end
 end
 
 -- 格子始终取自服务端自己的背包，客户端的描述仅用于拒绝过期选择。

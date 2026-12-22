@@ -1,6 +1,7 @@
 ---@class UGCPlayerState_C:BP_UGCPlayerState_C
 --Edit Below--
 local UGCPlayerState = {}
+local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local Delegate = require("common.Delegate")
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
 
@@ -315,6 +316,38 @@ function UGCPlayerState.PackOriginalTreasures(Items)
     return Saved
 end
 
+-- 金币使用引擎背包，宝物使用玩家存档。仅在足额到账且保存成功后切换背包。
+function UGCPlayerState:SellBagItem(PC, bOriginal, Slot, Price)
+    if not UGCGameSystem.IsServer() then return false end
+    local Items = {}
+    for I, Item in ipairs(bOriginal and self.OriginalTreasureBag or self.TreasureBag) do
+        if I ~= Slot then Items[#Items + 1] = Item end
+    end
+    local Key = bOriginal and OriginalTreasureBagKey or TreasureBagKey
+    local Saved = bOriginal and UGCPlayerState.PackOriginalTreasures(Items)
+        or UGCPlayerState.PackAppraisalItems(Items, false)
+    if not self:IsSingleSaveSizeEnough(Saved) or not self:IsTotalSizeEnough(Key, Saved)
+        or not UGCBackpackSystemV2.CheckInitPersistCompleted(PC) then return false end
+
+    local CoinItemID = 8310002
+    local Added = PC:YXAddItem(CoinItemID, Price) or 0
+    if Added ~= Price or not self:SaveDataByKey(Key, Saved) then
+        if Added > 0 and PC:YXRemoveItem(CoinItemID, Added) ~= Added then
+            self.bSaleBlocked = true
+            ugcprint("[UGCPlayerState] 出售金币回退失败，暂停交易 UID=" .. tostring(self:GetArchiveUID())
+                .. " Slot=" .. Slot .. " Added=" .. Added)
+        end
+        return false
+    end
+    if bOriginal then
+        self.OriginalTreasureBag = Items
+        self:SyncOriginalTreasures()
+    else
+        self.TreasureBag = Items
+    end
+    return true
+end
+
 function UGCPlayerState:LoadOriginalTreasures()
     if not UGCGameSystem.IsServer() then return end
     local Saved = self:GetDataByKey(OriginalTreasureBagKey, {})
@@ -510,6 +543,31 @@ function UGCPlayerState:BeginTreasureAppraisal(Actor, Offset, Duration)
     return true
 end
 
+-- 展台上的成品不占格，背包抱出的物品仍保留原格子。
+function UGCPlayerState:GetTreasureBagUsed()
+    if not UGCGameSystem.IsServer() or not self.TreasureBag then return end
+    local Count = 0
+    for _, Item in ipairs(self.TreasureBag) do
+        if Item.TableID == 0 then Count = Count + 1 end
+    end
+    return Count
+end
+
+function UGCPlayerState:HasTreasureBagSpace(bOriginal)
+    if not UGCGameSystem.IsServer() then return false end
+    if bOriginal then
+        return self.OriginalTreasureBag ~= nil and #self.OriginalTreasureBag < GameData.OriginalTreasureBagCapacity
+    end
+    local Count = self:GetTreasureBagUsed()
+    if not Count then return false end
+    if Count < GameData.TreasureBagCapacity then return true end
+    local PC = UGCGameSystem.GetPlayerControllerByPlayerState(self)
+    if UE.IsValid(PC) and UE.IsValid(PC.YXWidgetMangerComponent) then
+        PC.YXWidgetMangerComponent:ShowTipsUI_Server("宝物背包已满，请先出售或摆放宝物")
+    end
+    return false
+end
+
 -- 展演生成成功后立即入档。即使在点「收入背包」前掉线，重登也只有一件成品。
 function UGCPlayerState:CompleteTreasureAppraisal(Actor, Treasure)
     if not UGCGameSystem.IsServer() then return false end
@@ -521,6 +579,7 @@ function UGCPlayerState:CompleteTreasureAppraisal(Actor, Treasure)
         if Item ~= Entry then Pending[#Pending + 1] = Item end
     end
     if #Pending ~= #self.IncubatingTreasures - 1 then return false end
+    if not self:HasTreasureBagSpace(false) then return false end
     for I, Item in ipairs(self.TreasureBag) do Items[I] = Item end
     local Result = { TypeID = Entry.TypeID, Scale = Entry.Scale, Hidden = Entry.Hidden, TableID = 0 }
     Items[#Items + 1] = Result
@@ -542,6 +601,7 @@ function UGCPlayerState:SaveTreasureDisplay(Entry, TableID)
     for I, Item in ipairs(self.TreasureBag) do
         if Item == Entry then
             if Item.TableID == TableID then return true end
+            if TableID == 0 and not self:HasTreasureBagSpace(false) then return false end
             local Saved = UGCPlayerState.PackAppraisalItems(self.TreasureBag, false)
             Saved[I * 4] = TableID
             if not self:IsSingleSaveSizeEnough(Saved) or not self:IsTotalSizeEnough(TreasureBagKey, Saved)
@@ -559,6 +619,7 @@ function UGCPlayerState:StoreOriginalTreasure(OriginalTreasure)
     if not self.bArchiveInited or not self.OriginalTreasureBag or not UE.IsValid(OriginalTreasure)
         or OriginalTreasure.BagSlot or OriginalTreasure.bStoredInBag or not OriginalTreasure:IsHeld()
         or not OriginalTreasure:IsHeldByKey(UGCGameSystem.GetPlayerKeyByPlayerState(self)) then return false end
+    if not self:HasTreasureBagSpace(true) then return false, "原始宝物背包已满，请先出售或鉴定" end
     local Entry = UGCPlayerState.MakeOriginalTreasure(OriginalTreasure.TypeID, OriginalTreasure.OriginalTreasureScale, OriginalTreasure.Hidden)
     if not Entry or not OriginalTreasure.Config or tonumber(OriginalTreasure.Config.TypeID or OriginalTreasure.Config.ID) ~= Entry.TypeID then
         ugcprint("[UGCPlayerState] 原始宝物数据无效 TypeID=" .. tostring(OriginalTreasure.TypeID)
@@ -575,7 +636,6 @@ function UGCPlayerState:StoreOriginalTreasure(OriginalTreasure)
         ugcprint("[UGCPlayerState] 原始宝物写档失败 PlayerKey=" .. tostring(OriginalTreasure.HolderKey) .. " TypeID=" .. Entry.TypeID)
         return false
     end
-    OriginalTreasure.bStoredInBag = true
     self.OriginalTreasureBag = Items
     self:SyncOriginalTreasures()
     return true

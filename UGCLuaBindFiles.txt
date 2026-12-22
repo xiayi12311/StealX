@@ -95,6 +95,8 @@ Script/UI/BPWidget_TreasureAtlas.lua
 Script/UI/BPWidget_TreasureAtlasItem.lua
 Script/UI/BPWidget_TreasureBag.lua
 Script/UI/BPWidget_TreasureBagItem.lua
+Script/UI/BPWidget_TreasureShop.lua
+Script/UI/BPWidget_TreasureShopItem.lua
 Script/UI/BPWidget_ViewZooming.lua
 Script/UI/EnemyArrow/BP_EnemyArrowComponent.lua
 Script/UI/EnemyArrow/WBP_HTEnemyArrow.lua

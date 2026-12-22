@@ -1752,6 +1752,17 @@ function YXRunningMachineComponent:OnOwnerPawnDead(DeadPawn)
     self:StartNewPawnCheck()
 end
 
+-- 复活可能复用原 Pawn。用 PlayerState 已加载的存档速度及本局最新增量恢复倍率。
+function YXRunningMachineComponent:OnOwnerPawnRespawn()
+    if not UGCGameSystem.IsServer() then return end
+    self:StopNewPawnCheck()
+    self.DeadPawn = nil
+    self:ApplySpeedScale()
+    -- 角色初始化可能比复活消息晚，下一次常驻轮询再应用一次，未读完档时继续等待。
+    self.SpeedWatchPawn = nil
+    self.bAppliedArchiveSpeed = false
+end
+
 --- 取本组件所属玩家的当前 Pawn
 --- 执行端：双端可用
 ---@return UGCPlayerPawn|nil 取不到返回 nil
