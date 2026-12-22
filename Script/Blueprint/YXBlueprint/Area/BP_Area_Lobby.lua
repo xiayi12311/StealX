@@ -38,16 +38,16 @@ function BP_Area_Lobby:TryStoreOriginalTreasure(Pawn, OriginalTreasure)
         return
     end
 
+    local PC = UGCGameSystem.GetPlayerControllerByPlayerState(State)
+    if not UE.IsValid(PC) then return end
     OriginalTreasure.bStoringInBag = true
-    local bSaved = State:StoreOriginalTreasure(OriginalTreasure)
+    local bSaved, Reason = State:StoreOriginalTreasure(OriginalTreasure)
     OriginalTreasure.bStoringInBag = nil
     if bSaved then
-        OriginalTreasure:SetHolderKey(0)
-        UGCActorComponentUtility.DestroyActor(OriginalTreasure)
+        OriginalTreasure:BindStoredOriginalTreasure(PC, #State.OriginalTreasureBag)
     end
-    local PC = UGCGameSystem.GetPlayerControllerByPlayerState(State)
     if UE.IsValid(PC) and UE.IsValid(PC.YXWidgetMangerComponent) then
-        PC.YXWidgetMangerComponent:ShowTipsUI_Server(bSaved and "偷取成功" or "入包失败，原始宝物仍在手中，请重新进入大厅")
+        PC.YXWidgetMangerComponent:ShowTipsUI_Server(bSaved and "偷取成功" or Reason or "入包失败，原始宝物仍在手中，请重新进入大厅")
     end
 end
 

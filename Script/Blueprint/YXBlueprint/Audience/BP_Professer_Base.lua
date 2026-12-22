@@ -229,14 +229,25 @@ function BP_Professer_Base:PlaySpawnEffects()
     end
 end
 
---- 引擎回调：开启 Tick 并立刻按距离摆一次（相机可能晚于 BeginPlay 就绪，Tick 里会持续纠正）
+--- 主机使用 Tick，客户端定时刷新距离和气泡。
 --- 执行端：双端可用
 function BP_Professer_Base:ReceiveBeginPlay()
     BP_Professer_Base.SuperClass.ReceiveBeginPlay(self)
     if not self:HasLocalPlayerOnThisEnd() then
         return
     end
-    UGCActorComponentUtility.SetActorTickEnabled(self, true)
+    if UGCGameSystem.IsServer() then
+        UGCActorComponentUtility.SetActorTickEnabled(self, true)
+    elseif not self.WidgetRefreshTimer then
+        local LastTime = UGCGameSystem.GetTimeSeconds(self)
+        self.WidgetRefreshTimer = UGCTimerUtility.CreateLuaTimer(0.1, function()
+            if not UE.IsValid(self) then return end
+            local Now = UGCGameSystem.GetTimeSeconds(self)
+            self:UpdateWidgetsVisible()
+            self:UpdateBubble(Now - LastTime)
+            LastTime = Now
+        end, true)
+    end
     self.LastBubbleLines = {}
     self.bWidgetsVisible = nil
     self:UpdateWidgetsVisible()
@@ -249,14 +260,15 @@ end
 ---@param DeltaTime number 帧间隔（秒）
 function BP_Professer_Base:ReceiveTick(DeltaTime)
     BP_Professer_Base.SuperClass.ReceiveTick(self, DeltaTime)
-    self:UpdateWidgetsVisible()
-    if not UGCGameSystem.IsServer() then
-        self:UpdateBubble(DeltaTime)
-    end
+    if UGCGameSystem.IsServer() then self:UpdateWidgetsVisible() end
 end
 
 function BP_Professer_Base:ReceiveEndPlay(EndPlayReason)
     if not UGCGameSystem.IsServer() then
+        if self.WidgetRefreshTimer then
+            UGCTimerUtility.RemoveLuaTimer(self.WidgetRefreshTimer)
+            self.WidgetRefreshTimer = nil
+        end
         self:StopBubble()
     end
     BP_Professer_Base.SuperClass.ReceiveEndPlay(self, EndPlayReason)

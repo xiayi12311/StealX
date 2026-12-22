@@ -27,7 +27,10 @@ function YXWidgetMangerComponent:ReceiveBeginPlay()
             TreasureBag = {
                 ClassPath = UGCGameSystem.GetUGCResourcesFullPath("Asset/UI/BPWidget_TreasureBag.BPWidget_TreasureBag_C"),
                 ZOrder = 10000,
-                Tag = "bNotAutoCreate",
+            },
+            Shop = {
+                ClassPath = UGCGameSystem.GetUGCResourcesFullPath("Asset/UI/BPWidget_TreasureShop.BPWidget_TreasureShop_C"),
+                ZOrder = 10000,
             },
             GuardianChaseWarning = {
                 ClassPath = UGCGameSystem.GetUGCResourcesFullPath(

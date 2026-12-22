@@ -4,6 +4,9 @@ local TreasureIndexes = {}
 local SizePools = {}
 local TreasureAssets = {}
 UGCGameData.TreasureTablePath = "Asset/Data/Table/YX_TreasureTable.YX_TreasureTable"
+-- 两个背包各自的格子数，服务端入包校验和客户端预创建统一读取。
+UGCGameData.TreasureBagCapacity = 250
+UGCGameData.OriginalTreasureBagCapacity = 115
 
 -- 兼容编辑器复制引用、完整路径及工程相对路径。
 function UGCGameData.TreasureAssetPath(Path)
@@ -221,6 +224,13 @@ function UGCGameData.PickTreasureEntry(Pool)
         end
     end
     return Pool[Low]
+end
+
+function UGCGameData.GetTreasureSalePrice(Config, bOriginal)
+    local Income = Config and tonumber(Config.CoinsPerSecond)
+    if not Income then return end
+    local Price = Income * (bOriginal and 80 or 100)
+    if Price > 0 and Price <= 2147483647 and Price % 1 == 0 then return Price end
 end
 
 return UGCGameData

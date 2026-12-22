@@ -20,13 +20,24 @@ end
 
 function BPWidget_TreasureBagItem:OpenDetail()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
-    if UE.IsValid(self.Bag) then
+    if self.ItemData and UE.IsValid(self.Bag) then
         self.Bag:ShowDetail(self.ItemData, self.Config, self.BagSlot, self.ItemIcon)
     end
 end
 
+function BPWidget_TreasureBagItem:ClearItem()
+    if UGCGameSystem.IsServer() then return end
+    self.Bag, self.BagSlot, self.Config, self.ItemData, self.ItemIcon = nil, nil, nil, nil, nil
+    self.Button_Item:SetVisibility(ESlateVisibility.Collapsed)
+    self.Image_Icon:SetVisibility(ESlateVisibility.Collapsed)
+    self.Image_NameBar:SetVisibility(ESlateVisibility.Collapsed)
+    self.TextBlock_Name:SetText("")
+end
+
 function BPWidget_TreasureBagItem:SetItem(Data, Config, Bag, BagSlot, Icon)
     if UGCGameSystem.IsServer() then return end
+    self.Button_Item:SetVisibility(ESlateVisibility.Visible)
+    self.Image_NameBar:SetVisibility(ESlateVisibility.HitTestInvisible)
     self.Bag = Bag
     self.BagSlot = BagSlot
     self.Config = Config
