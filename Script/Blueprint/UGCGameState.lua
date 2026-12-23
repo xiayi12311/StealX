@@ -1,5 +1,6 @@
 ---@class UGCGameState_C:BP_UGCGameState_C
 ---@field YX_RPCComponent YX_RPCComponent_C
+---@field YX_DayNightComponent YX_DayNightComponent_C
 ---@field SpecialBlockingVolume TSoftObjectPtr<ABlockingVolume>
 ---@field NumberUnitTable UDataTable
 ---@field NumberDecimalPlaces int32

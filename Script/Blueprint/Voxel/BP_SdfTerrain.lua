@@ -165,13 +165,51 @@ function BP_SdfTerrain:OnSdfPawnEntered(box, pawn, otherComponent, bodyIndex, bF
     end
 end
 
+-- 快照、预测和补页独立到达，重置后只接受同一代的挖掘记录。
+local function PackEdit(terrain, packet)
+    if not packet or not terrain.SdfGeneration then return packet end
+    return "R" .. terrain.SdfGeneration .. "|" .. packet
+end
+
+local function UnpackEdit(packet)
+    if not packet or packet == "" then return 0, nil end
+    local generation, body = string.match(packet, "^R(%d+)|(.*)$")
+    if not generation then return 0, packet end
+    return tonumber(generation), body ~= "" and body or nil
+end
+
+local function ClearSdfWork(self)
+    if self.SdfHitTimer then UGCGameSystem.ClearTimer(self, self.SdfHitTimer) end
+    if self.SdfWorkTimer then UGCGameSystem.ClearTimer(self, self.SdfWorkTimer) end
+    self.SdfHitTimer, self.SdfHitTimerDelegate, self.SdfHitQueue = nil, nil, nil
+    self.SdfWorkTimer, self.SdfWorkTimerDelegate = nil, nil
+end
+
+function BP_SdfTerrain:ResetSdfState(generation)
+    ClearSdfWork(self)
+    self.SdfRuntime = Runtime.Reset(self.SdfRuntime)
+    self.SdfGeneration, self.SdfLoggedSnapshotIndex = generation, 0
+end
+
+function BP_SdfTerrain:ResetAtNight()
+    if not UGCGameSystem.IsServer() then return end
+    local state = self.SdfRuntime
+    if not state or state.acceptedHitCount == 0 then return end
+    self:ResetSdfState((self.SdfGeneration or 0) + 1)
+    self.SdfEditSnapshot = PackEdit(self, "")
+    self.SdfPendingEdit = self.SdfEditSnapshot
+    UnrealNetwork.RepLazyProperty(self, "SdfEditSnapshot")
+    UnrealNetwork.RepLazyProperty(self, "SdfPendingEdit")
+    self:ForceNetUpdate()
+end
+
 function BP_SdfTerrain:GetReplicatedProperties()
     return {"SdfEditSnapshot", "Lazy"}, {"SdfPendingEdit", "Lazy"}
 end
 
 function BP_SdfTerrain:OnRep_SdfEditSnapshot()
-    local snapshot = self.SdfEditSnapshot
-    self.PendingSdfSnapshot = snapshot
+    local generation, snapshot = UnpackEdit(self.SdfEditSnapshot)
+    self.SnapshotGeneration, self.PendingSdfSnapshot = generation, snapshot
     if not Runtime.IsSyncTimingEnabled(self) or not snapshot or snapshot == "" then return end
 
     local receivedAt = Runtime.TimingNow(self)
@@ -187,8 +225,8 @@ function BP_SdfTerrain:OnRep_SdfEditSnapshot()
 end
 
 function BP_SdfTerrain:OnRep_SdfPendingEdit()
-    local pending = self.SdfPendingEdit
-    self.PendingSdfEdit = pending
+    local generation, pending = UnpackEdit(self.SdfPendingEdit)
+    self.PendingGeneration, self.PendingSdfEdit = generation, pending
     if not Runtime.IsSyncTimingEnabled(self) or not pending then return end
 
     local first, records = string.match(pending, "^(%d+)|(.+)$")
@@ -211,7 +249,7 @@ function BP_SdfTerrain:PublishSdfChanges(state)
         packet, earlyFirst = Runtime.BuildSyncTail(state.pendingHits, latest, true)
         state.publishedEarly = latest
         if packet then
-            self.SdfPendingEdit = packet
+            self.SdfPendingEdit = PackEdit(self, packet)
             earlyLast = latest
             UnrealNetwork.RepLazyProperty(self, "SdfPendingEdit")
             bChanged = true
@@ -220,7 +258,9 @@ function BP_SdfTerrain:PublishSdfChanges(state)
     local lastIndex = #state.edits
     local firstIndex
     if (state.published or 0) ~= lastIndex then
-        self.SdfEditSnapshot, firstIndex = Runtime.BuildSyncTail(state.edits, lastIndex, false)
+        local packet
+        packet, firstIndex = Runtime.BuildSyncTail(state.edits, lastIndex, false)
+        self.SdfEditSnapshot = PackEdit(self, packet)
         UnrealNetwork.RepLazyProperty(self, "SdfEditSnapshot")
         state.published = lastIndex
         bChanged = true
@@ -239,12 +279,15 @@ function BP_SdfTerrain:GetSdfHistoryPage(first, offset)
     if packet and Runtime.IsSyncTimingEnabled(self) then
         ugcprint(string.format("[SdfSyncPage] event=server_send first=%d offset=%d bytes=%d", first, offset, #packet))
     end
-    return packet
+    return PackEdit(self, packet)
 end
 
 function BP_SdfTerrain:ReceiveSdfHistoryPage(packet)
     if UGCGameSystem.IsServer() then return end
-    if self.SdfRuntime then Runtime.BufferSnapshot(self.SdfRuntime, packet) end
+    local generation, body = UnpackEdit(packet)
+    if self.SdfRuntime and generation == (self.SdfGeneration or 0) then
+        Runtime.BufferSnapshot(self.SdfRuntime, body)
+    end
 end
 
 -- 缺号时只请求权威前缀的下一页，重连会从当前客户端尚未确认的序号开始。
@@ -265,15 +308,26 @@ end
 
 function BP_SdfTerrain:UpdateSdfTerrain()
     local bIsServer = UGCGameSystem.IsServer()
+    if not bIsServer then
+        if not self.SnapshotGeneration then
+            self.SnapshotGeneration, self.PendingSdfSnapshot = UnpackEdit(self.SdfEditSnapshot)
+        end
+        if not self.PendingGeneration then
+            self.PendingGeneration, self.PendingSdfEdit = UnpackEdit(self.SdfPendingEdit)
+        end
+        local generation = math.max(self.SnapshotGeneration, self.PendingGeneration or 0)
+        if generation > (self.SdfGeneration or 0) then self:ResetSdfState(generation) end
+    end
     local state = self.SdfRuntime
     if not state.bReady then Runtime.BuildInitial(state) end
     -- If a one-shot timer could not be created, keep processing on the terrain update.
     if self.SdfHitQueue and not self.SdfHitTimer then self:ProcessSdfHit(self.SdfHitQueue) end
     local previousApplied = state.applied
     if not bIsServer then
-        Runtime.ApplySnapshot(state, self.PendingSdfSnapshot or self.SdfEditSnapshot)
-        if self.bEnableClientPrediction ~= false then
-            Runtime.ApplyPendingEdit(state, self.PendingSdfEdit or self.SdfPendingEdit)
+        local generation = self.SdfGeneration or 0
+        Runtime.ApplySnapshot(state, self.SnapshotGeneration == generation and self.PendingSdfSnapshot or nil)
+        if self.bEnableClientPrediction ~= false and self.PendingGeneration == generation then
+            Runtime.ApplyPendingEdit(state, self.PendingSdfEdit)
         end
         self:RequestSdfHistory(state)
     end
@@ -489,11 +543,8 @@ function BP_SdfTerrain:ReceiveEndPlay()
     if UE.IsValid(emitter) then emitter:K2_DestroyComponent(emitter) end
     self.SdfDigAreaEmitter = nil
     if self.SdfTimer then UGCGameSystem.ClearTimer(self, self.SdfTimer) end
-    if self.SdfHitTimer then UGCGameSystem.ClearTimer(self, self.SdfHitTimer) end
-    if self.SdfWorkTimer then UGCGameSystem.ClearTimer(self, self.SdfWorkTimer) end
     self.SdfTimer, self.SdfTimerDelegate = nil, nil
-    self.SdfHitTimer, self.SdfHitTimerDelegate, self.SdfHitQueue = nil, nil, nil
-    self.SdfWorkTimer, self.SdfWorkTimerDelegate = nil, nil
+    ClearSdfWork(self)
     local box = self.RopeTriggerBox
     if UGCGameSystem.IsServer() and self.bSdfEntryTriggerBound and UE.IsValid(box) then
         box.OnComponentBeginOverlap:Remove(self.OnSdfPawnEntered,self)

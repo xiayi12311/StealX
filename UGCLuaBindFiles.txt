@@ -3,6 +3,7 @@ Script/Art/Room/professer.lua
 Script/Blueprint/Attributes/UGCAttributeGroup_Base.lua
 Script/Blueprint/Attributes/UGCAttributeGroup_Character.lua
 Script/Blueprint/Attributes/UGCGlobalDamageCalculation.lua
+Script/Blueprint/Component/YX_DayNightComponent.lua
 Script/Blueprint/Component/YX_DisplayTableComponent.lua
 Script/Blueprint/Component/YX_RPCComponent.lua
 Script/Blueprint/Component/YX_TreasureComponent.lua
@@ -41,6 +42,7 @@ Script/Blueprint/WorldGuide/BP_WorldGuideRoute.lua
 Script/Blueprint/YXBlueprint/Area/BP_Area_Base.lua
 Script/Blueprint/YXBlueprint/Area/BP_Area_Field.lua
 Script/Blueprint/YXBlueprint/Area/BP_Area_Lobby.lua
+Script/Blueprint/YXBlueprint/Area/BP_AreaGate.lua
 Script/Blueprint/YXBlueprint/Audience/BP_Professer_Base.lua
 Script/Blueprint/YXBlueprint/Audience/BP_SingleProfessor_Base.lua
 Script/Blueprint/YXBlueprint/DisplayTable/BP_DisplayTable_Base.lua
@@ -51,6 +53,7 @@ Script/Blueprint/YXBlueprint/OriginalTreasure/BP_SpawnOriginalTreasureArea_Base.
 Script/Blueprint/YXBlueprint/RunningMachine/BP_RunningMachine_Base.lua
 Script/Blueprint/YXBlueprint/SpecialCharacter/BP_SpecialCharacter.lua
 Script/Blueprint/YXBlueprint/SpecialCharacter/Test_Visitor.lua
+Script/Blueprint/YXBlueprint/SpecialCharacter/Test_Visitor1.lua
 Script/Blueprint/YXBlueprint/SpecialCharacter/YX_SpecialCharacterBase.lua
 Script/Blueprint/YXBlueprint/SpecialCharacter/YX_VisitorBase.lua
 Script/Blueprint/YXBlueprint/SpecialCharacter/YX_VisitorManager.lua
@@ -81,9 +84,11 @@ Script/Common/YX_Res.lua
 Script/GameAttribute/game_attribute_type.lua
 Script/gamemode/Action_PlayerLeave.lua
 Script/gamemode/Action_SendEvent.lua
+Script/UI/BPWidget_AreaGateCountdown.lua
 Script/UI/BPWidget_AuthenticateProgress.lua
 Script/UI/BPWidget_AuthenticateResult.lua
 Script/UI/BPWidget_CurSpeed.lua
+Script/UI/BPWidget_DayNightCountdown.lua
 Script/UI/BPWidget_FloatText.lua
 Script/UI/BPWidget_InGame.lua
 Script/UI/BPWidget_IteractionButtons.lua
@@ -103,5 +108,6 @@ Script/UI/EnemyArrow/BP_EnemyArrowComponent.lua
 Script/UI/EnemyArrow/WBP_HTEnemyArrow.lua
 Script/UI/RopeGuardianArrow.lua
 Script/UI/YX_GMUI.lua
+Script/YX_StealXConfig.lua
 [AssetRoots]
 ../../../ShadowTrackerExtra/UGCProjects/StealX/Asset|/StealX/Asset

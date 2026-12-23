@@ -480,6 +480,24 @@ function YX_RPCComponent:OnActionGuardTick(PC)
     end
 end
 
+-- S2C：昼夜阶段切换（可靠广播），业务在 GameState 的 YX_DayNightComponent
+function YX_RPCComponent:S2C_DayNightChanged(Phase, PhaseEndTime, bInitialDay)
+    if UGCGameSystem.IsServer() then return end -- 仅客户端执行
+    local GameState = UGCGameSystem.GetGameState()
+    if not UE.IsValid(GameState) or not UE.IsValid(GameState.YX_DayNightComponent) then return end
+    GameState.YX_DayNightComponent:OnPhaseBroadcast(Phase, PhaseEndTime, bInitialDay)
+end
+
+-- C2S：请求当前昼夜阶段（补中途加入）
+function YX_RPCComponent:C2S_RequestPhase(InSenderKey)
+    if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
+    local PC = self:GetSenderPC(InSenderKey)
+    if PC == nil then return end
+    local GameState = UGCGameSystem.GetGameState()
+    if not UE.IsValid(GameState) or not UE.IsValid(GameState.YX_DayNightComponent) then return end
+    GameState.YX_DayNightComponent:OnRequestPhase(PC)
+end
+
 -- C2S 白名单：示例 C2S_Example；迁移的 C2S 在此登记
 function YX_RPCComponent:GetAvailableServerRPCs()
     return
@@ -495,7 +513,8 @@ function YX_RPCComponent:GetAvailableServerRPCs()
     "C2S_SetViewMode",
     "C2S_RopeInput",
     "C2S_StartRunning",
-    "C2S_StopRunning"
+    "C2S_StopRunning",
+    "C2S_RequestPhase"
 end
 
 -- S2C：硬直期间的上绳请求被拒绝，旧角色的回执不能影响新角色。

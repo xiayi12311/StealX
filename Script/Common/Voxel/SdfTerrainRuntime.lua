@@ -23,7 +23,7 @@ local frameEstimateStepMs = 2.5
 local defaultVertexDamage = 1
 
 local defaultStrengthDig = {damageMultiplier = 1, brushMultiplier = 1}
-local syncPacketLimit = 800
+local syncPacketLimit = 800 - 16 -- 预留地形重置代次前缀
 local syncBodyLimit = syncPacketLimit - 64
 
 -- 仅供本模块使用
@@ -105,7 +105,7 @@ function Runtime.Create(actor)
     local state = {actor=actor, grid=grid, componentClass=componentClass, bEnableSdfTiming=false,
         targets={}, collisionComponents={}, initial=Grid.InitialSurfaceChunks(grid), nextInitial=1,
         bIsServer=bIsServer, bUnifiedCollision=actor.bEnableSdfCollisionUnion ~= false,
-        protectedRegions={}, collisionDirty={},
+        protectedRegions={}, collisionDirty={}, changedChunks={},
         scale=scale.X, edits={}, applied=0, fieldApplied=0, pendingGeometry={}, pendingChunks={}, surfaceCache={},
         pendingHits={}, acceptedHitCount=0, cutCount=0, confirmedHitCount=0, predictions={},
         confirmedRecords={}, authorityInbox={}, authorityHead=0,
@@ -330,6 +330,7 @@ end
 
 -- 只细分首次受伤的平面显示网格，碰撞仍用原几何。
 function Runtime.SubmitWoundGeometry(state, chunk, render)
+    state.changedChunks[chunk.key] = chunk
     if render.bNeedsGrid then
         local base, last = Grid.ChunkBounds(state.grid, chunk)
         render.geometry = Surface.BuildInitialChunk(state.grid, base, last, true)
@@ -383,6 +384,7 @@ function Runtime.CreateChunkComponent(state, key, bRenderOnly)
 end
 
 function Runtime.Submit(state, chunk, geometry)
+    if state.grid.edited[chunk.key] then state.changedChunks[chunk.key] = chunk end
     local target = state.targets[chunk.key]
     if not target then
         if #geometry.indices == 0 then return end
@@ -1549,20 +1551,54 @@ function Runtime.IsValidShovelContact(point, normal)
         and (normal.X ~= 0 or normal.Y ~= 0 or normal.Z ~= 0)
 end
 
+local function GetTerrainClass()
+    if not UE.IsValid(terrainClass) then
+        terrainClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(terrainPath))
+    end
+    return terrainClass
+end
+
+function Runtime.GetTerrains()
+    if not UGCGameSystem.IsServer() then return end
+    local Class = GetTerrainClass()
+    if UE.IsValid(Class) then
+        return UGCActorComponentUtility.GetAllActorsOfClass(UGCGameSystem.GetGameState(), Class)
+    end
+end
+
 -- 挥击的阻挡对象是地形本身，交给地形核对本次命中的区块组件。
 function Runtime.TryShovelDig(attacker, shovel, terrain, hit, swing, shovelLevel, profile)
     if not UGCGameSystem.IsServer() then return false end
     if not UE.IsValid(terrain) then return false,"invalid_hit_actor" end
     -- 普通地面没有蓝图脚本，直接读取其自定义方法会触发 LuaExtend_GetProp。
-    if not UE.IsValid(terrainClass) then
-        terrainClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(terrainPath))
-    end
-    if not UE.IsValid(terrainClass) or not UGCObjectUtility.IsA(terrain, terrainClass) then
+    local Class = GetTerrainClass()
+    if not UE.IsValid(Class) or not UGCObjectUtility.IsA(terrain, Class) then
         return false,"hit_other_actor"
     end
     if profile then profile.bHit = terrain.bEnableSdfTiming == true and terrain.bMonitorSdfHit ~= false end
     return terrain:QueueSdfShovelHit(attacker, shovel, hit.Component, hit.ImpactPoint, hit.ImpactNormal,
         swing, shovelLevel, profile)
+end
+
+-- 保留原组件和保护区域，丢弃旧命中、预测和调度队列，只重交已改变的网格与碰撞。
+function Runtime.Reset(old)
+    Runtime.SetTimingEnabled(old, false)
+    local state = Runtime.Create(old.actor)
+    state.targets, state.collisionComponents = old.targets, old.collisionComponents
+    state.protectedRegions, state.brush = old.protectedRegions, old.brush
+    state.meshBinding, state.materials = old.meshBinding, old.materials
+    if old.bReady then
+        state.bReady, state.nextInitial = true, old.nextInitial
+        if state.schedule and old.schedule then
+            state.schedule.frameEstimateSeconds = old.schedule.frameEstimateSeconds
+            state.schedule.extractEstimateSeconds = old.schedule.extractEstimateSeconds
+            state.schedule.submitEstimateSeconds = old.schedule.submitEstimateSeconds
+        end
+    end
+    for _, chunk in pairs(old.changedChunks) do
+        Runtime.Submit(state, chunk, Surface.BuildChunk(state.grid, chunk))
+    end
+    return state
 end
 
 function Runtime.Destroy(state)

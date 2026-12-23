@@ -85,6 +85,7 @@ BP_OriginalTreasure_Base.HolderKey = 0
 BP_OriginalTreasure_Base.IncubateOwnerKey = 0
 -- 鉴定期间固定的世界坐标，空表表示尚未收到服务端落点。
 BP_OriginalTreasure_Base.AppraisalLocation = {}
+BP_OriginalTreasure_Base.DropLocation = {}
 
 -- 生成点 Actor 供引导、死亡和离线回收使用。手摆宝物没有生成点。
 BP_OriginalTreasure_Base.OriginalTreasureSpawnArea = nil
@@ -133,7 +134,9 @@ end
 
 --- 服务端切换状态、客户端初始复制和后续同步共用。
 function BP_OriginalTreasure_Base:RefreshStatePresentation()
-    if not UGCGameSystem.IsServer() then self:ApplyAppraisalLocation() end
+    if not UGCGameSystem.IsServer() then
+        if self:IsFree() then self:QueueDropLocation() else self:ApplyAppraisalLocation() end
+    end
     -- 展演相机和收包交互依赖此 Actor，只隐藏模型，不传播给子组件。
     if UE.IsValid(self.StaticMesh) then
         self.StaticMesh:SetHiddenInGame(self:IsShowcase(), false)
@@ -191,6 +194,10 @@ end
 --- 销毁前停止鉴定和展演，清理持有状态及围观教授。
 --- 执行端：双端可用
 function BP_OriginalTreasure_Base:ReceiveEndPlay()
+    if self.DropLocationTimer then
+        UGCTimerUtility.RemoveLuaTimer(self.DropLocationTimer)
+        self.DropLocationTimer = nil
+    end
     self:StopProgressTimer()
     self:StopIncubateTimer()
     if UGCGameSystem.IsServer() then
@@ -221,7 +228,7 @@ end
 ---@return string 复制属性名列表
 function BP_OriginalTreasure_Base:GetReplicatedProperties()
     return "OriginalTreasureState", "IncubateTime", "HolderKey", "OriginalTreasureAppearanceTypeID", "OriginalTreasureScale",
-        "IncubateOwnerKey", "AppraisalLocation", "ShakeSeq", "bShowcaseActive"
+        "IncubateOwnerKey", "AppraisalLocation", "ShakeSeq", "bShowcaseActive", "DropLocation"
 end
 
 -- ⭐ 表数据 ⭐
@@ -432,6 +439,64 @@ function BP_OriginalTreasure_Base:ApplyAppraisalLocation()
     self:K2_SetActorLocation(Vector.New(Pos.X, Pos.Y, Pos.Z), false, nil, true)
 end
 
+function BP_OriginalTreasure_Base:SyncDropLocation()
+    if not UGCGameSystem.IsServer() then return end
+    local Pos = UGCActorComponentUtility.GetActorLocation(self)
+    if not Pos then return end
+    -- 连续回到同一生成点时，坐标相同也要通知客户端解除附着。
+    self.DropSequence = (self.DropSequence or 0) + 1
+    self.DropLocation = { X = Pos.X, Y = Pos.Y, Z = Pos.Z, Seq = self.DropSequence }
+end
+
+-- 同帧的落点、持有者和状态回调只安排一次，等本帧附着同步结束后再处理。
+function BP_OriginalTreasure_Base:QueueDropLocation()
+    if UGCGameSystem.IsServer() then return end
+    if self.DropLocationTimer or not self:IsFree() or self.HolderKey ~= 0 then return end
+    local Pos = self.DropLocation
+    if not Pos or not Pos.Seq or Pos.Seq == self.AppliedDropSequence then return end
+    self.DropLocationTimer = UGCTimerUtility.CreateLuaTimer(-1, function()
+        if not UE.IsValid(self) then return end
+        self.DropLocationTimer = nil
+        self:ApplyDropLocation()
+    end, false)
+end
+
+function BP_OriginalTreasure_Base:ApplyDropLocation()
+    if UGCGameSystem.IsServer() then return end
+    if not self:IsFree() or self.HolderKey ~= 0 then return end
+    local Pos = self.DropLocation
+    if not Pos or not Pos.Seq or Pos.Seq == self.AppliedDropSequence then return end
+    if not Pos.X or not Pos.Y or not Pos.Z then return end
+    local Root = UGCActorComponentUtility.GetRootComponent(self)
+    if not UE.IsValid(Root) then return end
+    local Parent = Root:GetAttachParent()
+    local Before = UGCActorComponentUtility.GetActorLocation(self)
+    if UE.IsValid(Parent) then
+        -- UGCActorComponentUtility.DetachFromParent 仅服务端生效。
+        local Keep = EDetachmentRule.KeepWorld
+        Root:K2_DetachFromComponent(Keep, Keep, Keep, false)
+        if UE.IsValid(Root:GetAttachParent()) then
+            ugcprint("[OriginalTreasureDrop] detach failed seq=" .. tostring(Pos.Seq))
+            return
+        end
+    end
+    local Moved = self:K2_SetActorLocation(Vector.New(Pos.X, Pos.Y, Pos.Z), false, nil, true)
+    local Actual = UGCActorComponentUtility.GetActorLocation(self)
+    if not Actual then return end
+    local MeshPos = UE.IsValid(self.StaticMesh) and self.StaticMesh:K2_GetComponentLocation()
+    local function XYZ(V)
+        return V and string.format("(%.2f,%.2f,%.2f)", V.X, V.Y, V.Z) or "nil"
+    end
+    ugcprint(string.format("[OriginalTreasureDrop] seq=%s parent=%s->%s before=%s target=%s actual=%s mesh=%s",
+        tostring(Pos.Seq), tostring(Parent), tostring(Root:GetAttachParent()), XYZ(Before), XYZ(Pos), XYZ(Actual), XYZ(MeshPos)))
+    if Moved and not UE.IsValid(Root:GetAttachParent()) then self.AppliedDropSequence = Pos.Seq end
+end
+
+function BP_OriginalTreasure_Base:OnRep_DropLocation()
+    if UGCGameSystem.IsServer() then return end
+    self:QueueDropLocation()
+end
+
 function BP_OriginalTreasure_Base:OnRep_AppraisalLocation()
     if UGCGameSystem.IsServer() then return end
     self:ApplyAppraisalLocation()
@@ -461,6 +526,7 @@ function BP_OriginalTreasure_Base:OnRep_HolderKey()
     local New = tonumber(self.HolderKey) or 0
     local Prev = tonumber(self.LastHolderKey) or 0
     self.LastHolderKey = New
+    if New == 0 then self:QueueDropLocation() end
     if New > 0 then self:ApplyOriginalTreasureScale() end
     self:NotifyHolderKeyChanged(New, Prev)
 end
@@ -668,6 +734,7 @@ function BP_OriginalTreasure_Base:PickUpByPawn(Pawn)
     -- 关卡手摆的原始宝物没有生成点，查不到落点时退回上一次拾取位置。
     self.LastPickupLocation = OldPos
     self:ApplyOriginalTreasureScale()
+    self.DropLocation = {}
     self:SetHolderKey(HolderKey)
     self:SetState(self.STATE_HELD)
     NewGuide.Notify("originalTreasure",self,HolderKey)
@@ -852,6 +919,7 @@ function BP_OriginalTreasure_Base:DropByPawn(Pawn, bForAppraisal, DropOrigin, Ro
     if not bForAppraisal and (not DropOrigin or bSettleByArea) then
         self:SettleDroppedOriginalTreasure()
     end
+    if not bForAppraisal then self:SyncDropLocation() end
     NewGuide.Notify(bForAppraisal and "lost" or "originalTreasure",self,bForAppraisal and self.OriginalTreasureSpawnArea or nil)
     return true
 end
@@ -903,6 +971,7 @@ function BP_OriginalTreasure_Base:ReleaseInPlace()
 
     -- 落点结算：同区域回生成点，跨区域留原地
     self:SettleDroppedOriginalTreasure()
+    self:SyncDropLocation()
     NewGuide.Notify("originalTreasure",self)
 end
 

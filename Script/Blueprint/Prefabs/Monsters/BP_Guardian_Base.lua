@@ -289,6 +289,21 @@ function BP_Guardian_Base:ResetToHome()
     self:ClearChaseTarget()
 end
 
+-- 夜间直接满足行为树待机脱战条件，不走寻路和返程绳分支。
+function BP_Guardian_Base:ReturnToSleepAtNight()
+    if not UGCGameSystem.IsServer() then return end
+    if self:IsSdfRopeDead() or not self.HomeLocation then return end
+    self:ClearSdfRopeRise()
+    self:AbortSdfReturnRope("night")
+    local Controller = self:GetController()
+    if UE.IsValid(Controller) then Controller:StopMovement() end
+    if UE.IsValid(self.CharacterMovement) then self.CharacterMovement:StopMovementImmediately() end
+    self.bReturnHomeGiveUp = false
+    self:ResetToHome()
+    if self.HomeRotation then UGCActorComponentUtility.SetActorRotation(self, self.HomeRotation) end
+    self:RefreshSpecialVolumeIgnore()
+end
+
 -- 胶囊整体在体积薄板下方才算陷入，留 20 容差避免贴着底面被误判。
 function BP_Guardian_Base:IsBelowSpecialVolume()
     local game = UGCGameSystem.GetGameState()

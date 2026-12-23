@@ -32,6 +32,11 @@ function YXWidgetMangerComponent:ReceiveBeginPlay()
                 ClassPath = UGCGameSystem.GetUGCResourcesFullPath("Asset/UI/BPWidget_TreasureShop.BPWidget_TreasureShop_C"),
                 ZOrder = 10000,
             },
+            DayNightCountdown = {
+                Res = "DayNightCountdown",
+                ZOrder = 10005,
+                Visibility = ESlateVisibility.HitTestInvisible,
+            },
             GuardianChaseWarning = {
                 ClassPath = UGCGameSystem.GetUGCResourcesFullPath(
                     "Asset/UI/BPWidget_GuardianChaseWarning.BPWidget_GuardianChaseWarning_C"),
