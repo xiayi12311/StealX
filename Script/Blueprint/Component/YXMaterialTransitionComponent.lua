@@ -7,29 +7,70 @@ local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local MaterialPath = "Asset/Art/Room/Materials/Dissolve/MI_Dissolve_inst.MI_Dissolve_inst"
 local Visible, Hidden = -0.10, 1.36
 
+function Transition:ApplyDirectMaterial(Material)
+    if UGCGameSystem.IsServer() then return false end
+    local Owner = self:GetOwner()
+    if not UE.IsValid(Owner) or not UE.IsValid(Owner.StaticMesh) then return false end
+    self:Reset()
+    local Mesh = Owner.StaticMesh
+    self.DirectMesh, self.OriginalMaterial = Mesh, Mesh:GetMaterial(0)
+    self.DirectMaterial = Material
+    Mesh:SetMaterial(0, Material)
+    return true
+end
+
 function Transition:PlayByID(MaterialID)
     if UGCGameSystem.IsServer() then return end
+    local Row = GameData.GetTreasureTrait(MaterialID)
+    local Direct = GameData.GetDirectMaterial(Row)
+    if Direct then return self:ApplyDirectMaterial(Direct) end
     self:Reset()
     if MaterialID == 0 then return end
-    local Config = GameData.GetTreasureTrait(MaterialID)
-    local Texture = GameData.GetTraitTexture(Config)
-    if not Texture or not Config.Duration or Config.Duration <= 0
+    self:PlayConfig(Row, MaterialID)
+end
+
+-- 成品变异传入独立表行；天然词条仍使用自己的时长、停留和循环配置。
+function Transition:PlayMutation(Row)
+    if UGCGameSystem.IsServer() then return false end
+    local Direct = GameData.GetDirectMaterial(Row)
+    if Direct then return self:ApplyDirectMaterial(Direct) end
+    if not GameData.GetTraitTextures(Row) then return false end
+    self:Reset()
+    self:PlayConfig(Row, Row.MutationID, true)
+    return UE.IsValid(self.Overlay)
+end
+
+function Transition:PlayConfig(Config, MaterialID, bMutation)
+    if UGCGameSystem.IsServer() then return end
+    local BaseColor, Normal, RMA = GameData.GetTraitTextures(Config)
+    if not BaseColor or not Config.Duration or Config.Duration < 0
         or not Config.HoldTime or Config.HoldTime < 0 then
         ugcprint("[YXMaterialTransitionComponent] invalid config id=" .. tostring(MaterialID))
         return
     end
     self.Config = Config
-    self.BaseTexture = Texture
-    self:Play(Config.bLoop)
+    if bMutation then
+        self.OverridePath = GameData.TreasureAssetPath(Config.OverrideMaterial)
+    end
+    self.BaseTexture = BaseColor
+    self.NormalTexture = Normal
+    self.RMATexture = RMA
+    self:Play(self.Config.bLoop == true)
 end
 
 function Transition:CreateOverlay()
     if UGCGameSystem.IsServer() then return end
-    local Material = GameData.LoadTreasureAsset(UGCGameSystem.GetUGCResourcesFullPath(MaterialPath))
+    local Material = GameData.LoadTreasureAsset(self.OverridePath or UGCGameSystem.GetUGCResourcesFullPath(MaterialPath))
     if not UE.IsValid(Material) then return end
     local Overlay = KismetMaterialLibrary.CreateDynamicMaterialInstance(self, Material)
     if not UE.IsValid(Overlay) then return end
     Overlay:SetTextureParameterValue("BaseColor_1", self.BaseTexture)
+    if UE.IsValid(self.NormalTexture) then
+        Overlay:SetTextureParameterValue("Normal_1", self.NormalTexture)
+    end
+    if UE.IsValid(self.RMATexture) then
+        Overlay:SetTextureParameterValue("RMA_1", self.RMATexture)
+    end
     Overlay:SetScalarParameterValue("Dissolve", Hidden)
     return Overlay
 end
@@ -81,8 +122,16 @@ end
 function Transition:Reset()
     if UGCGameSystem.IsServer() then return end
     self:ReleaseOverlay()
+    local Mesh = self.DirectMesh
+    if UE.IsValid(Mesh) and Mesh:GetMaterial(0) == self.DirectMaterial then
+        Mesh:SetMaterial(0, self.OriginalMaterial)
+    end
+    self.DirectMesh, self.DirectMaterial, self.OriginalMaterial = nil, nil, nil
     self.Config = nil
+    self.OverridePath = nil
     self.BaseTexture = nil
+    self.NormalTexture = nil
+    self.RMATexture = nil
 end
 
 function Transition:Prepare()
@@ -129,14 +178,21 @@ function Transition:StartTransition(bReverse, bLoop)
     if not self:Prepare() then return end
     local Duration = self.Config.Duration
     local Half = Duration + self.Config.HoldTime
+    -- 瞬切时直接到达目标。只有配置了停留时间的循环才需要继续切换。
     local Start = self.Progress or (bReverse and 1 or 0)
-    local StartTime = UGCGameSystem.GetTimeSeconds(self)
+    if Duration == 0 then Start = bReverse and 0 or 1 end
     self:ApplyProgress(Start)
+    if Duration == 0 and (not bLoop or Half == 0) then return end
+    local StartTime = UGCGameSystem.GetTimeSeconds(self)
     self.Timer, self.TimerDelegate = UGCGameSystem.SetTimer(self, function()
         if not UE.IsValid(self) then return end
         if not UE.IsValid(self.TargetMesh) or not UE.IsValid(self.Overlay)
             or self.TargetMesh:GetOverlayMaterial() ~= self.Overlay then
             self:Reset()
+            return
+        end
+        if Duration == 0 then
+            self:ApplyProgress(1 - self.Progress)
             return
         end
         local Elapsed = UGCGameSystem.GetTimeSeconds(self) - StartTime
@@ -149,7 +205,7 @@ function Transition:StartTransition(bReverse, bLoop)
         end
         local Progress = Offset / Duration
         self:ApplyProgress(bReverse and 1 - Progress or Progress)
-    end, 1 / 30, true)
+    end, Duration == 0 and Half or 1 / 30, true)
 end
 
 function Transition:Play(bLoop)

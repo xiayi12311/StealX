@@ -120,13 +120,30 @@ function BPWidget_TreasureBag:OnOpen()
     self.OriginalTreasureBagChanged = PC:GetOriginalTreasureBagChanged()
     self.OriginalTreasureBagChanged:Add(self.RefreshOriginalTreasureBag, self)
     self:RefreshOriginalTreasureBag(PC.OriginalTreasureBag)
-    self:ShowOriginalTreasure()
+    self.MutationSelection = PC.PendingMutationSelection
+    PC.PendingMutationSelection = nil
+    if self.MutationSelection then
+        self.NormalTitle = self.TextBlock_Title:GetText()
+        self.TextBlock_Title:SetText(self.MutationSelection.Row.MutationName .. " · 选择宝物")
+        self.Button_OriginalTreasure:SetIsEnabled(false)
+        self.Button_Shop:SetIsEnabled(false)
+        self:ShowTreasure(true)
+    else
+        self:ShowOriginalTreasure()
+    end
     self:RefreshActionButtons()
     self.TrapHoldChanged = PC:GetTrapHoldChanged()
     self.TrapHoldChanged:Add(self.RefreshActionButtons, self)
 end
 function BPWidget_TreasureBag:OnClose()
     if UGCGameSystem.IsServer() then return end
+    if self.MutationSelection then
+        self.MutationSelection = nil
+        self.TextBlock_Title:SetText(self.NormalTitle)
+        self.NormalTitle = nil
+        self.Button_OriginalTreasure:SetIsEnabled(true)
+        self.Button_Shop:SetIsEnabled(true)
+    end
     self:HideDetail()
     local PC = UGCGameSystem.GetLocalPlayerController()
     if UE.IsValid(PC) and PC.TreasureBagView == self then PC.TreasureBagView = nil end
@@ -180,7 +197,7 @@ function BPWidget_TreasureBag:RefreshActionButtons()
     local bCanUse = UE.IsValid(PC) and not PC:IsTrapped()
     local Visibility = bCanUse and ESlateVisibility.Visible or ESlateVisibility.Collapsed
     self.Button_Carry:SetVisibility(Visibility)
-    self.Button_Return:SetVisibility(Visibility)
+    self.Button_Return:SetVisibility(self.MutationSelection and ESlateVisibility.Collapsed or Visibility)
 end
 function BPWidget_TreasureBag:ShowDetail(Data, Config, Position, Icon)
     if UGCGameSystem.IsServer() then return end
@@ -201,6 +218,14 @@ end
 function BPWidget_TreasureBag:RefreshSelection()
     if UGCGameSystem.IsServer() then return end
     local Position, Data, Held = self.Selection.Position, self.Selection.Data, self.Selection.Held
+    if self.MutationSelection then
+        local Row = self.MutationSelection.Row
+        local NextMask, Reason = GameData.NextMutationMask(Data.MutationMask or 0, Row)
+        self.Button_Carry:SetIsEnabled(Position ~= nil and NextMask ~= nil)
+        self.TextBlock_Carry:SetText("确认变异")
+        self.TextBlock_DetailScale:SetText(Reason or string.format("%s %.0f%%，无论成败消耗1枚", Row.MutationName, Row.Probability * 100))
+        return
+    end
     local bHeld = Position ~= nil and Held == Position
     self.Button_Carry:SetIsEnabled(Position ~= nil and not bHeld)
     self.Button_Return:SetIsEnabled(Held > 0)
@@ -209,7 +234,7 @@ function BPWidget_TreasureBag:RefreshSelection()
     if Position then
         local Amount = Data.IncomeText
         if not self.bOriginalTreasureTab then
-            local Rate = GameData.TreasureIncome(self.Selection.Config, Data.Scale, Data.TraitMask)
+            local Rate = GameData.TreasureIncome(self.Selection.Config, Data.Scale, Data.TraitMask, Data.MutationMask)
             Amount = GameData.FormatTreasureIncome(Rate)
         end
         Info = Amount and ("+" .. Amount .. " 金币/秒") or "收益暂不可用"
@@ -219,7 +244,18 @@ end
 function BPWidget_TreasureBag:CarrySelected()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local Choice = self.Selection
-    if not Choice or not Choice.Position or Choice.Position == Choice.Held then return end
+    if not Choice or not Choice.Position then return end
+    if self.MutationSelection then
+        if self.bOriginalTreasureTab or self.PendingTreasure then return end
+        local PC = UGCGameSystem.GetLocalPlayerController()
+        if not UE.IsValid(PC) then return end
+        local Data, Serial = Choice.Data, self.MutationSelection.Serial
+        self:CloseMenu()
+        UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_ConfirmMutation", Serial, Choice.Position, Data.TypeID,
+            Data.Scale, GameData.TreasureVariant(Data), Data.MutationMask or 0)
+        return
+    end
+    if Choice.Position == Choice.Held then return end
     self:RequestCarry(Choice.Position, Choice.Data, false)
 end
 -- 无论正在查看哪个格子，收回按钮始终操作当前手持的那件。
@@ -247,7 +283,7 @@ function BPWidget_TreasureBag:RequestCarry(Position, Data, bReturn)
     if self.bOriginalTreasureTab then
         UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CarryOriginalTreasure", Position, Data.TypeID, Data.Scale, bReturn)
     else
-        UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CarryTreasure", Position, Data.TypeID, Data.Scale, GameData.TreasureVariant(Data), bReturn)
+        UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CarryTreasure", Position, Data.TypeID, Data.Scale, GameData.TreasureVariant(Data), bReturn, Data.MutationMask or 0)
     end
     self:CloseMenu()
 end
@@ -288,10 +324,10 @@ function BPWidget_TreasureBag:ReceiveTreasurePage(Request, First, NextSlot, Rows
     Pending.NextSlot = NextSlot
     Pending.LastProgress = UGCGameSystem.GetTimeSeconds(PC)
     for Row in string.gmatch(Rows or "", "[^;]+") do
-        local Slot, TypeID, Scale, Variant, Held = string.match(Row, "^(%d+),(%d+),([^,]+),(%d+),([01])$")
+        local Slot, TypeID, Scale, Variant, MutationMask, Held = string.match(Row, "^(%d+),(%d+),([^,]+),(%d+),(%d+),([01])$")
         local Hidden, TraitMask = GameData.DecodeTreasureVariant(Variant)
         if Slot then
-            local Data = { TypeID = tonumber(TypeID), Scale = tonumber(Scale), Hidden = Hidden, TraitMask = TraitMask }
+            local Data = { TypeID = tonumber(TypeID), Scale = tonumber(Scale), Hidden = Hidden, TraitMask = TraitMask, MutationMask = tonumber(MutationMask) }
             if Held == "1" then
                 Pending.HeldSlot, Pending.HeldData = tonumber(Slot), Data
             end
@@ -351,7 +387,7 @@ end
 
 function BPWidget_TreasureBag.SameRow(A, B)
     return A ~= nil and B ~= nil and A.BagSlot == B.BagSlot and A.TypeID == B.TypeID
-        and A.Scale == B.Scale and A.Hidden == B.Hidden and A.TraitMask == B.TraitMask and A.IncomeText == B.IncomeText
+        and A.Scale == B.Scale and A.Hidden == B.Hidden and A.TraitMask == B.TraitMask and A.MutationMask == B.MutationMask and A.IncomeText == B.IncomeText
 end
 
 -- 只对显示行排序，BagSlot 始终保留服务端存档下标。

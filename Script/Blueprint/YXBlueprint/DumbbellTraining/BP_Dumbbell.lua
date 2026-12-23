@@ -51,7 +51,7 @@ function BP_Dumbbell:ClearTrainingVisual()
     if UE.IsValid(self.BarModel) then self.BarModel:SetVisibility(false, false) end
 end
 
--- 仅供本模块使用。收起只更新最后一轮，不重启动画或重复挂接。
+-- 仅供本模块使用。收起只同步停止状态，客户端按当前姿势决定何时播放收尾。
 function BP_Dumbbell:RefreshTraining()
     if UGCGameSystem.IsServer() then return end
     local Key, Serial, Start, Rate, Last = string.match(self.TrainingData or "", "^(%d+),(%d+),([%d%.]+),([%d%.]+),(%-?%d+)$")
@@ -62,7 +62,7 @@ function BP_Dumbbell:RefreshTraining()
     end
     local Data = self.HolderData
     if Data and Start < Data.Start then return end
-    self.HolderData = {Key = Key, Serial = Serial, Start = Start, Rate = Rate, StopAfter = Last >= 0 and Last or nil}
+    self.HolderData = {Key = Key, Serial = Serial, Start = Start, Rate = Rate, bStopping = Last >= 0}
     self:UpdateHolder()
     if not self.VisualTimer then
         self.VisualTimer = UGCTimerUtility.CreateLuaTimer(0.033, function()

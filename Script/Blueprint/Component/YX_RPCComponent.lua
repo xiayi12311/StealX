@@ -525,7 +525,7 @@ function YX_RPCComponent:RPC_RopeEntryRejected(Pawn, Serial, Request)
     if UE.IsValid(Climbing) then Climbing:RetryRejectedEntry(Serial, Request) end
 end
 
--- C2S：上绳、更新纵向速度比例与横向转身、主动脱离。发送者始终在最后。
+-- C2S：上绳、更新升降方向与悬停转身、主动脱离。发送者始终在最后。
 function YX_RPCComponent:C2S_RopeInput(action, serial, attempt, input, turn, senderKey)
     if not UGCGameSystem.IsServer() then return end
     local pc = self:GetSenderPC(senderKey)

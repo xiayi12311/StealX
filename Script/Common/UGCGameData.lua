@@ -43,24 +43,34 @@ function UGCGameData.GetTreasureTrait(ID)
     return ByID and ByID[ID]
 end
 
--- 表字段 BaseColor_1 在 PIE 的 TableDataStruct 中映射为 BaseColor。
-function UGCGameData.GetTraitTexture(Row)
+-- TableDataStruct 可能省略字段末尾的 _1。仅基础色必填，其他贴图留空时沿用材质模板。
+function UGCGameData.GetTraitTextures(Row)
     if UGCGameSystem.IsServer() then return end
     if not Row then return end
-    local Texture = Row.BaseColor_1 or Row.BaseColor
-    if UE.IsValid(Texture) then return Texture end
+    local BaseColor = Row.BaseColor_1 or Row.BaseColor
+    if not UE.IsValid(BaseColor) then return end
+    local Normal = Row.Normal_1 or Row.Normal
+    local RMA = Row.RMA_1 or Row.RMA
+    return BaseColor, Normal, RMA
 end
 
--- 只在客户端应用外观时查贴图，避免名称和收益缓存固化资源未就绪时的结果。
--- 每个网格只有一个叠加槽，多个贴图词条按 MaterialID 大者优先。
-function UGCGameData.GetTraitOverlayID(Mask)
+-- 使用随表加载的材质对象。未加载的软引用在 TableDataStruct 中会读成 nil。
+function UGCGameData.GetDirectMaterial(Row)
+    if UGCGameSystem.IsServer() then return end
+    local Material = Row and Row.Material
+    if UE.IsValid(Material) then return Material end
+end
+
+-- 直接材质与溶解共用天然词条的优先级，MaterialID 大者优先。
+function UGCGameData.GetTraitMaterial(Mask)
     if UGCGameSystem.IsServer() then return end
     if not Mask or Mask == 0 or not UGCGameData.LoadTreasureTraits() then return 0 end
     for Index = #TraitOrder, 1, -1 do
         local ID = TraitOrder[Index]
         local Row = Traits[ID]
-        if math.floor(Mask / Row.Key) % 2 == 1 and UGCGameData.GetTraitTexture(Row) then
-            return ID
+        if math.floor(Mask / Row.Key) % 2 == 1 then
+            local Direct = UGCGameData.GetDirectMaterial(Row)
+            if Direct or UGCGameData.GetTraitTextures(Row) then return ID, Direct end
         end
     end
     return 0
@@ -86,7 +96,7 @@ function UGCGameData.RollTreasureTraits()
     return Mask
 end
 
--- 同一组合共用名称、收益和表现。旋转独立叠加，单个 Tint1 优先彩虹、黄金、白银。
+-- 同一组合共用名称和收益。旋转和彩虹独立于溶解叠加层。
 function UGCGameData.GetTreasureTraits(Mask)
     Mask = Mask or 0
     if TraitSets[Mask] then return TraitSets[Mask] end
@@ -101,8 +111,8 @@ function UGCGameData.GetTreasureTraits(Mask)
             Ratio = Ratio + tonumber(Row.IncomeRatio)
             if ID == UGCGameData.SpinTraitID then
                 Set.bSpin = true
-            elseif ID <= UGCGameData.RainbowTraitID then
-                Set.ColorTrait = Row
+            elseif ID == UGCGameData.RainbowTraitID then
+                Set.bRainbow = true
             end
         end
     end
@@ -113,17 +123,82 @@ function UGCGameData.GetTreasureTraits(Mask)
     return Set
 end
 
-function UGCGameData.TreasureDisplayName(Config, Data)
-    local Set = UGCGameData.GetTreasureTraits(Data.TraitMask)
-    if not Set or Set.Prefix == "" then return Config.Name end
-    return Set.Prefix .. tostring(Config.Name)
+-- 后天变异单独编码，最低位也可使用。天然 Variant 的读写不经过这里。
+local MutationTablePath = "Asset/Data/Table/YX_MutationTable.YX_MutationTable"
+local MutationIndex
+local MutationSets = { [0] = { Rows = {}, Prefix = "", Ratio = 1 } }
+local MutationLimit = 3
+
+function UGCGameData.GetMutationIndex()
+    if MutationIndex then return MutationIndex end
+    local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(MutationTablePath))
+    if not Rows then return end
+    local Index = { ByID = {}, ByItem = {}, Ordered = {} }
+    local Keys = {}
+    for _, Row in pairs(Rows) do
+        local ID, Key, ItemID = Row.MutationID, Row.Key, Row.ItemID
+        local N = Key
+        while N and N > 1 and N % 2 == 0 do N = N / 2 end
+        if not ID or ID <= 0 or not ItemID or ItemID <= 0 or N ~= 1 or Keys[Key]
+            or Index.ByID[ID] or Index.ByItem[ItemID] or Row.Probability < 0 or Row.Probability > 1
+            or Row.IncomeRatio <= 0 then
+            ugcprint("[UGCGameData] 变异配置冲突或无效 ID=" .. tostring(ID) .. " Key=" .. tostring(Key))
+            return
+        end
+        Keys[Key], Index.ByID[ID], Index.ByItem[ItemID] = true, Row, Row
+        Index.Ordered[#Index.Ordered + 1] = Row
+    end
+    if #Index.Ordered == 0 then return end
+    table.sort(Index.Ordered, function(A, B)
+        if A.Priority == B.Priority then return A.MutationID < B.MutationID end
+        return A.Priority > B.Priority
+    end)
+    MutationIndex = Index
+    return Index
 end
 
-function UGCGameData.TreasureIncome(Config, Scale, Mask)
+function UGCGameData.GetMutations(Mask)
+    Mask = Mask or 0
+    if MutationSets[Mask] then return MutationSets[Mask] end
+    if type(Mask) ~= "number" or Mask < 0 or Mask % 1 ~= 0 then return end
+    local Index = UGCGameData.GetMutationIndex()
+    if not Index then return end
+    local Result = { Rows = {}, Ratio = 0 }
+    local Names, Sum = {}, 0
+    for _, Row in ipairs(Index.Ordered) do
+        if math.floor(Mask / Row.Key) % 2 == 1 then
+            Sum = Sum + Row.Key
+            Result.Rows[#Result.Rows + 1] = Row
+            Result.Ratio = Result.Ratio + Row.IncomeRatio
+            Names[#Names + 1] = tostring(Row.MutationName)
+        end
+    end
+    if Sum ~= Mask or #Names > MutationLimit then return end
+    Result.Prefix = table.concat(Names, "·") .. "·"
+    MutationSets[Mask] = Result
+    return Result
+end
+
+function UGCGameData.NextMutationMask(Mask, Row)
+    local Current = UGCGameData.GetMutations(Mask)
+    if not Current or not Row then return nil, "变异数据无效" end
+    if math.floor(Mask / Row.Key) % 2 == 1 then return nil, "已拥有该变异" end
+    if #Current.Rows >= MutationLimit then return nil, "最多拥有三个后天变异" end
+    return Mask + Row.Key
+end
+
+function UGCGameData.TreasureDisplayName(Config, Data)
+    local Set = UGCGameData.GetTreasureTraits(Data.TraitMask)
+    local Mutations = UGCGameData.GetMutations(Data.MutationMask)
+    return (Mutations and Mutations.Prefix or "") .. (Set and Set.Prefix or "") .. tostring(Config.Name)
+end
+
+function UGCGameData.TreasureIncome(Config, Scale, Mask, MutationMask)
     local Set = UGCGameData.GetTreasureTraits(Mask)
-    if not Set then return 0 end
+    local Mutations = UGCGameData.GetMutations(MutationMask)
+    if not Set or not Mutations then return 0 end
     local Size = Scale <= 5 and Scale ^ 1.85 or 19.6379 * (Scale / 5) ^ 1.2
-    return (tonumber(Config.CoinsPerSecond) or 0) * Size * Set.Ratio
+    return math.ceil((tonumber(Config.CoinsPerSecond) or 0) * Size * Set.Ratio * Mutations.Ratio)
 end
 
 function UGCGameData.FormatTreasureIncome(Rate)
@@ -399,8 +474,8 @@ end
 function UGCGameData.GetTreasureSalePrice(Config, bOriginal)
     local Income = Config and tonumber(Config.CoinsPerSecond)
     if not Income then return end
-    local Price = Income * (bOriginal and 80 or 100)
-    if Price > 0 and Price <= 2147483647 and Price % 1 == 0 then return Price end
+    local Price = math.ceil(Income * (bOriginal and 80 or 100))
+    if Price > 0 and Price <= 2147483647 then return Price end
 end
 
 return UGCGameData

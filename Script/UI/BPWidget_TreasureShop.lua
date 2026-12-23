@@ -176,12 +176,12 @@ function BPWidget_TreasureShop:ReceiveTreasurePage(Request, First, NextSlot, Row
     Pending.NextSlot = NextSlot
     Pending.LastProgress = UGCGameSystem.GetTimeSeconds(PC)
     for Row in string.gmatch(Rows or "", "[^;]+") do
-        local Slot, TypeID, Scale, Variant, Held = string.match(Row, "^(%d+),(%d+),([^,]+),(%d+),([01])$")
+        local Slot, TypeID, Scale, Variant, MutationMask, Held = string.match(Row, "^(%d+),(%d+),([^,]+),(%d+),(%d+),([01])$")
         local Hidden, TraitMask = GameData.DecodeTreasureVariant(Variant)
         if Slot then
             if Held == "1" then Pending.HeldSlot = tonumber(Slot) end
             Pending.Rows[#Pending.Rows + 1] = {
-                BagSlot = tonumber(Slot), TypeID = tonumber(TypeID), Scale = tonumber(Scale), Hidden = Hidden, TraitMask = TraitMask,
+                BagSlot = tonumber(Slot), TypeID = tonumber(TypeID), Scale = tonumber(Scale), Hidden = Hidden, TraitMask = TraitMask, MutationMask = tonumber(MutationMask),
             }
         end
     end
@@ -225,7 +225,7 @@ end
 
 function BPWidget_TreasureShop.SameRow(A, B)
     return A ~= nil and B ~= nil and A.BagSlot == B.BagSlot and A.TypeID == B.TypeID
-        and A.Scale == B.Scale and A.Hidden == B.Hidden and A.TraitMask == B.TraitMask
+        and A.Scale == B.Scale and A.Hidden == B.Hidden and A.TraitMask == B.TraitMask and A.MutationMask == B.MutationMask
 end
 
 -- 两个页签分别复用格子。只有列表增长超过历史最大长度时才创建新控件。
@@ -344,7 +344,7 @@ function BPWidget_TreasureShop:SellSelected()
     self:HideDetail()
     PC.SaleRequest = (PC.SaleRequest or 0) + 1
     UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_SellTreasure", PC.SaleRequest, self.bOriginalTreasureTab,
-        Choice.Position, Choice.Data.TypeID, Choice.Data.Scale, self.bOriginalTreasureTab and 0 or GameData.TreasureVariant(Choice.Data))
+        Choice.Position, Choice.Data.TypeID, Choice.Data.Scale, self.bOriginalTreasureTab and 0 or GameData.TreasureVariant(Choice.Data), Choice.Data.MutationMask or 0)
 end
 
 return BPWidget_TreasureShop

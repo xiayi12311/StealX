@@ -37,7 +37,8 @@ local OriginalTreasureBagKey = "OriginalTreasureBag"
 -- }
 local IncubatingKey = "IncubatingTreasures"
 
--- 3. 已鉴定宝物，每件 4 项。TableID 为 0 时重登收进背包，手持期间也存 0。
+-- 3. 已鉴定宝物，无变异时沿用每件 4 项。有变异时首项 -1，每件追加第 5 项 MutationMask。
+-- TableID 为 0 时重登收进背包，手持期间也存 0。
 -- TableID 为正数时，在玩家当前基地的 DisplayTables 中按展台编号匹配，不使用数组下标。
 -- TreasureBag = {
 --     -- TypeID, Scale, Variant, TableID
@@ -392,8 +393,16 @@ function UGCPlayerState:LoadOriginalTreasures()
 end
 
 -- 字段顺序及示例见文件顶部 IncubatingKey 和 TreasureBagKey。
-function UGCPlayerState.PackAppraisalItems(Items, bIncubating, FinishOverrides)
+function UGCPlayerState.PackAppraisalItems(Items, bIncubating, FinishOverrides, Target, NewMask)
     local Saved = {}
+    if not bIncubating then
+        for _, Item in ipairs(Items) do
+            if (Item == Target and NewMask or Item.MutationMask or 0) ~= 0 then
+                Saved[1] = -1
+                break
+            end
+        end
+    end
     for _, Item in ipairs(Items) do
         local N = #Saved
         Saved[N + 1], Saved[N + 2], Saved[N + 3] = Item.TypeID, Item.Scale, GameData.TreasureVariant(Item)
@@ -402,6 +411,7 @@ function UGCPlayerState.PackAppraisalItems(Items, bIncubating, FinishOverrides)
             Saved[N + 5], Saved[N + 6], Saved[N + 7] = Item.X, Item.Y, Item.Z
         else
             Saved[N + 4] = Item.TableID
+            if Saved[1] == -1 then Saved[N + 5] = Item == Target and NewMask or Item.MutationMask or 0 end
         end
     end
     return Saved
@@ -442,10 +452,12 @@ function UGCPlayerState.UnpackAppraisalItems(Saved, bIncubating)
         Values[I] = Value
         Count = Count + 1
     end
-    local Width = bIncubating and 7 or 4
-    if Count % Width ~= 0 then return end
+    local bWithMutations = not bIncubating and tonumber(Values[1]) == -1
+    local Width = bIncubating and 7 or (bWithMutations and 5 or 4)
+    local Start = bWithMutations and 2 or 1
+    if (Count - Start + 1) % Width ~= 0 then return end
     local Items = {}
-    for I = 1, Count, Width do
+    for I = Start, Count, Width do
         local Item = UGCPlayerState.MakeOriginalTreasure(Values[I], Values[I + 1], Values[I + 2])
         if not Item then return end
         if bIncubating then
@@ -457,6 +469,11 @@ function UGCPlayerState.UnpackAppraisalItems(Saved, bIncubating)
             Item.FinishAt = Values[I + 3]
             Item.X, Item.Y, Item.Z = Values[I + 4], Values[I + 5], Values[I + 6]
         else
+            Item.MutationMask = 0
+            if bWithMutations then
+                Item.MutationMask = tonumber(Values[I + 4])
+                if not Item.MutationMask or not GameData.GetMutations(Item.MutationMask) then return end
+            end
             Item.TableID = tonumber(Values[I + 3])
             if not Item.TableID or Item.TableID < 0 or Item.TableID % 1 ~= 0 then return end
         end
@@ -583,7 +600,7 @@ function UGCPlayerState:AddAppraisedTreasure(Entry, Pending)
     if not Pending or not self:HasTreasureBagSpace(false) then return end
     local Items = {}
     for I, Item in ipairs(self.TreasureBag) do Items[I] = Item end
-    local Result = { TypeID = Entry.TypeID, Scale = Entry.Scale, Hidden = Entry.Hidden, TraitMask = Entry.TraitMask or 0, TableID = 0 }
+    local Result = { TypeID = Entry.TypeID, Scale = Entry.Scale, Hidden = Entry.Hidden, TraitMask = Entry.TraitMask or 0, MutationMask = 0, TableID = 0 }
     Items[#Items + 1] = Result
     local Atlas = UGCPlayerState.BuildTreasureAtlas(self.TreasureAtlas, { Result })
     if not self:SaveAppraisalTransfer(Pending, TreasureBagKey, UGCPlayerState.PackAppraisalItems(Items, false), Atlas) then return end
@@ -613,6 +630,45 @@ function UGCPlayerState:CompleteTreasureAppraisal(Actor, Treasure)
     return true
 end
 
+-- 仅服务端调用。先生成候选存档并检查容量，落盘前不改内存中的宝物。
+function UGCPlayerState:ApplyTreasureMutation(PC, Item, Row, bGM)
+    if not UGCGameSystem.IsServer() then return end
+    if not self.bArchiveInited or self.bMutationBusy or self.bMutationBlocked
+        or not UE.IsValid(PC) or UGCGameSystem.GetPlayerStateByPlayerController(PC) ~= self
+        or not Item or not Row or Item.TableID ~= 0 then return "当前无法变异" end
+    if bGM and not UGCGameSystem.IsEnableGM(PC) then return "缺少 GM 权限" end
+    local NewMask, Reason = GameData.NextMutationMask(Item.MutationMask or 0, Row)
+    if not NewMask then return Reason end
+    local Saved = UGCPlayerState.PackAppraisalItems(self.TreasureBag, false, nil, Item, NewMask)
+    if not self:IsSingleSaveSizeEnough(Saved) or not self:IsTotalSizeEnough(TreasureBagKey, Saved) then
+        return "存档空间不足，未消耗道具"
+    end
+    self.bMutationBusy = true
+    if not bGM then
+        if not UGCBackpackSystemV2.CheckInitPersistCompleted(PC)
+            or (UGCBackpackSystemV2.GetItemCountV2(PC, Row.ItemID) or 0) < 1
+            or PC:YXRemoveItem(Row.ItemID, 1) ~= 1 then
+            self.bMutationBusy = nil
+            return "变异石不足或扣除失败"
+        end
+        if Row.Probability < 1 and UGCMathUtility.RandomFloat() >= Row.Probability then
+            self.bMutationBusy = nil
+            return Row.MutationName .. "变异失败，消耗一枚变异石，原属性保留"
+        end
+    end
+    local bSaved = self:SaveDataByKey(TreasureBagKey, Saved)
+    if bSaved then
+        Item.MutationMask = NewMask
+    elseif not bGM and PC:YXAddItem(Row.ItemID, 1) ~= 1 then
+        self.bMutationBlocked = true
+        ugcprint("[UGCPlayerState] 变异石返还失败 UID=" .. tostring(self:GetArchiveUID()) .. " ItemID=" .. Row.ItemID)
+    end
+    self.bMutationBusy = nil
+    if self.bMutationBlocked then return "存档和返还失败，已暂停变异，请联系管理员" end
+    if not bSaved then return "变异未保存，未消耗道具" end
+    return Row.MutationName .. "变异成功", true
+end
+
 function UGCPlayerState:SaveTreasureDisplay(Entry, TableID)
     if not UGCGameSystem.IsServer() then return false end
     if not self.TreasureBag or not Entry then return false end
@@ -623,7 +679,8 @@ function UGCPlayerState:SaveTreasureDisplay(Entry, TableID)
                 and not self:HasTreasureBagSpace(false) then return false end
             if Item.TableID == TableID then return true end
             local Saved = UGCPlayerState.PackAppraisalItems(self.TreasureBag, false)
-            Saved[I * 4] = TableID
+            local Offset = Saved[1] == -1 and I * 5 or I * 4
+            Saved[Offset] = TableID
             if not self:IsSingleSaveSizeEnough(Saved) or not self:IsTotalSizeEnough(TreasureBagKey, Saved)
                 or not self:SaveDataByKey(TreasureBagKey, Saved) then return false end
             Item.TableID = TableID

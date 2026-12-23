@@ -1,4 +1,5 @@
 ---@class BP_Treasure_Base_C:AActor
+---@field YXMutationComponent YXMutationComponent_C
 ---@field YXMaterialTransitionComponent YXMaterialTransitionComponent_C
 ---@field AnimSpin UActorSequenceComponent
 ---@field ParticleSystem_3 UParticleSystemComponent
@@ -142,14 +143,15 @@ function BP_Treasure_Base:GetAvailableServerRPCs()
     return
 end
 
-function BP_Treasure_Base:SetTreasureAppearance(TypeID, Hidden, TraitMask)
+function BP_Treasure_Base:SetTreasureAppearance(TypeID, Hidden, TraitMask, MutationMask)
     if not UGCGameSystem.IsServer() then return end
-    self.TreasureAppearance = { TypeID = TypeID, Hidden = Hidden, TraitMask = TraitMask or 0, Income = self.CoinsPerSecond }
+    self.TreasureAppearance = { TypeID = TypeID, Hidden = Hidden, TraitMask = TraitMask or 0, MutationMask = MutationMask or 0, Income = self.CoinsPerSecond }
     self:ApplyTreasureAppearance()
 end
 
 function BP_Treasure_Base:StopTreasureTrait()
     if UGCGameSystem.IsServer() then return end
+    if UE.IsValid(self.YXMutationComponent) then self.YXMutationComponent:ClearEffects() end
     if UE.IsValid(self.YXMaterialTransitionComponent) then self.YXMaterialTransitionComponent:Reset() end
     if self.bSpinPlaying then
         self.bSpinPlaying = false
@@ -161,13 +163,23 @@ function BP_Treasure_Base:StopTreasureTrait()
     end
 end
 
-function BP_Treasure_Base:ApplyTreasureTrait(TraitMask)
+function BP_Treasure_Base:ApplyTreasureTrait(TraitMask, MutationMask)
     if UGCGameSystem.IsServer() then return end
     local Set = GameData.GetTreasureTraits(TraitMask)
     if not Set then return end
-    local OverlayID = GameData.GetTraitOverlayID(TraitMask)
-    if OverlayID > 0 and UE.IsValid(self.YXMaterialTransitionComponent) then
-        self.YXMaterialTransitionComponent:PlayByID(OverlayID)
+    local bMutationMaterial = false
+    if MutationMask and MutationMask > 0 and UE.IsValid(self.YXMutationComponent) then
+        bMutationMaterial = self.YXMutationComponent:ApplyEffects(MutationMask)
+    end
+    local Transition = self.YXMaterialTransitionComponent
+    local bDirectMaterial = false
+    if not bMutationMaterial and UE.IsValid(Transition) then
+        local ID, Direct = GameData.GetTraitMaterial(TraitMask)
+        if Direct then
+            bDirectMaterial = Transition:ApplyDirectMaterial(Direct)
+        elseif ID > 0 then
+            Transition:PlayByID(ID)
+        end
     end
     if Set.bSpin then
         local Spin = self.AnimSpin
@@ -178,16 +190,10 @@ function BP_Treasure_Base:ApplyTreasureTrait(TraitMask)
             ugcprint("[BP_Treasure_Base] AnimSpin 组件或播放接口不可用 TraitMask=" .. tostring(TraitMask))
         end
     end
-    local Trait = Set.ColorTrait
-    if not Trait then return end
+    if bMutationMaterial or bDirectMaterial or not Set.bRainbow then return end
     local Material = self.StaticMesh:CreateDynamicMaterialInstance(0, nil)
     if not UE.IsValid(Material) then
-        ugcprint("[BP_Treasure_Base] 动态材质创建失败 TraitID=" .. tostring(Trait.MaterialID))
-        return
-    end
-    if Trait.MaterialID ~= GameData.RainbowTraitID then
-        local Tint = Trait.Tint1
-        Material:SetVectorParameterValue("Tint1", KismetMathLibrary.MakeColor(Tint.X, Tint.Y, Tint.Z, 1))
+        ugcprint("[BP_Treasure_Base] 彩虹动态材质创建失败 TraitMask=" .. tostring(TraitMask))
         return
     end
 
@@ -216,7 +222,7 @@ function BP_Treasure_Base:ApplyTreasureAppearance()
     if not UGCGameSystem.IsServer() then self:StopTreasureTrait() end
     local Mesh = GameData.ApplyTreasureAppearance(self.StaticMesh, Config, false, Data.Hidden)
     if UGCGameSystem.IsServer() then return end
-    if Mesh then self:ApplyTreasureTrait(Data.TraitMask) end
+    if Mesh then self:ApplyTreasureTrait(Data.TraitMask, Data.MutationMask) end
 end
 
 function BP_Treasure_Base:OnRep_TreasureAppearance()
@@ -487,7 +493,7 @@ function BP_Treasure_Base:BindHeldBagTreasure(Key)
         if Item == Entry then
             self.BagHolderController = PC
             PC.HeldBagTreasureActor = self
-            PC.HeldBagTreasure = { Slot = Slot, TypeID = Item.TypeID, Scale = Item.Scale, Variant = GameData.TreasureVariant(Item) }
+            PC.HeldBagTreasure = { Slot = Slot, TypeID = Item.TypeID, Scale = Item.Scale, Variant = GameData.TreasureVariant(Item), MutationMask = Item.MutationMask or 0 }
             return
         end
     end

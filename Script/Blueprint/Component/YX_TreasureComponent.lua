@@ -80,9 +80,9 @@ function YX_TreasureComponent:SpawnArchivedTreasure(State, Item, Location)
         { Roll = 0, Pitch = 0, Yaw = 0 }, Vector.New(Item.Scale, Item.Scale, Item.Scale), nil)
     if not UE.IsValid(Actor) then return nil end
     Actor.OwnerKey = UGCGameSystem.GetPlayerKeyByPlayerState(State)
-    Actor.CoinsPerSecond = GameData.TreasureIncome(Config, Item.Scale, Item.TraitMask)
+    Actor.CoinsPerSecond = GameData.TreasureIncome(Config, Item.Scale, Item.TraitMask, Item.MutationMask)
     Actor:SetTreasureScale(Item.Scale)
-    Actor:SetTreasureAppearance(Item.TypeID, Item.Hidden, Item.TraitMask)
+    Actor:SetTreasureAppearance(Item.TypeID, Item.Hidden, Item.TraitMask, Item.MutationMask)
     Actor.ArchiveEntry = Item
     Actor.ArchiveState = State
     return Actor

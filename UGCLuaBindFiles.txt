@@ -10,6 +10,7 @@ Script/Blueprint/Component/YX_TreasureComponent.lua
 Script/Blueprint/Component/YXDumbbellTrainingComponent.lua
 Script/Blueprint/Component/YXFloatTextComponent.lua
 Script/Blueprint/Component/YXMaterialTransitionComponent.lua
+Script/Blueprint/Component/YXMutationComponent.lua
 Script/Blueprint/Component/YXOriginalTreasureComponent.lua
 Script/Blueprint/Component/YXRopeClimbingComponent.lua
 Script/Blueprint/Component/YXRunningMachineComponent.lua
@@ -20,6 +21,15 @@ Script/Blueprint/MainWidget.lua
 Script/Blueprint/Prefabs/Items/aktest.lua
 Script/Blueprint/Prefabs/Items/Coin.lua
 Script/Blueprint/Prefabs/Items/DumbbellItem.lua
+Script/Blueprint/Prefabs/Items/MutationItem1.lua
+Script/Blueprint/Prefabs/Items/MutationItem2.lua
+Script/Blueprint/Prefabs/Items/MutationItem3.lua
+Script/Blueprint/Prefabs/Items/MutationItem4.lua
+Script/Blueprint/Prefabs/Items/MutationItem5.lua
+Script/Blueprint/Prefabs/Items/MutationItem6.lua
+Script/Blueprint/Prefabs/Items/MutationItem7.lua
+Script/Blueprint/Prefabs/Items/MutationItem8.lua
+Script/Blueprint/Prefabs/Items/MutationItem9.lua
 Script/Blueprint/Prefabs/Items/TrapItem.lua
 Script/Blueprint/Prefabs/MeleeWeapons/SdfCrowbar.lua
 Script/Blueprint/Prefabs/Monsters/BP_GenericMonster_Base.lua
