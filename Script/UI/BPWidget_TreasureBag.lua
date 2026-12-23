@@ -29,6 +29,7 @@
 ---@field ScrollBox_Treasure UScrollBox
 ---@field TextBlock_Capacity UTextBlock
 ---@field TextBlock_Carry UTextBlock
+---@field Button_QuickBar UButton
 ---@field TextBlock_DetailMissing UTextBlock
 ---@field TextBlock_DetailName UTextBlock
 ---@field TextBlock_DetailScale UTextBlock
@@ -108,6 +109,7 @@ end
 
 function BPWidget_TreasureBag:BindActions()
     if UGCGameSystem.IsServer() then return end
+    self.Button_QuickBar.OnClicked:Add(self.PinSelection, self)
     self.Button_Carry.OnClicked:Add(self.CarrySelected, self)
     self.Button_Return.OnClicked:Add(self.ReturnHeld, self)
 end
@@ -116,6 +118,9 @@ function BPWidget_TreasureBag:OnOpen()
     local PC = UGCGameSystem.GetLocalPlayerController()
     if not UE.IsValid(PC) then return end
     self:OnClose()
+    local Component = PC.YXQuickBarComponent
+    self.QuickBarView = UE.IsValid(Component) and Component.View or nil
+    if UE.IsValid(self.QuickBarView) then self.QuickBarView:OnBagVisibility(self) end
     if not self.bSlotsReady then self:PreloadItemClass() end
     self.OriginalTreasureBagChanged = PC:GetOriginalTreasureBagChanged()
     self.OriginalTreasureBagChanged:Add(self.RefreshOriginalTreasureBag, self)
@@ -150,6 +155,8 @@ function BPWidget_TreasureBag:OnClose()
         self.Button_Shop:SetIsEnabled(true)
     end
     self:HideDetail()
+    if UE.IsValid(self.QuickBarView) then self.QuickBarView:OnBagVisibility(nil, self.bQuickCarryAction) end
+    self.QuickBarView, self.bQuickCarryAction = nil, nil
     local PC = UGCGameSystem.GetLocalPlayerController()
     if UE.IsValid(PC) and PC.TreasureBagView == self then PC.TreasureBagView = nil end
     self.PendingTreasure = nil
@@ -167,7 +174,7 @@ function BPWidget_TreasureBag:RefreshOriginalTreasureBag(Items)
     if self.bOriginalTreasureTab then self:HideDetail() end
     local Rows = {}
     for Slot, Item in ipairs(Items or {}) do
-        Rows[#Rows + 1] = { BagSlot = Slot, TypeID = tonumber(Item.TypeID), Scale = Item.Scale, IncomeText = Item.IncomeText }
+        Rows[#Rows + 1] = { BagSlot = Slot, TypeID = tonumber(Item.TypeID), Scale = Item.Scale, IncomeText = Item.IncomeText, QuickRevision = Item.QuickRevision }
     end
     self.OriginalRows = Rows
     if self.bOriginalTreasureTab then self:RefreshCapacity() end
@@ -187,6 +194,7 @@ end
 
 function BPWidget_TreasureBag:UnbindActions()
     if UGCGameSystem.IsServer() then return end
+    self.Button_QuickBar.OnClicked:Remove(self.PinSelection, self)
     self.Button_Carry.OnClicked:Remove(self.CarrySelected, self)
     self.Button_Return.OnClicked:Remove(self.ReturnHeld, self)
 end
@@ -203,6 +211,7 @@ function BPWidget_TreasureBag:RefreshActionButtons()
     local Visibility = bCanUse and ESlateVisibility.Visible or ESlateVisibility.Collapsed
     self.Button_Carry:SetVisibility(Visibility)
     self.Button_Return:SetVisibility(self.MutationSelection and ESlateVisibility.Collapsed or Visibility)
+    self.Button_QuickBar:SetVisibility(self.MutationSelection and ESlateVisibility.Collapsed or ESlateVisibility.Visible)
 end
 function BPWidget_TreasureBag:ShowDetail(Data, Config, Position, Icon)
     if UGCGameSystem.IsServer() then return end
@@ -236,6 +245,7 @@ function BPWidget_TreasureBag:RefreshSelection()
     local bHeld = Position ~= nil and Held == Position
     self.Button_Carry:SetIsEnabled(Position ~= nil and not bHeld)
     self.Button_Return:SetIsEnabled(Held > 0)
+    self.Button_QuickBar:SetIsEnabled(Position ~= nil and UE.IsValid(self.QuickBarView))
     self.TextBlock_Carry:SetText(bHeld and "已抱起" or "抱起")
     local Info = "该物品暂不可抱起"
     if Position then
@@ -248,6 +258,14 @@ function BPWidget_TreasureBag:RefreshSelection()
     end
     self.TextBlock_DetailScale:SetText(Info)
 end
+function BPWidget_TreasureBag:PinSelection()
+    if UGCGameSystem.IsServer() or self.MutationSelection then return end
+    local Choice, PC = self.Selection, UGCGameSystem.GetLocalPlayerController()
+    if not Choice or not Choice.Position or not UE.IsValid(PC) or not UE.IsValid(PC.YXQuickBarComponent) then return end
+    if not UE.IsValid(self.QuickBarView) then return end
+    PC.YXQuickBarComponent:AddTreasure(self.bOriginalTreasureTab, Choice.Data)
+end
+
 function BPWidget_TreasureBag:CarrySelected()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local Choice = self.Selection
@@ -285,6 +303,7 @@ function BPWidget_TreasureBag:RequestCarry(Position, Data, bReturn)
     if UGCGameSystem.IsServer() then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
     if not UE.IsValid(PC) or PC:IsTrapped() then return end
+    self.bQuickCarryAction = true
     self:HideDetail()
     if self.bOriginalTreasureTab then
         UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CarryOriginalTreasure", Position, Data.TypeID, Data.Scale, bReturn)
@@ -320,7 +339,7 @@ function BPWidget_TreasureBag:ShowTreasure(bForceRefresh)
 end
 
 -- 分页期间不改动已显示的格子、容量和手持状态。关闭或发起新请求后丢弃旧响应。
-function BPWidget_TreasureBag:ReceiveTreasurePage(Request, First, NextSlot, Rows, Used)
+function BPWidget_TreasureBag:ReceiveTreasurePage(Request, First, NextSlot, Rows, Used, QuickRevision)
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local Pending = self.PendingTreasure
     if not Pending or Pending.Request ~= Request or Pending.NextSlot ~= First then return end
@@ -337,7 +356,7 @@ function BPWidget_TreasureBag:ReceiveTreasurePage(Request, First, NextSlot, Rows
             if Held == "1" then
                 Pending.HeldSlot, Pending.HeldData = tonumber(Slot), Data
             end
-            Data.BagSlot = tonumber(Slot)
+            Data.BagSlot, Data.QuickRevision = tonumber(Slot), QuickRevision
             Pending.Rows[#Pending.Rows + 1] = Data
         end
     end
@@ -394,7 +413,8 @@ end
 
 function BPWidget_TreasureBag.SameRow(A, B)
     return A ~= nil and B ~= nil and A.BagSlot == B.BagSlot and A.TypeID == B.TypeID
-        and A.Scale == B.Scale and A.Hidden == B.Hidden and A.TraitMask == B.TraitMask and A.MutationMask == B.MutationMask and A.IncomeText == B.IncomeText
+        and A.QuickRevision == B.QuickRevision and A.Scale == B.Scale and A.Hidden == B.Hidden and A.TraitMask == B.TraitMask
+        and A.MutationMask == B.MutationMask and A.IncomeText == B.IncomeText
 end
 
 -- 只对显示行排序，BagSlot 始终保留服务端存档下标。

@@ -10,7 +10,21 @@
 local BPWidget_InGame = { bInitDoOnce = false } 
 
 function BPWidget_InGame:Construct()
-	self:LuaInit();
+    if UGCGameSystem.IsServer() then return end
+    self:LuaInit()
+    if not UE.IsValid(self.QuickBar) then
+        local Path = UGCGameSystem.GetUGCResourcesFullPath("Asset/UI/BPWidget_QuickBar.BPWidget_QuickBar_C")
+        local Class = UE.LoadClass(Path)
+        if not UE.IsValid(Class) then return end
+        local Widget = UserWidget.NewWidgetObjectBP(UGCGameSystem.GetLocalPlayerController(), Class)
+        if not UE.IsValid(Widget) then return end
+        local Slot = self.CanvasPanel_Widgets:AddChildToCanvas(Widget)
+        Slot:SetAnchors({Minimum=Vector2D.New(0,0), Maximum=Vector2D.New(1,1)})
+        Slot:SetOffsets({Left=0, Top=0, Right=0, Bottom=0})
+        Slot:SetZOrder(6)
+        Widget:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
+        self.QuickBar = Widget
+    end
 	
 end
 
@@ -20,6 +34,8 @@ function BPWidget_InGame:Destruct()
     if UGCGameSystem.IsServer() or not self.bInitDoOnce then return end
     self.Button_TreasureBag.OnClicked:Remove(self.Button_TreasureBag_OnClicked, self)
     self.Button_TreasureAtlas.OnClicked:Remove(self.OpenAtlas, self)
+    if UE.IsValid(self.QuickBar) then self.QuickBar:RemoveFromParent() end
+    self.QuickBar = nil
     self.bInitDoOnce = false
 end
 

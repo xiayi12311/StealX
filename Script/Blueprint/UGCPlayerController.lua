@@ -8,6 +8,7 @@
 ---@field YXRunningMachineComponent YXRunningMachineComponent_C
 --Edit Below--
 local UGCPlayerController = {}
+UGCPlayerController.QuickBarSnapshot = ""
 UGCPlayerController.HeldOriginalTreasureSlot = 0
 -- 成品背包按页读取，快捷收回只需同步本人手持的这一格。
 UGCPlayerController.HeldBagTreasure = { Slot = 0 }
@@ -224,7 +225,24 @@ end
 
 function UGCPlayerController:GetReplicatedProperties()
     return "GuardianArrowState", "bGuardianChaseWarning", "NewPlayerGuideState", "WorldGuidePrivateCompleted",
-        "OriginalTreasureBag", "HeldOriginalTreasureSlot", "HeldBagTreasure", "TreasureAtlas"
+        "OriginalTreasureBag", "HeldOriginalTreasureSlot", "HeldBagTreasure", "TreasureAtlas", "QuickBarSnapshot"
+end
+
+function UGCPlayerController:GetQuickBarChanged()
+    if UGCGameSystem.IsServer() then return end
+    if not self.QuickBarChanged then self.QuickBarChanged = Delegate.New() end
+    return self.QuickBarChanged
+end
+
+function UGCPlayerController:OnRep_QuickBarSnapshot()
+    if UGCGameSystem.IsServer() then return end
+    self:GetQuickBarChanged():Broadcast(self.QuickBarSnapshot)
+end
+
+-- C2S 仅操作本人的快捷栏，由服务端组件校验引用和存档。
+function UGCPlayerController:RPC_QuickBar(Action, Serial, Payload)
+    if not UGCGameSystem.IsServer() then return end
+    if UE.IsValid(self.YXQuickBarComponent) then self.YXQuickBarComponent:HandleRequest(Action, Serial, Payload) end
 end
 
 function UGCPlayerController:GetTreasureAtlasChanged()
@@ -441,7 +459,7 @@ function UGCPlayerController:RPC_TrapHold(pawn,bLock,x,y,z)
 end
 
 function UGCPlayerController:GetAvailableServerRPCs()
-    return "RPC_RecoverTrap", "RPC_TrapHand", "GM_Function", "RPC_RequestSdfHistory", "RPC_SetStrengthTraining", "C2S_CarryOriginalTreasure",
+    return "RPC_QuickBar", "RPC_RecoverTrap", "RPC_TrapHand", "GM_Function", "RPC_RequestSdfHistory", "RPC_SetStrengthTraining", "C2S_CarryOriginalTreasure",
         "C2S_RequestTreasurePage", "C2S_CarryTreasure", "C2S_SellTreasure", "C2S_ConfirmMutation"
 end
 
@@ -685,13 +703,13 @@ function UGCPlayerController:C2S_RequestTreasurePage(Request, First, MutationSer
     self.NextTreasureSlot = Last < #Items and Last + 1 or 0
     -- 首页带回总占用，避免用当前页的物品数或预创建的控件数计算容量。
     local Used = First == 1 and (Targets and #Targets or State:GetTreasureBagUsed()) or -1
-    UnrealNetwork.CallUnrealRPC(self, self, "S2C_TreasurePage", Request, First, self.NextTreasureSlot, table.concat(Rows, ";"), Used)
+    UnrealNetwork.CallUnrealRPC(self, self, "S2C_TreasurePage", Request, First, self.NextTreasureSlot, table.concat(Rows, ";"), Used, State.QuickRevision)
 end
 
-function UGCPlayerController:S2C_TreasurePage(Request, First, NextSlot, Rows, Used)
+function UGCPlayerController:S2C_TreasurePage(Request, First, NextSlot, Rows, Used, QuickRevision)
     if UGCGameSystem.IsServer() then return end
     local View = self.TreasureBagView
-    if UE.IsValid(View) then View:ReceiveTreasurePage(Request, First, NextSlot, Rows, Used) end
+    if UE.IsValid(View) then View:ReceiveTreasurePage(Request, First, NextSlot, Rows, Used, QuickRevision) end
 end
 
 -- 格子始终取自服务端自己的背包，客户端的描述仅用于拒绝过期选择。
@@ -880,10 +898,13 @@ function UGCPlayerController:AddStarterBackpackItem()
     if not UGCGameSystem.IsServer() then return end
     self:EnsureDumbbell()
     if UE.IsValid(self.YXTrapComponent) then self.YXTrapComponent:EnsureInventory() end
-    if self.bStarterItemGranted then return end
-    self.bStarterItemGranted = true
-    local Added = UGCBackpackSystemV2.AddItemV2(self, 8310001, 1)
-    ugcprint("[YXBackpack] 初始物品发放结果=" .. tostring(Added))
+    if not self.bStarterItemGranted then
+        self.bStarterItemGranted = true
+        local Added = UGCBackpackSystemV2.AddItemV2(self, 8310001, 1)
+        ugcprint("[YXBackpack] 初始物品发放结果=" .. tostring(Added))
+    end
+    self.bQuickInventoryReady = true
+    if UE.IsValid(self.YXQuickBarComponent) then self.YXQuickBarComponent:RefreshInventory() end
 end
 
 function UGCPlayerController:GrantGMTreasure(InData, bOriginal)
@@ -1051,6 +1072,8 @@ function UGCPlayerController:ParseCommand(InString)
         
         -- 剩余部分作为参数，用逗号连接
         if #parts > 1 then
+            -- 面板速度和力量通过字符串传输，避免 GM 输入丢失精度。
+            local bKeepText = command == "setpanelspeed" or command == "addstrength" or command == "setstrength"
             for i = 2, #parts do
                 -- 自动类型转换函数
                 local function autoConvertType(value)
@@ -1073,8 +1096,7 @@ function UGCPlayerController:ParseCommand(InString)
                 end
                 
                 -- 对每个参数进行自动类型转换
-                -- 面板速度可能远超 number 的有效位数，原文一路传到服务端。
-                local convertedValue = command == "setpanelspeed" and parts[i] or autoConvertType(parts[i])
+                local convertedValue = bKeepText and parts[i] or autoConvertType(parts[i])
                 table.insert(param, convertedValue)
             end
         end
@@ -1379,6 +1401,29 @@ function UGCPlayerController:RegisterDefaultGMCommands()
         end
     end
 
+    local function StrengthCommand(Name, bAdd)
+        return ServerCommand(Name, function(PC, InData)
+            if not UGCGameSystem.IsServer() then return end
+            local Value = type(InData) == "table" and InData[2] == nil and BigNumber.ParseConfig(InData[1])
+            local State = UGCGameSystem.GetPlayerStateByPlayerController(PC)
+            local Error
+            if not Value then
+                Error = "请输入最多 48 位的非负整数，支持 1e6"
+            elseif not UE.IsValid(State) or not State.bStrengthLoaded then
+                Error = "力量存档尚未就绪"
+            elseif bAdd then
+                if Value ~= "0" and not State:AddStrength(Value) then
+                    Error = "增加后的力量不能超过 48 位"
+                end
+            else
+                State:SetStrength(Value)
+            end
+            if Error and UE.IsValid(PC.YXWidgetMangerComponent) then
+                PC.YXWidgetMangerComponent:ShowTipsUI_Server(Error)
+            end
+        end, true)
+    end
+
     -- 注册GM_Function中定义的所有命令处理逻辑
     local defaultCommands = {
         ["Suicide"] = ServerCommand("Suicide", function(PC)
@@ -1438,6 +1483,8 @@ function UGCPlayerController:RegisterDefaultGMCommands()
             if UE.IsValid(Climbing) then Climbing:ResetClimbing(PC) end
             UGCPlayerControllerSystem.TeleportTo(PC, Pos.X, Pos.Y, Pos.Z)
         end),
+        ["AddStrength"] = StrengthCommand("AddStrength", true),
+        ["SetStrength"] = StrengthCommand("SetStrength", false),
         ["SetGameAttributeValue"] = function(self, InData)
             if self:HasAuthority() then
                 local PlayerPawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
