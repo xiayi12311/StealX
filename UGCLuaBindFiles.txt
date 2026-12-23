@@ -12,6 +12,7 @@ Script/Blueprint/Component/YXFloatTextComponent.lua
 Script/Blueprint/Component/YXMaterialTransitionComponent.lua
 Script/Blueprint/Component/YXMutationComponent.lua
 Script/Blueprint/Component/YXOriginalTreasureComponent.lua
+Script/Blueprint/Component/YXQuickBarComponent.lua
 Script/Blueprint/Component/YXRopeClimbingComponent.lua
 Script/Blueprint/Component/YXRunningMachineComponent.lua
 Script/Blueprint/Component/YXTerritoryComponent.lua
@@ -72,6 +73,7 @@ Script/Blueprint/YXBlueprint/Trap/BP_Trap.lua
 Script/Blueprint/YXBlueprint/Treasure/BP_Treasure_Base.lua
 Script/Common/BigNumber.lua
 Script/Common/PerformanceMonitor.lua
+Script/Common/QuickBarItem.lua
 Script/Common/Rope/RopeLanding.lua
 Script/Common/Rope/SdfRope.lua
 Script/Common/ue_enum_custom.lua
@@ -107,6 +109,8 @@ Script/UI/BPWidget_ProfesserBubble.lua
 Script/UI/BPWidget_ProfesserSign.lua
 Script/UI/BPWidget_ProfesserSign_1.lua
 Script/UI/BPWidget_ProfesserSign_2.lua
+Script/UI/BPWidget_QuickBar.lua
+Script/UI/BPWidget_QuickSlot.lua
 Script/UI/BPWidget_TreasureAtlas.lua
 Script/UI/BPWidget_TreasureAtlasItem.lua
 Script/UI/BPWidget_TreasureBag.lua

@@ -203,14 +203,8 @@ end
 function BPWidget_IteractionButtons:OnStowDumbbell()
 	local _, Controller, Pawn, _, BarMode = self:GetTrainingButtonMode()
 	if BarMode ~= "bar_active" then return end
-	local Component = Pawn.YXDumbbellTrainingComponent
-	local Serial = Component:BeginPutDown()
-	if not Serial then return end
-	self.Button_StowDumbbell:SetVisibility(ESlateVisibility.Collapsed)
-	if UGCGameSystem.IsServer() then
-		Pawn:RPC_PutDownTrainingBar(Serial)
-	else
-		UnrealNetwork.CallUnrealRPC(Controller, Pawn, "RPC_PutDownTrainingBar", Serial)
+	if Pawn.YXDumbbellTrainingComponent:RequestStow(Controller) then
+		self.Button_StowDumbbell:SetVisibility(ESlateVisibility.Collapsed)
 	end
 end
 

@@ -1,6 +1,8 @@
 ---@class UGCPlayerState_C:BP_UGCPlayerState_C
 --Edit Below--
 local UGCPlayerState = {}
+local QuickItem = UGCGameSystem.UGCRequire("Script.Common.QuickBarItem")
+local QuickKey = "QuickBar"
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local Delegate = require("common.Delegate")
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
@@ -245,8 +247,12 @@ function UGCPlayerState:InitArchiveWhenReady(Elapsed)
     Elapsed = Elapsed or 0
     if self:IsArchiveReady() and self:InitArchive() then
         self.bArchiveInited = true
+        self.QuickRevision = 0
+        self.QuickLayout, self.bQuickFolded = QuickItem.Unpack(self:GetDataByKey(QuickKey, {}))
         self:LoadOriginalTreasures()
         self:LoadAppraisalArchive()
+        local Bar = self:GetQuickBar()
+        if Bar then Bar:RefreshInventory() end
         self:LoadTrainingLevels()
         self:LoadPanelSpeed()
         self:LoadStrength()
@@ -279,6 +285,47 @@ function UGCPlayerState:InitArchiveWhenReady(Elapsed)
     end, false)
 end
 
+-- 以下方法仅由本服的背包和快捷栏调用，排列不保存物品实例。
+function UGCPlayerState:GetQuickBar()
+    if not UGCGameSystem.IsServer() then return end
+    local PC = UGCGameSystem.GetPlayerControllerByPlayerState(self)
+    if UE.IsValid(PC) and UE.IsValid(PC.YXQuickBarComponent) then return PC.YXQuickBarComponent end
+end
+
+function UGCPlayerState:SaveQuickLayout(Layout, bFolded)
+    if not UGCGameSystem.IsServer() then return false end
+    if not self.bArchiveInited then return false end
+    if self.bQuickFolded == bFolded and table.concat(Layout, ",") == table.concat(self.QuickLayout, ",") then return true end
+    local Saved = QuickItem.Pack(Layout, bFolded)
+    if not self:IsSingleSaveSizeEnough(Saved) or not self:IsTotalSizeEnough(QuickKey, Saved)
+        or not self:SaveDataByKey(QuickKey, Saved) then return false end
+    self.QuickLayout, self.bQuickFolded = Layout, bFolded
+    return true
+end
+
+-- 背包缩短时把相关引用和背包写进同一次整档，写入失败不推进任何格号。
+function UGCPlayerState:WriteBagChanges(Changes, Layout)
+    if not UGCGameSystem.IsServer() then return false end
+    local UID = self:GetArchiveUID()
+    local Current = UID and UGCPlayerStateSystem.GetPlayerArchiveData(UID)
+    if type(Current) ~= "table" or Current[ARCHIVE_VERSION_KEY] ~= ARCHIVE_VERSION then return false end
+    local Data = {}
+    for Key, Value in pairs(Current) do Data[Key] = Value end
+    for Key, Value in pairs(Changes) do Data[Key] = Value end
+    if Layout then Data[QuickKey] = QuickItem.Pack(Layout, self.bQuickFolded) end
+    return self:IsSingleSaveSizeEnough(Data) and self:SaveArchiveTable(Data)
+end
+
+function UGCPlayerState:CommitBagRemoval(Kind, Slot, Layout)
+    if not UGCGameSystem.IsServer() then return end
+    self.QuickLayout = Layout or self.QuickLayout
+    self.QuickRevision = self.QuickRevision + 1
+    local Bar = self:GetQuickBar()
+    if Bar then Bar:OnBagRemoved(self, Kind, Slot) end
+    -- 两个背包共用删除序号，刷新原始物品的选择基准。
+    self:SyncOriginalTreasures()
+end
+
 -- 只同步给所属控制器。重连更换控制器时重新推送当前存档。
 function UGCPlayerState:SyncOriginalTreasures()
     if not UGCGameSystem.IsServer() then return end
@@ -295,7 +342,7 @@ function UGCPlayerState:GetPublicOriginalTreasures()
         local Config = Index and Index.ByType[Item.TypeID]
         local Rate = Config and GameData.TreasureIncome(Config, Item.Scale, Item.TraitMask)
         Items[i] = {
-            TypeID = Item.TypeID, Scale = Item.Scale,
+            TypeID = Item.TypeID, Scale = Item.Scale, QuickRevision = self.QuickRevision,
             IncomeText = Rate and GameData.FormatTreasureIncome(Rate),
         }
     end
@@ -339,7 +386,17 @@ function UGCPlayerState:SellBagItem(PC, bOriginal, Slot, Price)
 
     local CoinItemID = 8310002
     local Added = PC:YXAddItem(CoinItemID, Price) or 0
-    if Added ~= Price or not self:SaveDataByKey(Key, Saved) then
+    local Kind = bOriginal and "O" or "F"
+    local Layout = QuickItem.RemoveLayout(self.QuickLayout, Kind, Slot)
+    local bSaved = false
+    if Added == Price then
+        if Layout then
+            bSaved = self:WriteBagChanges({[Key] = Saved}, Layout)
+        else
+            bSaved = self:SaveDataByKey(Key, Saved)
+        end
+    end
+    if not bSaved then
         if Added > 0 and PC:YXRemoveItem(CoinItemID, Added) ~= Added then
             self.bSaleBlocked = true
             ugcprint("[UGCPlayerState] 出售金币回退失败，暂停交易 UID=" .. tostring(self:GetArchiveUID())
@@ -349,10 +406,10 @@ function UGCPlayerState:SellBagItem(PC, bOriginal, Slot, Price)
     end
     if bOriginal then
         self.OriginalTreasureBag = Items
-        self:SyncOriginalTreasures()
     else
         self.TreasureBag = Items
     end
+    self:CommitBagRemoval(Kind, Slot, Layout)
     return true
 end
 
@@ -518,17 +575,11 @@ function UGCPlayerState:LoadAppraisalArchive()
 end
 
 -- 跨两个存档键转移时从最新整档复制其他字段，一次提交，避免只扣除或只发放。
-function UGCPlayerState:SaveAppraisalTransfer(Pending, OtherKey, OtherItems, Atlas)
+function UGCPlayerState:SaveAppraisalTransfer(Pending, OtherKey, OtherItems, Atlas, Layout)
     if not UGCGameSystem.IsServer() then return false end
-    local Saved = UGCPlayerState.PackAppraisalItems(Pending, true)
-    local UID = self:GetArchiveUID()
-    local Current = UID and UGCPlayerStateSystem.GetPlayerArchiveData(UID)
-    if type(Current) ~= "table" or Current[ARCHIVE_VERSION_KEY] ~= ARCHIVE_VERSION then return false end
-    local Data = {}
-    for Key, Value in pairs(Current) do Data[Key] = Value end
-    Data[IncubatingKey], Data[OtherKey] = Saved, OtherItems
-    if Atlas then Data[AtlasKey] = Atlas end
-    return self:IsSingleSaveSizeEnough(Data) and self:SaveArchiveTable(Data)
+    local Changes = {[IncubatingKey] = UGCPlayerState.PackAppraisalItems(Pending, true), [OtherKey] = OtherItems}
+    if Atlas then Changes[AtlasKey] = Atlas end
+    return self:WriteBagChanges(Changes, Layout)
 end
 
 -- 仅允许鉴定从本人背包抱出的原始宝物。扣除格子与新增鉴定记录一次写入，成功后才放下。
@@ -559,12 +610,13 @@ function UGCPlayerState:BeginTreasureAppraisal(Actor, Offset, Duration)
     for I, Item in ipairs(self.IncubatingTreasures) do Pending[I] = Item end
     Pending[#Pending + 1] = Entry
     local Packed = UGCPlayerState.PackOriginalTreasures(Items)
-    if not self:SaveAppraisalTransfer(Pending, OriginalTreasureBagKey, Packed) then return false end
+    local Layout = QuickItem.RemoveLayout(self.QuickLayout, "O", Slot)
+    if not self:SaveAppraisalTransfer(Pending, OriginalTreasureBagKey, Packed, nil, Layout) then return false end
     self.IncubatingTreasures = Pending
     Actor.AppraisalEntry = Entry
     Entry.Actor = Actor
     self.OriginalTreasureBag = Items
-    self:SyncOriginalTreasures()
+    self:CommitBagRemoval("O", Slot, Layout)
     return true
 end
 
@@ -677,6 +729,12 @@ function UGCPlayerState:SaveTreasureDisplay(Entry, TableID)
             -- 从未编号展台取回时，存档 ID 虽然仍为 0，也要先确认背包有空位。
             if TableID == 0 and not GameData.OccupiesTreasureBagSlot(Item)
                 and not self:HasTreasureBagSpace(false) then return false end
+            -- 下一帧读取放置结果，兼容没有编号的展台。
+            UGCTimerUtility.CreateLuaTimer(0.1, function()
+                if not UE.IsValid(self) then return end
+                local Bar = self:GetQuickBar()
+                if Bar then Bar:Publish(self) end
+            end, false)
             if Item.TableID == TableID then return true end
             local Saved = UGCPlayerState.PackAppraisalItems(self.TreasureBag, false)
             local Offset = Saved[1] == -1 and I * 5 or I * 4
@@ -879,7 +937,13 @@ end
 function UGCPlayerState:AddStrength(Amount)
     if not UGCGameSystem.IsServer() then return false end
     if not self.bStrengthLoaded then return false end
-    local Next = BigNumber.Add(self.PlayerStrength, Amount)
+    return self:SetStrength(BigNumber.Add(self.PlayerStrength, Amount))
+end
+
+-- 训练增量和 GM 设置共用同一份同步值及延迟存档。
+function UGCPlayerState:SetStrength(Value)
+    if not UGCGameSystem.IsServer() or not self.bStrengthLoaded then return false end
+    local Next = BigNumber.Normalize(Value)
     if not Next or Next == self.PlayerStrength then return false end
 
     self.PlayerStrength = Next
