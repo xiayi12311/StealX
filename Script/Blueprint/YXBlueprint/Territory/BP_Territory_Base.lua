@@ -4,6 +4,7 @@
 ---@field TerritoryID int32
 ---@field Level int32
 ---@field DisplayTables ULuaArrayHelper<BP_DisplayTable_Base_C>
+---@field VisitorManager YX_VisitorManager_C
 --Edit Below--
 local BP_Territory_Base = {}
 
@@ -18,6 +19,9 @@ BP_Territory_Base.OwnerKey = 0
 
 function BP_Territory_Base:ReceiveBeginPlay()
     BP_Territory_Base.SuperClass.ReceiveBeginPlay(self)
+    if UGCObjectUtility.IsObjectValid(self.VisitorManager) then
+        self.VisitorManager.Territory = self
+    end
     if UGCGameSystem.IsServer() then
         self.OwnerKey = 0
     end

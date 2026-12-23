@@ -14,67 +14,6 @@ local Base = require("Script.Blueprint.YXBlueprint.SpecialCharacter.YX_SpecialCh
 YX_VisitorBase = setmetatable({}, {__index = Base})
 YX_VisitorBase.__index = Base
 
-local VisitLines = {
-    ["普通"] = {
-        "这玩意儿也有人收藏？",
-        "看着挺有年代感。",
-        "这不是我家同款吗？",
-        "应该值不了几个钱吧。",
-        "这也能算古董？",
-        "还挺有意思的。",
-    },
-    ["稀有"] = {
-        "这个品相不错啊！",
-        "感觉有点年头了。",
-        "这东西我在博物馆见过。",
-        "老板眼光不错！",
-        "这回应该能赚不少。",
-        "快拍下来，我要发朋友圈！",
-    },
-    ["珍贵"] = {
-        "这件藏品有点东西！",
-        "这得值不少钱吧？",
-        "这品相简直绝了！",
-        "我愿意出高价收购！",
-        "快来看，这里出好东西了！",
-        "这次真是开眼界了！",
-    },
-    ["传世"] = {
-        "这可是传世级别的宝物！",
-        "这种东西可遇不可求啊！",
-        "这得请专家来掌眼！",
-        "我愿意出重金收藏！",
-        "今天算是没白来！",
-        "快通知其他收藏家！",
-    },
-    ["国宝"] = {
-        "天呐！这竟然是真的！",
-        "这东西居然能在这里出现！",
-        "博物馆都不一定有！",
-        "这价值恐怕难以估量！",
-        "赶紧拍照留念！",
-        "这绝对是镇馆之宝！",
-    },
-    ["神话"] = {
-        "这辈子居然能亲眼看到！",
-        "这简直是传说中的宝物！",
-        "快来人！出神物了！",
-        "我是不是在做梦？",
-        "这次真的见证历史了！",
-        "这样的宝物居然被他挖到了！",
-    },
-    ["隐藏"] = {
-        "全场都沸腾了！",
-        "这是什么逆天运气？",
-        "这东西居然真的存在！",
-        "我得赶紧通知整个收藏圈！",
-        "今天的主角就是他！",
-        "这已经不是钱能衡量的了！",
-        "让我再看一眼！",
-        "这次真的开了眼！",
-    },
-}
-
 local BubbleDistance = 3000
 -- 各管理器共享发言顺序，镜头移动时优先保留先出现的气泡。
 local ActiveVisitors = {}
@@ -94,7 +33,7 @@ end
 
 function YX_VisitorBase:GetRandomVisitLine(Treasure, LineGroup)
     if UGCGameSystem.IsServer() then return end
-    local Lines = VisitLines[LineGroup]
+    local Lines = YX_StealXConfig.VisitLines[LineGroup]
     if not Lines then return end
     VectorHelper.ArrayClear(LineChoices)
     for _, Line in ipairs(Lines) do
