@@ -178,16 +178,10 @@ function BP_Treasure_Base:ApplyTreasureTrait(TraitMask)
             ugcprint("[BP_Treasure_Base] AnimSpin 组件或播放接口不可用 TraitMask=" .. tostring(TraitMask))
         end
     end
-    local Trait = Set.ColorTrait
-    if not Trait then return end
+    if not Set.bRainbow then return end
     local Material = self.StaticMesh:CreateDynamicMaterialInstance(0, nil)
     if not UE.IsValid(Material) then
-        ugcprint("[BP_Treasure_Base] 动态材质创建失败 TraitID=" .. tostring(Trait.MaterialID))
-        return
-    end
-    if Trait.MaterialID ~= GameData.RainbowTraitID then
-        local Tint = Trait.Tint1
-        Material:SetVectorParameterValue("Tint1", KismetMathLibrary.MakeColor(Tint.X, Tint.Y, Tint.Z, 1))
+        ugcprint("[BP_Treasure_Base] 彩虹动态材质创建失败 TraitMask=" .. tostring(TraitMask))
         return
     end
 

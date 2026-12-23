@@ -1232,27 +1232,35 @@ function UGCPlayerController:RegisterDefaultGMCommands()
             if not UGCGameSystem.IsServer() then return end
             local State, Key = PC:GetTreasureBagState()
             local TypeID = type(InData) == "table" and tonumber(InData[1]) or nil
-            local TraitID = type(InData) == "table" and tonumber(InData[2]) or nil
+            local Variant = type(InData) == "table" and InData[2] or nil
             local function Report(Message)
                 ugcprint("[UGCPlayerController] GiveTreasure PlayerKey=" .. tostring(Key)
-                    .. " TypeID=" .. tostring(TypeID) .. " TraitID=" .. tostring(TraitID) .. " " .. Message)
+                    .. " TypeID=" .. tostring(TypeID) .. " Variant=" .. tostring(Variant) .. " " .. Message)
                 if UE.IsValid(PC.YXWidgetMangerComponent) then
                     PC.YXWidgetMangerComponent:ShowTipsUI_Server(Message)
                 end
             end
             if not State then return Report("背包尚未就绪") end
             if not TypeID or TypeID <= 0 or TypeID % 1 ~= 0 or InData[3] ~= nil then
-                return Report("用法 GiveTreasure <TypeID> [TraitID]")
-            end
-            local Trait = GameData.GetTreasureTrait(TraitID)
-            if InData[2] ~= nil and not Trait then
-                return Report("词条不可用，请检查材质词条表中的 MaterialID 和 Key")
+                return Report("用法 GiveTreasure <TypeID> [Variant]，词条 Key 相加，隐藏款再加 1")
             end
             local Index = GameData.GetTreasureIndex(GameData.TreasureTablePath)
             local Config = Index and Index.ByType[TypeID]
             if not Config or not GameData.GetTreasureMeshPath(Config, false) then return Report("宝物未配置 TypeID=" .. TypeID) end
-            local Scale, Hidden = GameData.RollTreasureAttributes(Config)
-            local Entry = { TypeID = TypeID, Scale = Scale, Hidden = Hidden, TraitMask = Trait and Trait.Key or 0 }
+            local Hidden, TraitMask
+            if InData[2] ~= nil then
+                Hidden, TraitMask = GameData.DecodeTreasureVariant(Variant)
+                if Hidden == nil then
+                    return Report("Variant 无效，请填写最多 3 个不同词条的 Key 之和，隐藏款再加 1")
+                end
+                if Hidden == 1 and not GameData.HasHiddenTreasure(Config) then
+                    return Report("该宝物未配置隐藏款，请使用偶数 Variant")
+                end
+            end
+            local Scale, RandomHidden = GameData.RollTreasureAttributes(Config)
+            Hidden = Hidden or RandomHidden
+            local Entry = { TypeID = TypeID, Scale = Scale, Hidden = Hidden, TraitMask = TraitMask or 0 }
+            Variant = GameData.TreasureVariant(Entry)
             if not State:AddAppraisedTreasure(Entry) then
                 ugcprint("[UGCPlayerController] GiveTreasure 入包失败 PlayerKey=" .. Key .. " TypeID=" .. TypeID)
                 return

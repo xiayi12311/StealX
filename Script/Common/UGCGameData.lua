@@ -43,12 +43,20 @@ function UGCGameData.GetTreasureTrait(ID)
     return ByID and ByID[ID]
 end
 
--- 表字段 BaseColor_1 在 PIE 的 TableDataStruct 中映射为 BaseColor。
-function UGCGameData.GetTraitTexture(Row)
+-- TableDataStruct 可能省略字段末尾的 _1。三张贴图必须配套，避免混用模板的默认贴图。
+function UGCGameData.GetTraitTextures(Row)
     if UGCGameSystem.IsServer() then return end
     if not Row then return end
-    local Texture = Row.BaseColor_1 or Row.BaseColor
-    if UE.IsValid(Texture) then return Texture end
+    local BaseColor = Row.BaseColor_1 or Row.BaseColor
+    if not UE.IsValid(BaseColor) then return end
+    local Normal = Row.Normal_1 or Row.Normal
+    local RMA = Row.RMA_1 or Row.RMA
+    if not UE.IsValid(Normal) or not UE.IsValid(RMA) then
+        ugcprint("[UGCGameData] 词条贴图不完整 MaterialID=" .. tostring(Row.MaterialID)
+            .. " Normal=" .. tostring(Normal) .. " RMA=" .. tostring(RMA))
+        return
+    end
+    return BaseColor, Normal, RMA
 end
 
 -- 只在客户端应用外观时查贴图，避免名称和收益缓存固化资源未就绪时的结果。
@@ -59,7 +67,7 @@ function UGCGameData.GetTraitOverlayID(Mask)
     for Index = #TraitOrder, 1, -1 do
         local ID = TraitOrder[Index]
         local Row = Traits[ID]
-        if math.floor(Mask / Row.Key) % 2 == 1 and UGCGameData.GetTraitTexture(Row) then
+        if math.floor(Mask / Row.Key) % 2 == 1 and UGCGameData.GetTraitTextures(Row) then
             return ID
         end
     end
@@ -86,7 +94,7 @@ function UGCGameData.RollTreasureTraits()
     return Mask
 end
 
--- 同一组合共用名称、收益和表现。旋转独立叠加，单个 Tint1 优先彩虹、黄金、白银。
+-- 同一组合共用名称和收益。旋转和彩虹独立于溶解叠加层。
 function UGCGameData.GetTreasureTraits(Mask)
     Mask = Mask or 0
     if TraitSets[Mask] then return TraitSets[Mask] end
@@ -101,8 +109,8 @@ function UGCGameData.GetTreasureTraits(Mask)
             Ratio = Ratio + tonumber(Row.IncomeRatio)
             if ID == UGCGameData.SpinTraitID then
                 Set.bSpin = true
-            elseif ID <= UGCGameData.RainbowTraitID then
-                Set.ColorTrait = Row
+            elseif ID == UGCGameData.RainbowTraitID then
+                Set.bRainbow = true
             end
         end
     end
@@ -123,7 +131,7 @@ function UGCGameData.TreasureIncome(Config, Scale, Mask)
     local Set = UGCGameData.GetTreasureTraits(Mask)
     if not Set then return 0 end
     local Size = Scale <= 5 and Scale ^ 1.85 or 19.6379 * (Scale / 5) ^ 1.2
-    return (tonumber(Config.CoinsPerSecond) or 0) * Size * Set.Ratio
+    return math.ceil((tonumber(Config.CoinsPerSecond) or 0) * Size * Set.Ratio)
 end
 
 function UGCGameData.FormatTreasureIncome(Rate)
@@ -409,8 +417,8 @@ end
 function UGCGameData.GetTreasureSalePrice(Config, bOriginal)
     local Income = Config and tonumber(Config.CoinsPerSecond)
     if not Income then return end
-    local Price = Income * (bOriginal and 80 or 100)
-    if Price > 0 and Price <= 2147483647 and Price % 1 == 0 then return Price end
+    local Price = math.ceil(Income * (bOriginal and 80 or 100))
+    if Price > 0 and Price <= 2147483647 then return Price end
 end
 
 return UGCGameData
