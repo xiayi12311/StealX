@@ -158,12 +158,12 @@ function YX_DayNightComponent:HandleNight()
     end
 end
 
--- 只处理仍在野外区域内的玩家；大厅与领地内不动
+-- 大厅外即使尚未配置野外区域，也要在天黑时送回。
 function YX_DayNightComponent:SendPlayerHome(PC, NightStart, FallbackStart)
     local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(PC)
     if not UE.IsValid(Pawn) then return end
     local Location = UGCActorComponentUtility.GetActorLocation(Pawn)
-    if Location == nil or not AreaBase:HasAnyArea(Location) then return end
+    if Location == nil or AreaBase:IsInLobby(Location) then return end
 
     local PlayerKey = UGCGameSystem.GetPlayerKeyByPlayerController(PC)
     -- 传送不触发重叠结束事件，区域侧的门卫箭头记录要手动清
