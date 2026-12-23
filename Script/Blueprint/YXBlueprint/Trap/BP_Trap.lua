@@ -41,6 +41,8 @@
 ---@field TriggerOnceSounds ULuaArrayHelper<UAkAudioEvent>
 ---@field TriggerLoopFX ULuaArrayHelper<UParticleSystem>
 ---@field TriggerLoopSounds ULuaArrayHelper<UAkAudioEvent>
+---@field bReturnAfterHold bool
+---@field TriggerIntervalSeconds float
 --Edit Below--
 local BP_Trap = { TrapSnapshot = "" }
 
