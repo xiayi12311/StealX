@@ -7,16 +7,34 @@ local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local MaterialPath = "Asset/Art/Room/Materials/Dissolve/MI_Dissolve_inst.MI_Dissolve_inst"
 local Visible, Hidden = -0.10, 1.36
 
+function Transition:ApplyDirectMaterial(Material)
+    if UGCGameSystem.IsServer() then return false end
+    local Owner = self:GetOwner()
+    if not UE.IsValid(Owner) or not UE.IsValid(Owner.StaticMesh) then return false end
+    self:Reset()
+    local Mesh = Owner.StaticMesh
+    self.DirectMesh, self.OriginalMaterial = Mesh, Mesh:GetMaterial(0)
+    self.DirectMaterial = Material
+    Mesh:SetMaterial(0, Material)
+    return true
+end
+
 function Transition:PlayByID(MaterialID)
     if UGCGameSystem.IsServer() then return end
+    local Row = GameData.GetTreasureTrait(MaterialID)
+    local Direct = GameData.GetDirectMaterial(Row)
+    if Direct then return self:ApplyDirectMaterial(Direct) end
     self:Reset()
     if MaterialID == 0 then return end
-    self:PlayConfig(GameData.GetTreasureTrait(MaterialID), MaterialID)
+    self:PlayConfig(Row, MaterialID)
 end
 
 -- 成品变异传入独立表行；天然词条仍使用自己的时长、停留和循环配置。
 function Transition:PlayMutation(Row)
-    if UGCGameSystem.IsServer() then return end
+    if UGCGameSystem.IsServer() then return false end
+    local Direct = GameData.GetDirectMaterial(Row)
+    if Direct then return self:ApplyDirectMaterial(Direct) end
+    if not GameData.GetTraitTextures(Row) then return false end
     self:Reset()
     self:PlayConfig(Row, Row.MutationID, true)
     return UE.IsValid(self.Overlay)
@@ -104,6 +122,11 @@ end
 function Transition:Reset()
     if UGCGameSystem.IsServer() then return end
     self:ReleaseOverlay()
+    local Mesh = self.DirectMesh
+    if UE.IsValid(Mesh) and Mesh:GetMaterial(0) == self.DirectMaterial then
+        Mesh:SetMaterial(0, self.OriginalMaterial)
+    end
+    self.DirectMesh, self.DirectMaterial, self.OriginalMaterial = nil, nil, nil
     self.Config = nil
     self.OverridePath = nil
     self.BaseTexture = nil

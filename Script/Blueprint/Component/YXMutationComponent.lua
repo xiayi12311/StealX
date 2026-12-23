@@ -117,9 +117,7 @@ end
 function YXMutationComponent:ApplyMaterial(Row)
     if UGCGameSystem.IsServer() then return false end
     local Transition = self:GetOwner().YXMaterialTransitionComponent
-    if GameData.GetTraitTextures(Row) and UE.IsValid(Transition) then
-        return Transition:PlayMutation(Row)
-    end
+    if UE.IsValid(Transition) and Transition:PlayMutation(Row) then return true end
     local bRainbow = Row.AnimationType == "Ascend" or Row.AnimationType == "Rainbow"
     local bPulse = Row.AnimationType == "Pulse"
     if not bRainbow and not bPulse then return false end

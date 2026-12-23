@@ -171,9 +171,15 @@ function BP_Treasure_Base:ApplyTreasureTrait(TraitMask, MutationMask)
     if MutationMask and MutationMask > 0 and UE.IsValid(self.YXMutationComponent) then
         bMutationMaterial = self.YXMutationComponent:ApplyEffects(MutationMask)
     end
-    local OverlayID = not bMutationMaterial and GameData.GetTraitOverlayID(TraitMask) or 0
-    if OverlayID > 0 and UE.IsValid(self.YXMaterialTransitionComponent) then
-        self.YXMaterialTransitionComponent:PlayByID(OverlayID)
+    local Transition = self.YXMaterialTransitionComponent
+    local bDirectMaterial = false
+    if not bMutationMaterial and UE.IsValid(Transition) then
+        local ID, Direct = GameData.GetTraitMaterial(TraitMask)
+        if Direct then
+            bDirectMaterial = Transition:ApplyDirectMaterial(Direct)
+        elseif ID > 0 then
+            Transition:PlayByID(ID)
+        end
     end
     if Set.bSpin then
         local Spin = self.AnimSpin
@@ -184,7 +190,7 @@ function BP_Treasure_Base:ApplyTreasureTrait(TraitMask, MutationMask)
             ugcprint("[BP_Treasure_Base] AnimSpin 组件或播放接口不可用 TraitMask=" .. tostring(TraitMask))
         end
     end
-    if bMutationMaterial or not Set.bRainbow then return end
+    if bMutationMaterial or bDirectMaterial or not Set.bRainbow then return end
     local Material = self.StaticMesh:CreateDynamicMaterialInstance(0, nil)
     if not UE.IsValid(Material) then
         ugcprint("[BP_Treasure_Base] 彩虹动态材质创建失败 TraitMask=" .. tostring(TraitMask))

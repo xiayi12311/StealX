@@ -54,16 +54,23 @@ function UGCGameData.GetTraitTextures(Row)
     return BaseColor, Normal, RMA
 end
 
--- 只在客户端应用外观时查贴图，避免名称和收益缓存固化资源未就绪时的结果。
--- 每个网格只有一个叠加槽，多个贴图词条按 MaterialID 大者优先。
-function UGCGameData.GetTraitOverlayID(Mask)
+-- 使用随表加载的材质对象。未加载的软引用在 TableDataStruct 中会读成 nil。
+function UGCGameData.GetDirectMaterial(Row)
+    if UGCGameSystem.IsServer() then return end
+    local Material = Row and Row.Material
+    if UE.IsValid(Material) then return Material end
+end
+
+-- 直接材质与溶解共用天然词条的优先级，MaterialID 大者优先。
+function UGCGameData.GetTraitMaterial(Mask)
     if UGCGameSystem.IsServer() then return end
     if not Mask or Mask == 0 or not UGCGameData.LoadTreasureTraits() then return 0 end
     for Index = #TraitOrder, 1, -1 do
         local ID = TraitOrder[Index]
         local Row = Traits[ID]
-        if math.floor(Mask / Row.Key) % 2 == 1 and UGCGameData.GetTraitTextures(Row) then
-            return ID
+        if math.floor(Mask / Row.Key) % 2 == 1 then
+            local Direct = UGCGameData.GetDirectMaterial(Row)
+            if Direct or UGCGameData.GetTraitTextures(Row) then return ID, Direct end
         end
     end
     return 0
