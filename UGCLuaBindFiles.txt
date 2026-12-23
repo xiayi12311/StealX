@@ -8,6 +8,7 @@ Script/Blueprint/Component/YX_RPCComponent.lua
 Script/Blueprint/Component/YX_TreasureComponent.lua
 Script/Blueprint/Component/YXDumbbellTrainingComponent.lua
 Script/Blueprint/Component/YXFloatTextComponent.lua
+Script/Blueprint/Component/YXMaterialTransitionComponent.lua
 Script/Blueprint/Component/YXOriginalTreasureComponent.lua
 Script/Blueprint/Component/YXRopeClimbingComponent.lua
 Script/Blueprint/Component/YXRunningMachineComponent.lua

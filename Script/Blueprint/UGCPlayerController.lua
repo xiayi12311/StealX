@@ -1246,7 +1246,7 @@ function UGCPlayerController:RegisterDefaultGMCommands()
             end
             local Trait = GameData.GetTreasureTrait(TraitID)
             if InData[2] ~= nil and not Trait then
-                return Report("特性不可用，请选 1 白银、2 黄金、3 彩虹或 4 旋转")
+                return Report("词条不可用，请检查材质词条表中的 MaterialID 和 Key")
             end
             local Index = GameData.GetTreasureIndex(GameData.TreasureTablePath)
             local Config = Index and Index.ByType[TypeID]
