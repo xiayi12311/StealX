@@ -8,6 +8,7 @@ local UGCGameState = {}
 local Delegate = require("common.Delegate")
 UGCGameSystem.UGCRequire('Script.Common.ue_enum_custom')
 UGCGameSystem.UGCRequire('Script.Common.YX_Res')
+UGCGameSystem.UGCRequire('Script.YX_StealXConfig')
 UGCGameSystem.UGCRequire('Script.Common.VectorHelper')
 UGCGameSystem.UGCRequire('Script.Common.UGCGameData')
 UGCGameSystem.UGCRequire('Script.Common.BigNumber')
