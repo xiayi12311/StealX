@@ -96,6 +96,19 @@ function YXDumbbellTrainingComponent:GetInteractionMode()
 end
 
 -- 点击当帧隐藏按钮。未收到确认时允许重试，旧请求无法结束新一轮训练。
+function YXDumbbellTrainingComponent:RequestStow(Controller)
+    if self:GetInteractionMode() ~= "bar_active" then return false end
+    local Pawn = self:GetOwner()
+    local Serial = self:BeginPutDown()
+    if not Serial then return false end
+    if UGCGameSystem.IsServer() then
+        Pawn:RPC_PutDownTrainingBar(Serial)
+    else
+        UnrealNetwork.CallUnrealRPC(Controller, Pawn, "RPC_PutDownTrainingBar", Serial)
+    end
+    return true
+end
+
 function YXDumbbellTrainingComponent:BeginPutDown()
     local Active = self.Session or self.Visual
     if not Active or Active.bStopping then return end

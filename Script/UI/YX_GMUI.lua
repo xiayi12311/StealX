@@ -1,6 +1,8 @@
 ---@class YX_GMUI_C:UUserWidget
 ---@field Btn_AddAttribute UButton
 ---@field Btn_SetAttribute UButton
+---@field Btn_AddStrength UButton
+---@field Btn_SetStrength UButton
 ---@field Button_Function UButton
 ---@field Button_GiveItem UButton
 ---@field Button_GM UButton
@@ -9,6 +11,7 @@
 ---@field EditableTextBox_Function UEditableTextBox
 ---@field EditableTextBox_ItemID UEditableTextBox
 ---@field TB_Attribute UEditableTextBox
+---@field TB_Strength UEditableTextBox
 ---@field TextBlock_37 UTextBlock
 ---@field TextBlock_Linked UTextBlock
 --Edit Below--
@@ -131,6 +134,29 @@ function YX_GMUI:OnGMFunctionTextChanged(InText)
     end
 end
 
+-- 力量保持原始字符串，避免大整数经过浮点转换丢失精度。
+function YX_GMUI:SubmitStrength(Command)
+    if UGCGameSystem.IsServer() then return end
+    local PC = UGCGameSystem.GetLocalPlayerController()
+    if not UE.IsValid(PC) or not UGCGameSystem.IsEnableGM(PC) then return end
+    local Value = self.TB_Strength.Text:match("^%s*(%S+)%s*$")
+    if not BigNumber.ParseConfig(Value) then
+        if UE.IsValid(PC.YXWidgetMangerComponent) then
+            PC.YXWidgetMangerComponent:ShowTipsUI("请输入最多 48 位的非负整数，支持 1e6")
+        end
+        return
+    end
+    PC:GM_Function(Command, {Value})
+end
+
+function YX_GMUI:OnBtnAddStrengthClicked()
+    self:SubmitStrength("AddStrength")
+end
+
+function YX_GMUI:OnBtnSetStrengthClicked()
+    self:SubmitStrength("SetStrength")
+end
+
 -- [Editor Generated Lua] function define Begin:
 function YX_GMUI:LuaInit()
 	if self.bInitDoOnce then
@@ -144,6 +170,8 @@ function YX_GMUI:LuaInit()
 	self.Btn_AddAttribute.OnClicked:Add(self.OnBtnAddAttributeClicked, self);
 	--self.Button_8.OnClicked:Add(self.Button_8_OnClicked, self);
 	self.Btn_SetAttribute.OnClicked:Add(self.OnBtnSetAttributeClicked, self);
+    self.Btn_AddStrength.OnClicked:Add(self.OnBtnAddStrengthClicked, self)
+    self.Btn_SetStrength.OnClicked:Add(self.OnBtnSetStrengthClicked, self)
 	-- [Editor Generated Lua] BindingEvent End;
 end
 
