@@ -1,4 +1,5 @@
 ---@class BP_Treasure_Base_C:AActor
+---@field YXMaterialTransitionComponent YXMaterialTransitionComponent_C
 ---@field AnimSpin UActorSequenceComponent
 ---@field ParticleSystem_3 UParticleSystemComponent
 ---@field ParticleSystem_2 UParticleSystemComponent
@@ -149,6 +150,7 @@ end
 
 function BP_Treasure_Base:StopTreasureTrait()
     if UGCGameSystem.IsServer() then return end
+    if UE.IsValid(self.YXMaterialTransitionComponent) then self.YXMaterialTransitionComponent:Reset() end
     if self.bSpinPlaying then
         self.bSpinPlaying = false
         if UE.IsValid(self.AnimSpin) then self.AnimSpin:StopPlay() end
@@ -163,6 +165,10 @@ function BP_Treasure_Base:ApplyTreasureTrait(TraitMask)
     if UGCGameSystem.IsServer() then return end
     local Set = GameData.GetTreasureTraits(TraitMask)
     if not Set then return end
+    local OverlayID = GameData.GetTraitOverlayID(TraitMask)
+    if OverlayID > 0 and UE.IsValid(self.YXMaterialTransitionComponent) then
+        self.YXMaterialTransitionComponent:PlayByID(OverlayID)
+    end
     if Set.bSpin then
         local Spin = self.AnimSpin
         if UE.IsValid(Spin) and Spin.StartPlay and Spin.StopPlay then
@@ -176,10 +182,10 @@ function BP_Treasure_Base:ApplyTreasureTrait(TraitMask)
     if not Trait then return end
     local Material = self.StaticMesh:CreateDynamicMaterialInstance(0, nil)
     if not UE.IsValid(Material) then
-        ugcprint("[BP_Treasure_Base] 动态材质创建失败 TraitID=" .. tostring(Trait.TraitID))
+        ugcprint("[BP_Treasure_Base] 动态材质创建失败 TraitID=" .. tostring(Trait.MaterialID))
         return
     end
-    if Trait.TraitID ~= GameData.RainbowTraitID then
+    if Trait.MaterialID ~= GameData.RainbowTraitID then
         local Tint = Trait.Tint1
         Material:SetVectorParameterValue("Tint1", KismetMathLibrary.MakeColor(Tint.X, Tint.Y, Tint.Z, 1))
         return
@@ -209,7 +215,8 @@ function BP_Treasure_Base:ApplyTreasureAppearance()
     local Config = Index and Index.ByType[Data.TypeID]
     if not UGCGameSystem.IsServer() then self:StopTreasureTrait() end
     local Mesh = GameData.ApplyTreasureAppearance(self.StaticMesh, Config, false, Data.Hidden)
-    if Mesh and not UGCGameSystem.IsServer() then self:ApplyTreasureTrait(Data.TraitMask) end
+    if UGCGameSystem.IsServer() then return end
+    if Mesh then self:ApplyTreasureTrait(Data.TraitMask) end
 end
 
 function BP_Treasure_Base:OnRep_TreasureAppearance()

@@ -83,6 +83,8 @@ BP_OriginalTreasure_Base.HolderKey = 0
 -- 鉴定者（领地主人）的玩家 Key（0 = 未知）：服务端用于给鉴定后生成的宝物记录归属，
 -- 同步给客户端后交互按钮据此判断「我是不是这件原始宝物的鉴定者」（只有主人能完成鉴定）
 BP_OriginalTreasure_Base.IncubateOwnerKey = 0
+-- 鉴定期间固定的世界坐标，空表表示尚未收到服务端落点。
+BP_OriginalTreasure_Base.AppraisalLocation = {}
 
 -- 生成点 Actor 供引导、死亡和离线回收使用。手摆宝物没有生成点。
 BP_OriginalTreasure_Base.OriginalTreasureSpawnArea = nil
@@ -131,6 +133,7 @@ end
 
 --- 服务端切换状态、客户端初始复制和后续同步共用。
 function BP_OriginalTreasure_Base:RefreshStatePresentation()
+    if not UGCGameSystem.IsServer() then self:ApplyAppraisalLocation() end
     -- 展演相机和收包交互依赖此 Actor，只隐藏模型，不传播给子组件。
     if UE.IsValid(self.StaticMesh) then
         self.StaticMesh:SetHiddenInGame(self:IsShowcase(), false)
@@ -147,6 +150,8 @@ function BP_OriginalTreasure_Base:RefreshStatePresentation()
         if not self.ProgressTimer then
             self.ProgressTimer = UGCTimerUtility.CreateLuaTimer(0.1, function()
                 if not UE.IsValid(self) or not self:IsIncubating() then return end
+                -- 挂接复制可能晚于鉴定状态到达。
+                if UE.IsValid(self:GetAttachParentActor()) then self:ApplyAppraisalLocation() end
                 local Now = UGCGameSystem.GetTimeSeconds(self)
                 local Elapsed = Now - self.LastProgressTime
                 self.LastProgressTime = Now
@@ -215,7 +220,8 @@ end
 --- 执行端：双端可用（引擎在类注册时调用）
 ---@return string 复制属性名列表
 function BP_OriginalTreasure_Base:GetReplicatedProperties()
-    return "OriginalTreasureState", "IncubateTime", "HolderKey", "OriginalTreasureAppearanceTypeID", "OriginalTreasureScale", "IncubateOwnerKey", "ShakeSeq", "bShowcaseActive"
+    return "OriginalTreasureState", "IncubateTime", "HolderKey", "OriginalTreasureAppearanceTypeID", "OriginalTreasureScale",
+        "IncubateOwnerKey", "AppraisalLocation", "ShakeSeq", "bShowcaseActive"
 end
 
 -- ⭐ 表数据 ⭐
@@ -410,6 +416,25 @@ end
 function BP_OriginalTreasure_Base:OnRep_OriginalTreasureState()
     if UGCGameSystem.IsServer() then return end
     self:RefreshStatePresentation()
+end
+
+-- 状态和落点可能分批到达。只修正根组件，手部动画仍由 Pawn 负责恢复模型。
+function BP_OriginalTreasure_Base:ApplyAppraisalLocation()
+    if UGCGameSystem.IsServer() then return end
+    if not self:IsIncubating() and not self:IsHatched() and not self:IsShowcase() then return end
+    local Pos = self.AppraisalLocation
+    if not Pos or not Pos.X or not Pos.Y or not Pos.Z then return end
+    local Root = UGCActorComponentUtility.GetRootComponent(self)
+    if not UE.IsValid(Root) then return end
+    if UE.IsValid(Root:GetAttachParent()) then
+        UGCActorComponentUtility.DetachFromParent(Root, true, false)
+    end
+    self:K2_SetActorLocation(Vector.New(Pos.X, Pos.Y, Pos.Z), false, nil, true)
+end
+
+function BP_OriginalTreasure_Base:OnRep_AppraisalLocation()
+    if UGCGameSystem.IsServer() then return end
+    self:ApplyAppraisalLocation()
 end
 
 --- 客户端交互组件按同步的归属筛选可鉴定、可收取的宝物。
@@ -1008,6 +1033,9 @@ function BP_OriginalTreasure_Base:StartIncubate(OwnerKey, Remaining)
         return
     end
 
+    -- 新鉴定和读档恢复均已完成定位，统一复制实际落点。
+    local Pos = UGCActorComponentUtility.GetActorLocation(self)
+    self.AppraisalLocation = { X = Pos.X, Y = Pos.Y, Z = Pos.Z }
     self.IncubateOwnerKey = tonumber(OwnerKey) or 0
     local IncubateTime = Remaining or math.max(0, self.AppraisalEntry.FinishAt - UGCTimeSystem.Now())
     self.IncubateTime = IncubateTime

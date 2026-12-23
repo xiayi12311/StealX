@@ -5,47 +5,76 @@ local SizePools = {}
 local Traits
 UGCGameData.RainbowTraitID = 3
 UGCGameData.SpinTraitID = 4
-UGCGameData.TraitTablePath = "Asset/Data/Table/YX_TraitTable.YX_TraitTable"
+UGCGameData.MaterialTransitionTablePath = "Asset/Data/Table/YX_MaterialTransitionTable.YX_MaterialTransitionTable"
 
-local TraitOrder = { 1, 2, UGCGameData.RainbowTraitID, UGCGameData.SpinTraitID }
+local TraitOrder = {}
 local TraitLimit = 3
 local TraitSets = { [0] = { Prefix = "", Ratio = 1 } }
 
-function UGCGameData.GetTreasureTrait(ID)
-    if not ID or ID == 0 then return end
-    if not Traits then
-        local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(UGCGameData.TraitTablePath))
-        if not Rows then return end
-        local ByID, Keys = {}, {}
-        for _, Row in pairs(Rows) do
-            local TraitID = tonumber(Row.TraitID)
-            if TraitID and TraitID > 0 then ByID[TraitID] = Row end
-        end
-        Traits = {}
-        for _, TraitID in ipairs(TraitOrder) do
-            local Row = ByID[TraitID]
-            local Key = Row and tonumber(Row.Key)
-            -- 最低位留给隐藏款，词条 Key 必须是互不重复的 2 的幂。
-            local N = Key
-            while N and N >= 2 and N % 2 == 0 do N = N / 2 end
-            if Key and Key >= 2 and N == 1 and not Keys[Key] then
-                Keys[Key] = true
-                Traits[TraitID] = Row
-            else
-                ugcprint("[UGCGameData] 词条缺失或 Key 无效 TraitID=" .. TraitID .. " Key=" .. tostring(Key))
-            end
+-- MaterialID 用于配表和 GM，Key 写入存档，不能随表的行顺序变化。
+function UGCGameData.LoadTreasureTraits()
+    if Traits then return Traits end
+    local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(UGCGameData.MaterialTransitionTablePath))
+    if not Rows then
+        ugcprint("[UGCGameData] 材质词条表加载失败 " .. UGCGameData.MaterialTransitionTablePath)
+        return
+    end
+    local ByID, Keys = {}, {}
+    for _, Row in pairs(Rows) do
+        local ID, Key = tonumber(Row.MaterialID), tonumber(Row.Key)
+        local N = Key
+        while N and N >= 2 and N % 2 == 0 do N = N / 2 end
+        if ID and ID > 0 and not ByID[ID] and Key and Key >= 2 and N == 1 and not Keys[Key] then
+            Keys[Key] = true
+            ByID[ID] = Row
+            TraitOrder[#TraitOrder + 1] = ID
+        else
+            ugcprint("[UGCGameData] 材质词条无效或重复 MaterialID=" .. tostring(ID) .. " Key=" .. tostring(Key))
         end
     end
-    return Traits[ID]
+    table.sort(TraitOrder)
+    Traits = ByID
+    return Traits
+end
+
+function UGCGameData.GetTreasureTrait(ID)
+    if not ID or ID == 0 then return end
+    local ByID = UGCGameData.LoadTreasureTraits()
+    return ByID and ByID[ID]
+end
+
+-- 表字段 BaseColor_1 在 PIE 的 TableDataStruct 中映射为 BaseColor。
+function UGCGameData.GetTraitTexture(Row)
+    if UGCGameSystem.IsServer() then return end
+    if not Row then return end
+    local Texture = Row.BaseColor_1 or Row.BaseColor
+    if UE.IsValid(Texture) then return Texture end
+end
+
+-- 只在客户端应用外观时查贴图，避免名称和收益缓存固化资源未就绪时的结果。
+-- 每个网格只有一个叠加槽，多个贴图词条按 MaterialID 大者优先。
+function UGCGameData.GetTraitOverlayID(Mask)
+    if UGCGameSystem.IsServer() then return end
+    if not Mask or Mask == 0 or not UGCGameData.LoadTreasureTraits() then return 0 end
+    for Index = #TraitOrder, 1, -1 do
+        local ID = TraitOrder[Index]
+        local Row = Traits[ID]
+        if math.floor(Mask / Row.Key) % 2 == 1 and UGCGameData.GetTraitTexture(Row) then
+            return ID
+        end
+    end
+    return 0
 end
 
 -- 只在新生成原始宝物时抽取。超额时随机淘汰，避免表中排在前面的词条优先。
 function UGCGameData.RollTreasureTraits()
     if not UGCGameSystem.IsServer() then return end
+    if not UGCGameData.LoadTreasureTraits() then return 0 end
     local Keys = {}
     for _, ID in ipairs(TraitOrder) do
         local Row = UGCGameData.GetTreasureTrait(ID)
-        if Row and UGCMathUtility.RandomFloat() < (tonumber(Row.Probability) or 0) then
+        local Probability = tonumber(Row.Probability) or 0
+        if Probability > 0 and UGCMathUtility.RandomFloat() < Probability then
             Keys[#Keys + 1] = Row.Key
         end
     end
@@ -61,17 +90,18 @@ end
 function UGCGameData.GetTreasureTraits(Mask)
     Mask = Mask or 0
     if TraitSets[Mask] then return TraitSets[Mask] end
+    if not UGCGameData.LoadTreasureTraits() then return end
     local Names, Sum, Ratio = {}, 0, 0
     local Set = {}
     for _, ID in ipairs(TraitOrder) do
         local Row = UGCGameData.GetTreasureTrait(ID)
         if Row and math.floor(Mask / Row.Key) % 2 == 1 then
             Sum = Sum + Row.Key
-            Names[#Names + 1] = tostring(Row.Name)
+            Names[#Names + 1] = tostring(Row.MaterialName)
             Ratio = Ratio + tonumber(Row.IncomeRatio)
             if ID == UGCGameData.SpinTraitID then
                 Set.bSpin = true
-            else
+            elseif ID <= UGCGameData.RainbowTraitID then
                 Set.ColorTrait = Row
             end
         end
