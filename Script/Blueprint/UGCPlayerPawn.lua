@@ -371,7 +371,7 @@ function UGCPlayerPawn:ReceiveEndPlay()
 end
 
 function UGCPlayerPawn:GetAvailableServerRPCs()
-    return "RPC_RequestWorldGuideGoal", "RPC_PutDownTrainingBar"
+    return "RPC_RequestWorldGuideGoal", "RPC_PutDownTrainingBar", "RPC_FinishDumbbellStow"
 end
 
 -- C2S 只允许结束本角色正在进行的这次训练。
@@ -379,6 +379,13 @@ function UGCPlayerPawn:RPC_PutDownTrainingBar(Serial)
     if not UGCGameSystem.IsServer() then return end
     local Component = self.YXDumbbellTrainingComponent
     if UE.IsValid(Component) then Component:RequestStopTraining(Serial) end
+end
+
+-- C2S 只回报本角色的收尾已结束，训练收益在请求收起时已由专服结清。
+function UGCPlayerPawn:RPC_FinishDumbbellStow(Serial)
+    if not UGCGameSystem.IsServer() then return end
+    local Component = self.YXDumbbellTrainingComponent
+    if UE.IsValid(Component) then Component:ConfirmStow(Serial) end
 end
 
 -- C2S 仅上报关卡路线和到达轮次。身份取自 RPC 所属 Pawn，目标和距离由专服复核。
