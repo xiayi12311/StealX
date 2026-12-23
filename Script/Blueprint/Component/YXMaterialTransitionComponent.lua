@@ -11,7 +11,19 @@ function Transition:PlayByID(MaterialID)
     if UGCGameSystem.IsServer() then return end
     self:Reset()
     if MaterialID == 0 then return end
-    local Config = GameData.GetTreasureTrait(MaterialID)
+    self:PlayConfig(GameData.GetTreasureTrait(MaterialID), MaterialID)
+end
+
+-- 成品变异传入独立表行；天然词条仍使用自己的时长、停留和循环配置。
+function Transition:PlayMutation(Row)
+    if UGCGameSystem.IsServer() then return end
+    self:Reset()
+    self:PlayConfig(Row, Row.MutationID, true)
+    return UE.IsValid(self.Overlay)
+end
+
+function Transition:PlayConfig(Config, MaterialID, bMutation)
+    if UGCGameSystem.IsServer() then return end
     local BaseColor, Normal, RMA = GameData.GetTraitTextures(Config)
     if not BaseColor or not Config.Duration or Config.Duration < 0
         or not Config.HoldTime or Config.HoldTime < 0 then
@@ -19,21 +31,28 @@ function Transition:PlayByID(MaterialID)
         return
     end
     self.Config = Config
+    if bMutation then
+        self.OverridePath = GameData.TreasureAssetPath(Config.OverrideMaterial)
+    end
     self.BaseTexture = BaseColor
     self.NormalTexture = Normal
     self.RMATexture = RMA
-    self:Play(Config.bLoop)
+    self:Play(self.Config.bLoop == true)
 end
 
 function Transition:CreateOverlay()
     if UGCGameSystem.IsServer() then return end
-    local Material = GameData.LoadTreasureAsset(UGCGameSystem.GetUGCResourcesFullPath(MaterialPath))
+    local Material = GameData.LoadTreasureAsset(self.OverridePath or UGCGameSystem.GetUGCResourcesFullPath(MaterialPath))
     if not UE.IsValid(Material) then return end
     local Overlay = KismetMaterialLibrary.CreateDynamicMaterialInstance(self, Material)
     if not UE.IsValid(Overlay) then return end
     Overlay:SetTextureParameterValue("BaseColor_1", self.BaseTexture)
-    Overlay:SetTextureParameterValue("Normal_1", self.NormalTexture)
-    Overlay:SetTextureParameterValue("RMA_1", self.RMATexture)
+    if UE.IsValid(self.NormalTexture) then
+        Overlay:SetTextureParameterValue("Normal_1", self.NormalTexture)
+    end
+    if UE.IsValid(self.RMATexture) then
+        Overlay:SetTextureParameterValue("RMA_1", self.RMATexture)
+    end
     Overlay:SetScalarParameterValue("Dissolve", Hidden)
     return Overlay
 end
@@ -86,6 +105,7 @@ function Transition:Reset()
     if UGCGameSystem.IsServer() then return end
     self:ReleaseOverlay()
     self.Config = nil
+    self.OverridePath = nil
     self.BaseTexture = nil
     self.NormalTexture = nil
     self.RMATexture = nil
