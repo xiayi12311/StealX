@@ -4,17 +4,20 @@
 ---@field TextBlock_0 UTextBlock
 ---@field TextBlock_CountDown UTextBlock
 --Edit Below--
--- 鉴定进度标牌（挂在 BP_OriginalTreasure_Base 的世界空间 Widget 组件上）：
--- 只负责展示「倒计时文本 + 鉴定进度条」，数值由 BP_OriginalTreasure_Base 每帧推过来。
--- 标牌整体只在鉴定中显示（Widget 组件的可见性由 BP_OriginalTreasure_Base 控制），本控件不做显隐。
 local BPWidget_AuthenticateProgress = { bInitDoOnce = false }
 
--- ⭐ 鉴定进度展示 ⭐
+function BPWidget_AuthenticateProgress.FormatCountdown(Seconds)
+    if Seconds > 3600 then
+        local Minutes = math.floor(Seconds / 60)
+        return string.format("%dh%02dm", math.floor(Minutes / 60), Minutes % 60)
+    end
+    if Seconds > 60 then
+        return string.format("%dm%02ds", math.floor(Seconds / 60), math.floor(Seconds % 60))
+    end
+    return string.format("%.1fs", Seconds)
+end
 
---- 刷新倒计时与进度条：进度条正向填充（0%→100%），文本保留一位小数（如「12.3s」）
---- 执行端：仅客户端（由 BP_OriginalTreasure_Base 在本端每帧调用）
----@param Remain number 剩余鉴定秒数（<0 按 0 处理）
----@param Total number 鉴定总时长（秒）；<=0 时进度按 0 处理，避免除零
+-- 客户端和主机共用，进度条始终按常速秒数计算。
 function BPWidget_AuthenticateProgress:SetIncubateProgress(Remain, Total)
     local RemainSeconds = tonumber(Remain) or 0
     local TotalSeconds = tonumber(Total) or 0
@@ -37,7 +40,7 @@ function BPWidget_AuthenticateProgress:SetIncubateProgress(Remain, Total)
     end
 
     if UE.IsValid(self.TextBlock_CountDown) then
-        self.TextBlock_CountDown:SetText(string.format("%.1fs", RemainSeconds))
+        self.TextBlock_CountDown:SetText(BPWidget_AuthenticateProgress.FormatCountdown(RemainSeconds))
     end
 end
 

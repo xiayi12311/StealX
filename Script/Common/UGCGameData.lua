@@ -1,6 +1,30 @@
 UGCGameData = {}
 -- 同一份宝物表同时供生成点按区域抽取、原始宝物按类型读取。只缓存成功加载的配置。
 local TreasureIndexes = {}
+
+-- 鉴定进度按常速秒计。只折算当前夜晚剩余的时间，天亮后自动按常速推进。
+local NightAppraisalRate = 30
+
+function UGCGameData.AppraisalDuration(Work, NightSeconds)
+    local FastSeconds = math.min(Work / NightAppraisalRate, NightSeconds)
+    return Work - FastSeconds * (NightAppraisalRate - 1)
+end
+
+-- 用实际截止时间反推剩余常速秒数，供读档和标牌共用。
+function UGCGameData.AppraisalWork(FinishAt, NightEnd, Now)
+    local Seconds = math.max(0, FinishAt - Now)
+    local FastSeconds = math.min(Seconds, math.max(0, (NightEnd or 0) - Now))
+    return Seconds + FastSeconds * (NightAppraisalRate - 1)
+end
+
+function UGCGameData.AppraisalNightSeconds()
+    if not UGCGameSystem.IsServer() then return 0 end
+    local State = UGCGameSystem.GetGameState()
+    local Cycle = UE.IsValid(State) and State.YX_DayNightComponent
+    if UE.IsValid(Cycle) and Cycle:GetPhase() == "Night" then return Cycle:GetRemainSeconds() end
+    return 0
+end
+
 local SizePools = {}
 local Traits
 UGCGameData.RainbowTraitID = 3

@@ -73,8 +73,8 @@ local DropDirections = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
 
 -- 复制属性（服务端与客户端都需要初始值）
 BP_OriginalTreasure_Base.OriginalTreasureState = BP_OriginalTreasure_Base.STATE_FREE
--- 鉴定总时长（秒）：服务器开始鉴定时写入，客户端据此本地倒计时并打印到屏幕
-BP_OriginalTreasure_Base.IncubateTime = 0
+-- 同步服务器世界时间下的截止点和加速结束点，晚加入也能直接计算进度。
+BP_OriginalTreasure_Base.IncubateClock = {}
 
 -- 持有该原始宝物的玩家 Key（0 = 无人持有）；同步给客户端，用于判断“我是否已持有原始宝物”
 BP_OriginalTreasure_Base.HolderKey = 0
@@ -83,7 +83,7 @@ BP_OriginalTreasure_Base.HolderKey = 0
 -- 鉴定者（领地主人）的玩家 Key（0 = 未知）：服务端用于给鉴定后生成的宝物记录归属，
 -- 同步给客户端后交互按钮据此判断「我是不是这件原始宝物的鉴定者」（只有主人能完成鉴定）
 BP_OriginalTreasure_Base.IncubateOwnerKey = 0
--- 鉴定期间固定的世界坐标，空表表示尚未收到服务端落点。
+-- 鉴定期间固定的世界位置和旋转，空表表示尚未收到服务端数据。
 BP_OriginalTreasure_Base.AppraisalLocation = {}
 BP_OriginalTreasure_Base.DropLocation = {}
 
@@ -92,9 +92,6 @@ BP_OriginalTreasure_Base.OriginalTreasureSpawnArea = nil
 
 -- 生成时的世界坐标。附近没有合适的落点时优先回到这里。
 BP_OriginalTreasure_Base.OriginalTreasureSpawnLocation = nil
-
--- 客户端本地倒计时（秒），仅客户端标牌显示用，不参与同步
-BP_OriginalTreasure_Base.ClientIncubateRemain = nil
 
 -- 鉴定进度标牌当前是否可见（仅客户端；用于幂等，避免每帧重复设置组件可见性）
 BP_OriginalTreasure_Base.bProgressWidgetVisible = nil
@@ -149,25 +146,20 @@ function BP_OriginalTreasure_Base:RefreshStatePresentation()
         if not bHasHost then return end
         self.ProgressElapsed = 0
     elseif bActive then
-        self.LastProgressTime = UGCGameSystem.GetTimeSeconds(self)
         if not self.ProgressTimer then
             self.ProgressTimer = UGCTimerUtility.CreateLuaTimer(0.1, function()
                 if not UE.IsValid(self) or not self:IsIncubating() then return end
                 -- 挂接复制可能晚于鉴定状态到达。
                 if UE.IsValid(self:GetAttachParentActor()) then self:ApplyAppraisalLocation() end
-                local Now = UGCGameSystem.GetTimeSeconds(self)
-                local Elapsed = Now - self.LastProgressTime
-                self.LastProgressTime = Now
-                self:TickIncubateWidget(Elapsed)
+                self:TickIncubateWidget()
             end, true)
         end
     else
         self:StopProgressTimer()
     end
     if bActive then
-        self:TickIncubateWidget(0)
+        self:TickIncubateWidget()
     else
-        self.ClientIncubateRemain = nil
         self:SetProgressWidgetVisible(false)
     end
 end
@@ -186,7 +178,7 @@ function BP_OriginalTreasure_Base:ReceiveTick(DeltaTime)
     if not UGCGameSystem.IsServer() or not self:IsIncubating() then return end
     self.ProgressElapsed = (self.ProgressElapsed or 0) + DeltaTime
     if self.ProgressElapsed >= 0.1 then
-        self:TickIncubateWidget(self.ProgressElapsed)
+        self:TickIncubateWidget()
         self.ProgressElapsed = 0
     end
 end
@@ -227,7 +219,7 @@ end
 --- 执行端：双端可用（引擎在类注册时调用）
 ---@return string 复制属性名列表
 function BP_OriginalTreasure_Base:GetReplicatedProperties()
-    return "OriginalTreasureState", "IncubateTime", "HolderKey", "OriginalTreasureAppearanceTypeID", "OriginalTreasureScale",
+    return "OriginalTreasureState", "IncubateClock", "HolderKey", "OriginalTreasureAppearanceTypeID", "OriginalTreasureScale",
         "IncubateOwnerKey", "AppraisalLocation", "ShakeSeq", "bShowcaseActive", "DropLocation"
 end
 
@@ -431,12 +423,21 @@ function BP_OriginalTreasure_Base:ApplyAppraisalLocation()
     if not self:IsIncubating() and not self:IsHatched() and not self:IsShowcase() then return end
     local Pos = self.AppraisalLocation
     if not Pos or not Pos.X or not Pos.Y or not Pos.Z then return end
+    if not Pos.Pitch or not Pos.Yaw or not Pos.Roll then return end
     local Root = UGCActorComponentUtility.GetRootComponent(self)
     if not UE.IsValid(Root) then return end
     if UE.IsValid(Root:GetAttachParent()) then
-        UGCActorComponentUtility.DetachFromParent(Root, true, false)
+        local Keep = EDetachmentRule.KeepWorld
+        Root:K2_DetachFromComponent(Keep, Keep, Keep, false)
+        if UE.IsValid(Root:GetAttachParent()) then
+            ugcprint("[BP_OriginalTreasure_Base] 鉴定解除挂接失败 TypeID=" .. tostring(self.TypeID))
+            return
+        end
     end
     self:K2_SetActorLocation(Vector.New(Pos.X, Pos.Y, Pos.Z), false, nil, true)
+    local Rotation = Rotator.New(0, 0, 0)
+    Rotation.Pitch, Rotation.Yaw, Rotation.Roll = Pos.Pitch, Pos.Yaw, Pos.Roll
+    self:K2_SetActorRotation(Rotation, true)
 end
 
 function BP_OriginalTreasure_Base:SyncDropLocation()
@@ -508,15 +509,9 @@ function BP_OriginalTreasure_Base:OnRep_IncubateOwnerKey()
     UGCGenericMessageSystem.BroadcastUserDefinedGlobalMessage("YX.OriginalTreasure.IncubateOwnerKeyChanged", self.IncubateOwnerKey, self)
 end
 
---- 鉴定总时长同步到客户端，作为本地倒计时的起点。
---- 执行端：仅客户端（复制属性回调）
-function BP_OriginalTreasure_Base:OnRep_IncubateTime()
+function BP_OriginalTreasure_Base:OnRep_IncubateClock()
     if UGCGameSystem.IsServer() then return end
-    self.ClientIncubateRemain = nil
-    if self:IsIncubating() then
-        self.LastProgressTime = UGCGameSystem.GetTimeSeconds(self)
-        self:TickIncubateWidget(0)
-    end
+    if self:IsIncubating() then self:TickIncubateWidget() end
 end
 
 --- 持有者变更回调（客户端）：只广播全局消息，使用方按自己的 Key 判断是否与自己有关
@@ -629,24 +624,18 @@ function BP_OriginalTreasure_Base:RefreshProgressWidget(Remain, Total)
 end
 
 --- 离开可见范围时仍推进倒计时，重新靠近时显示剩余时间。
-function BP_OriginalTreasure_Base:TickIncubateWidget(DeltaTime)
+function BP_OriginalTreasure_Base:TickIncubateWidget()
     local HostController
     if UGCGameSystem.IsServer() then
         HostController = self:GetHostController()
         if not HostController then return end
     end
-    local Total = tonumber(self.IncubateTime) or 0
-    if self.ClientIncubateRemain == nil then
-        -- 鉴定总时长可能晚于状态同步过来，还没有就先不显示（倒计时也还没法起算）
-        if Total <= 0 then
-            self:SetProgressWidgetVisible(false)
-
-            return
-        end
-        self.ClientIncubateRemain = Total
+    local Clock = self.IncubateClock
+    local State = UGCGameSystem.GetGameState()
+    if not Clock or not Clock.FinishAt or not Clock.Total or not UE.IsValid(State) then
+        self:SetProgressWidgetVisible(false)
+        return
     end
-
-    self.ClientIncubateRemain = math.max(0, self.ClientIncubateRemain - (tonumber(DeltaTime) or 0))
 
     -- 距离判定：角色离得远就隐藏，不做内容刷新（省开销）
     -- Screen 模式标牌会穿透墙体，所以必须靠距离限制，避免隔着墙也看到
@@ -657,7 +646,8 @@ function BP_OriginalTreasure_Base:TickIncubateWidget(DeltaTime)
     end
 
     self:SetProgressWidgetVisible(true)
-    self:RefreshProgressWidget(self.ClientIncubateRemain, Total)
+    local Remain = GameData.AppraisalWork(Clock.FinishAt, Clock.NightEnd, State:GetServerWorldTimeSeconds())
+    self:RefreshProgressWidget(Remain, Clock.Total)
 end
 
 function BP_OriginalTreasure_Base:NotifyHolderKeyChanged(NewHolderKey, PreviousHolderKey)
@@ -1090,7 +1080,7 @@ end
 --- 到时后进入等待玩家完成鉴定的状态。
 --- 执行端：仅服务端
 ---@param OwnerKey number 鉴定者（领地主人）的玩家 Key，用于给宝物记录归属
-function BP_OriginalTreasure_Base:StartIncubate(OwnerKey, Remaining)
+function BP_OriginalTreasure_Base:StartIncubate(OwnerKey)
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -1102,16 +1092,34 @@ function BP_OriginalTreasure_Base:StartIncubate(OwnerKey, Remaining)
         return
     end
 
-    -- 新鉴定和读档恢复均已完成定位，统一复制实际落点。
+    -- 新鉴定和读档恢复均已完成定位，位置和旋转通过同一属性同步。
     local Pos = UGCActorComponentUtility.GetActorLocation(self)
-    self.AppraisalLocation = { X = Pos.X, Y = Pos.Y, Z = Pos.Z }
+    local Rotation = UGCActorComponentUtility.GetActorRotation(self)
+    self.AppraisalLocation = {
+        X = Pos.X, Y = Pos.Y, Z = Pos.Z,
+        Pitch = Rotation.Pitch, Yaw = Rotation.Yaw, Roll = Rotation.Roll,
+    }
     self.IncubateOwnerKey = tonumber(OwnerKey) or 0
-    local IncubateTime = Remaining or math.max(0, self.AppraisalEntry.FinishAt - UGCTimeSystem.Now())
-    self.IncubateTime = IncubateTime
     self:SetState(self.STATE_INCUBATING)
-    ugcprint("[BP_OriginalTreasure_Base] 开始鉴定，鉴定时间=" .. tostring(IncubateTime) .. " 秒，OwnerKey=" .. tostring(self.IncubateOwnerKey))
+    self:ScheduleAppraisal(UGCTimeSystem.Now())
+    if self:IsIncubating() then self:SpawnIncubateProfessers() end
+end
+
+-- 只重排计时，不重复生成教授或重置进度条。
+function BP_OriginalTreasure_Base:ScheduleAppraisal(Now)
+    if not UGCGameSystem.IsServer() then return end
+    if not self:IsIncubating() or not self.AppraisalEntry then return end
     self:StopIncubateTimer()
-    if IncubateTime == 0 then
+    local Entry = self.AppraisalEntry
+    local IncubateTime = math.max(0, Entry.FinishAt - Now)
+    local WorldTime = UGCGameSystem.GetGameState():GetServerWorldTimeSeconds()
+    local Work = GameData.AppraisalWork(Entry.FinishAt, Entry.NightEnd, Now)
+    self.IncubateClock = {
+        Total = math.max(self.IncubateClock.Total or self:CalcIncubateTime(), Work),
+        FinishAt = WorldTime + IncubateTime,
+        NightEnd = WorldTime + math.max(0, (Entry.NightEnd or 0) - Now),
+    }
+    if IncubateTime <= 0 then
         self:FinishIncubate()
         return
     end
@@ -1122,9 +1130,6 @@ function BP_OriginalTreasure_Base:StartIncubate(OwnerKey, Remaining)
         self.IncubateTimerHandle = nil   -- 一次性定时器已执行完，句柄作废（回调里不再 Remove 自己）
         self:FinishIncubate()
     end, false)
-
-    -- 鉴定开始：在原始宝物周围环绕生成围观教授
-    self:SpawnIncubateProfessers()
 end
 
 --- 停止鉴定计时器（原始宝物销毁、或重复开始鉴定前调用）
@@ -1234,14 +1239,15 @@ function BP_OriginalTreasure_Base:SpawnTreasure()
 
     -- 记录宝物归属：鉴定者（领地主人）的玩家 Key
     Treasure.OwnerKey = tonumber(self.IncubateOwnerKey) or 0
-    Treasure.CoinsPerSecond = GameData.TreasureIncome(self.Config, Scale, self.TraitMask)
+    local MutationMask = self.AppraisalEntry and self.AppraisalEntry.MutationMask or 0
+    Treasure.CoinsPerSecond = GameData.TreasureIncome(self.Config, Scale, self.TraitMask, MutationMask)
 
     -- 体型：Actor 缩放不参与网络复制，必须写进宝物的复制属性，客户端才能跟着变大变小
     if Treasure.SetTreasureScale ~= nil then
         Treasure:SetTreasureScale(Scale)
     end
 
-    Treasure:SetTreasureAppearance(self.TypeID, self.Hidden, self.TraitMask)
+    Treasure:SetTreasureAppearance(self.TypeID, self.Hidden, self.TraitMask, MutationMask)
 
     -- 先落档保护断线，展演结束前不允许从背包再次取出。
     local State = UGCGameSystem.GetPlayerStateByPlayerController(self.ShowcaseController)

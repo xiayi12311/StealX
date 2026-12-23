@@ -144,6 +144,8 @@ function YX_DayNightComponent:HandleNight()
 
     for _, PC in ipairs(UGCGameSystem.GetAllPlayerController(false) or {}) do
         if UE.IsValid(PC) then
+            local State = UGCGameSystem.GetPlayerStateByPlayerController(PC)
+            if UE.IsValid(State) then State:RefreshAppraisalNight() end
             self:SendPlayerHome(PC, NightStart, FallbackStart)
         end
     end

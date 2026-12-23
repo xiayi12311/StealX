@@ -694,6 +694,7 @@ function YXOriginalTreasureComponent:RestoreAppraisalArchive(State)
         Previous:ClearAppraisalActors()
     end
     State.AppraisalComponent = self
+    State:RefreshAppraisalNight()
     local Now = UGCTimeSystem.Now()
     for _, Item in ipairs(State.IncubatingTreasures) do
         if not UE.IsValid(Item.Actor) and Now and Now > 0 then
@@ -706,7 +707,7 @@ function YXOriginalTreasureComponent:RestoreAppraisalArchive(State)
                 Item.Actor = Actor
                 Actor.AppraisalEntry = Item
                 self:TrackAppraisalActor(Actor)
-                Actor:StartIncubate(Key, math.max(0, Item.FinishAt - Now))
+                Actor:StartIncubate(Key)
             else
                 if UE.IsValid(Actor) then UGCActorComponentUtility.DestroyActor(Actor) end
                 ugcprint("[YXOriginalTreasureComponent] 恢复鉴定失败 TypeID=" .. tostring(Item.TypeID))

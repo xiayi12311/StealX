@@ -123,8 +123,11 @@ function BPWidget_TreasureBag:OnOpen()
     self.MutationSelection = PC.PendingMutationSelection
     PC.PendingMutationSelection = nil
     if self.MutationSelection then
+        self.TreasureRows, self.TreasureUsed = {}, nil
+        self.HeldTreasureSlot, self.HeldTreasureData = 0, nil
+        self:FillSlots(false)
         self.NormalTitle = self.TextBlock_Title:GetText()
-        self.TextBlock_Title:SetText(self.MutationSelection.Row.MutationName .. " · 选择宝物")
+        self.TextBlock_Title:SetText(self.MutationSelection.Row.MutationName .. "  选择鉴定中的宝物")
         self.Button_OriginalTreasure:SetIsEnabled(false)
         self.Button_Shop:SetIsEnabled(false)
         self:ShowTreasure(true)
@@ -139,6 +142,8 @@ function BPWidget_TreasureBag:OnClose()
     if UGCGameSystem.IsServer() then return end
     if self.MutationSelection then
         self.MutationSelection = nil
+        self.TreasureRows, self.TreasureUsed = {}, nil
+        self:FillSlots(false)
         self.TextBlock_Title:SetText(self.NormalTitle)
         self.NormalTitle = nil
         self.Button_OriginalTreasure:SetIsEnabled(true)
@@ -208,7 +213,9 @@ function BPWidget_TreasureBag:ShowDetail(Data, Config, Position, Icon)
     if bHasIcon then self.Image_DetailIcon:SetBrushFromTexture(Icon, false) end
     self.Image_DetailIcon:SetVisibility(bHasIcon and V.HitTestInvisible or V.Collapsed)
     self.TextBlock_DetailMissing:SetVisibility(bHasIcon and V.Collapsed or V.HitTestInvisible)
-    self.TextBlock_DetailName:SetText(GameData.TreasureDisplayName(Config, Data))
+    local Name = GameData.TreasureDisplayName(Config, Data)
+    if self.MutationSelection then Name = string.format("%s ×%.2f", Name, Data.Scale) end
+    self.TextBlock_DetailName:SetText(Name)
     local Held = self.bOriginalTreasureTab and (PC.HeldOriginalTreasureSlot or 0) or (self.HeldTreasureSlot or 0)
     self.Selection = { Position = Position, Data = Data, Held = Held, Config = Config }
     self:RefreshSelection()
@@ -249,10 +256,9 @@ function BPWidget_TreasureBag:CarrySelected()
         if self.bOriginalTreasureTab or self.PendingTreasure then return end
         local PC = UGCGameSystem.GetLocalPlayerController()
         if not UE.IsValid(PC) then return end
-        local Data, Serial = Choice.Data, self.MutationSelection.Serial
+        local Serial = self.MutationSelection.Serial
         self:CloseMenu()
-        UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_ConfirmMutation", Serial, Choice.Position, Data.TypeID,
-            Data.Scale, GameData.TreasureVariant(Data), Data.MutationMask or 0)
+        UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_ConfirmMutation", Serial, Choice.Position)
         return
     end
     if Choice.Position == Choice.Held then return end
@@ -310,7 +316,7 @@ function BPWidget_TreasureBag:ShowTreasure(bForceRefresh)
     self.PendingTreasure = {
         Request = PC.TreasureRequestSerial, NextSlot = 1, Rows = {}, HeldSlot = 0, LastProgress = Now,
     }
-    UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_RequestTreasurePage", PC.TreasureRequestSerial, 1)
+    UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_RequestTreasurePage", PC.TreasureRequestSerial, 1, self.MutationSelection and self.MutationSelection.Serial or 0)
 end
 
 -- 分页期间不改动已显示的格子、容量和手持状态。关闭或发起新请求后丢弃旧响应。
@@ -336,7 +342,7 @@ function BPWidget_TreasureBag:ReceiveTreasurePage(Request, First, NextSlot, Rows
         end
     end
     if NextSlot > 0 then
-        UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_RequestTreasurePage", Request, NextSlot)
+        UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_RequestTreasurePage", Request, NextSlot, self.MutationSelection and self.MutationSelection.Serial or 0)
         return
     end
 
@@ -380,6 +386,7 @@ function BPWidget_TreasureBag:RefreshCapacity()
         Capacity = GameData.OriginalTreasureBagCapacity
     end
     local Text = tostring(Used or "--") .. "/" .. tostring(Capacity)
+    if self.MutationSelection then Text = "鉴定中 " .. tostring(#self.TreasureRows) end
     if self.CapacityText == Text then return end
     self.CapacityText = Text
     self.TextBlock_Capacity:SetText(Text)
@@ -404,7 +411,7 @@ function BPWidget_TreasureBag:FillSlots(bOriginal)
         local Row = Rows[Position]
         local Config = Row and Index and Index.ByType[Row.TypeID]
         if Config and not BPWidget_TreasureBag.SameRow(Item.ItemData, Row) then
-            local Appearance = GameData.TreasureAppearanceIndex(Config, bOriginal, Row.Hidden)
+            local Appearance = GameData.TreasureAppearanceIndex(Config, bOriginal or self.MutationSelection ~= nil, Row.Hidden)
             local Icon = GameData.TreasureArrayItem(Config.Image, Appearance)
             Item:SetItem(Row, Config, self, Row.BagSlot, Icon)
         elseif not Config and Item.ItemData then
