@@ -12,6 +12,9 @@ local BP_RunningMachine_Base = {}
 BP_RunningMachine_Base.bBeltRunning = false
 BP_RunningMachine_Base.MachineLevel = 1
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
+local BeltNearDistance = 2000 -- 厘米，靠近到 20 米恢复逐帧更新
+local BeltFarDistance = 2200 -- 超过 22 米暂停，避免边界反复切换
+local BeltDistanceCheckInterval = 0.25
 
 -- 公共力量训练点复用碰撞逻辑，不使用跑步机等级外观。
 function BP_RunningMachine_Base:IsStrengthTrainingMachine()
@@ -71,12 +74,27 @@ function BP_RunningMachine_Base:ReceiveBeginPlay()
     if not UGCGameSystem.IsServer() then self:ApplyMachineLevel() end
 end
 
+function BP_RunningMachine_Base:IsBeltInRange(bScrolling)
+    if UGCGameSystem.IsServer() then return false end
+    local Pawn = UGCGameSystem.GetLocalPlayerPawn()
+    if not UE.IsValid(Pawn) then return false end
+    local Player = UGCActorComponentUtility.GetActorLocation(Pawn)
+    local Machine = UGCActorComponentUtility.GetActorLocation(self)
+    local X, Y, Z = Player.X - Machine.X, Player.Y - Machine.Y, Player.Z - Machine.Z
+    local Limit = bScrolling and BeltFarDistance or BeltNearDistance
+    return X * X + Y * Y + Z * Z <= Limit * Limit
+end
+
 function BP_RunningMachine_Base:StartBeltScroll()
     if UGCGameSystem.IsServer() or self.BeltTimer then return end
     local BeltOffsetSpeed = self.BeltSpeed or 0
     if not self.bBeltRunning or BeltOffsetSpeed == 0 then return end
     local Belt = self.Belt_ClosedEnds
     if not UE.IsValid(Belt) then return end
+    if not self:IsBeltInRange(false) then
+        self:WaitForBeltRange()
+        return
+    end
     local Material = self.BeltMaterial
     if not UE.IsValid(Material) then
         Material = Belt:CreateDynamicMaterialInstance(0, nil)
@@ -90,23 +108,49 @@ function BP_RunningMachine_Base:StartBeltScroll()
     local StartOffset = self.BeltOffset or 0
     Material:SetScalarParameterValue("V_Offset", StartOffset)
     local StartTime = UGCGameSystem.GetTimeSeconds(self)
-    self.BeltTimer, self.BeltTimerDelegate = UGCGameSystem.SetTimer(self, function()
-        if not UE.IsValid(self) then return end
-        if not UE.IsValid(Belt) or not UE.IsValid(Material) then
+    local NextCheck = StartTime + BeltDistanceCheckInterval
+    local Timer
+    Timer = UGCTimerUtility.CreateLuaTimer(0, function()
+        if not UE.IsValid(self) or self.BeltTimer ~= Timer or not self.bBeltRunning then return end
+        if not UE.IsValid(self.Belt_ClosedEnds) or not UE.IsValid(self.BeltMaterial) then
             self:StopBeltScroll()
             return
         end
-        local Elapsed = UGCGameSystem.GetTimeSeconds(self) - StartTime
-        self.BeltOffset = (StartOffset + Elapsed * BeltOffsetSpeed) % 1000
+        local Now = UGCGameSystem.GetTimeSeconds(self)
+        if Now >= NextCheck then
+            NextCheck = Now + BeltDistanceCheckInterval
+            if not self:IsBeltInRange(true) then
+                self:StopBeltScroll()
+                self:WaitForBeltRange()
+                return
+            end
+        end
+        self.BeltOffset = (StartOffset + (Now - StartTime) * BeltOffsetSpeed) % 1000
         Material:SetScalarParameterValue("V_Offset", self.BeltOffset)
-    end, 1 / 30, true)
+    end, true)
+    self.BeltTimer = Timer
+end
+
+-- 远处只检测距离，不更新材质，靠近后从暂停位置继续。
+function BP_RunningMachine_Base:WaitForBeltRange()
+    if UGCGameSystem.IsServer() or self.BeltTimer or not self.bBeltRunning then return end
+    local Timer
+    Timer = UGCTimerUtility.CreateLuaTimer(BeltDistanceCheckInterval, function()
+        if not UE.IsValid(self) or self.BeltTimer ~= Timer then return end
+        if not self.bBeltRunning or not UE.IsValid(self.Belt_ClosedEnds) then
+            self:StopBeltScroll()
+        elseif self:IsBeltInRange(false) then
+            self:StopBeltScroll()
+            self:StartBeltScroll()
+        end
+    end, true)
+    self.BeltTimer = Timer
 end
 
 function BP_RunningMachine_Base:StopBeltScroll()
     if UGCGameSystem.IsServer() or not self.BeltTimer then return end
-    UGCGameSystem.ClearTimer(self, self.BeltTimer)
+    UGCTimerUtility.RemoveLuaTimer(self.BeltTimer)
     self.BeltTimer = nil
-    self.BeltTimerDelegate = nil
 end
 
 function BP_RunningMachine_Base:ReceiveEndPlay()
