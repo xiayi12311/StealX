@@ -108,6 +108,7 @@ local BP_SdfTerrain = {}
 local Grid = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainGrid")
 local Query = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainQuery")
 local Runtime = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainRuntime")
+local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
 local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 -- Region 边框网格半宽 132.5825 cm，粒子初始 XY 倍率 7。Z 沿用原关卡标记的基础高度。
 local regionWidthCm = 2 * 132.582535 * 7
@@ -138,6 +139,7 @@ function BP_SdfTerrain:BindSdfEntryTrigger()
     if not UGCGameSystem.IsServer() then return end
     local box = self.RopeTriggerBox
     if not UE.IsValid(box) then return end
+    Rope.RegisterEntryBox(self,box)
     box.OnComponentBeginOverlap:Add(self.OnSdfPawnEntered,self)
     self.bSdfEntryTriggerBound = true
     -- ECollisionEnabled::QueryOnly
@@ -148,20 +150,30 @@ end
 function BP_SdfTerrain:OnSdfPawnEntered(box, pawn, otherComponent, bodyIndex, bFromSweep, hit)
     if not UGCGameSystem.IsServer() then return end
     if not UE.IsValid(pawn) or otherComponent ~= pawn.CapsuleComponent then return end
+    self:HandleSdfEntry(pawn,box,bFromSweep,hit)
+end
+
+-- 仅供服务端的实际重叠和中心轨迹补判共用。同一轮进盒只广播一次，脚底判定没通过仍可补查。
+function BP_SdfTerrain:HandleSdfEntry(pawn,box,bFromSweep,hit,fallback)
+    if not UGCGameSystem.IsServer() or not UE.IsValid(box) or not UE.IsValid(pawn) then return end
     local controller = UGCGameSystem.GetPlayerControllerByPlayerPawn(pawn)
-    if not UE.IsValid(controller) then return end
-    -- 返程上升期间不再生成新绳，避免覆盖正在使用的绳子。
+    if not UE.IsValid(controller) or controller:IsGameplayPawnDead(pawn) then return end
     local climbing = pawn.YXRopeClimbingComponent
-    if UE.IsValid(climbing) and climbing:IsClimbing() then return end
+    if UE.IsValid(climbing) and climbing:IsUsingRope() then return end
     local owner = tonumber(UGCGameSystem.GetPlayerKeyByPlayerPawn(pawn))
     if not owner or owner <= 0 then return end
     local gameState = UGCGameSystem.GetGameState()
-    if UE.IsValid(gameState) then
-        gameState:GetVoxelPawnEnteredTrigger():Broadcast(owner, pawn, self)
+    if not UE.IsValid(gameState) then return end
+    local now = UGCGameSystem.GetTimeSeconds(self)
+    self.SdfRopeEntries = self.SdfRopeEntries or {}
+    local entry = self.SdfRopeEntries[owner]
+    if not entry or entry.pawn ~= pawn or now >= entry.expires then
+        entry = {owner=owner,pawn=pawn,expires=now+2}
+        self.SdfRopeEntries[owner] = entry
+        gameState:GetVoxelPawnEnteredTrigger():Broadcast(owner,pawn,self)
     end
-
     if self.bEnableReturnRope then
-        Rope.OnTerrainEntry(self,pawn,owner,box,bFromSweep,hit)
+        Rope.OnTerrainEntry(self,entry,box,bFromSweep,hit,fallback)
     end
 end
 
@@ -187,6 +199,7 @@ end
 
 function BP_SdfTerrain:ResetSdfState(generation)
     ClearSdfWork(self)
+    self.SdfRopeEntries = nil
     self.SdfRuntime = Runtime.Reset(self.SdfRuntime)
     self.SdfGeneration, self.SdfLoggedSnapshotIndex = generation, 0
 end
@@ -339,7 +352,10 @@ function BP_SdfTerrain:UpdateSdfTerrain()
             Runtime.LogSync(self, "client_rebuild_complete", previousApplied + 1, state.applied)
         end
     end
-    if bIsServer then self:PublishSdfChanges(state) end
+    if bIsServer then
+        self:PublishSdfChanges(state)
+        if self.SdfRopeEntries then Rope.UpdateEntries(self) end
+    end
 end
 
 function BP_SdfTerrain:WakeSdfWork(state)
@@ -502,6 +518,26 @@ function BP_SdfTerrain:QueuePreparedSdfHit(operation, worldRadius)
     return true, "queued"
 end
 
+-- 仅供本蓝图使用。按地形归属取土壤配置，隔着区域边界挥铲也使用同一块土的血量。
+function BP_SdfTerrain:ResolveSdfSoil(state)
+    if not UGCGameSystem.IsServer() or state.soilAreaID then return end
+    -- 首次有效命中入队时已记录满血和范围。即使使用实例回退值，同一代地形也不能再换基准。
+    if (state.acceptedHitCount or 0) > 0 then return end
+    local lo, hi = Grid.GetDigBounds(state.grid)
+    if not lo then return end
+    local center = Vector.New((lo[1]+hi[1])/2, (lo[2]+hi[2])/2, hi[3])
+    local area = AreaBase:GetFieldAreaAt(UGCMathUtility.TransformLocation(self:GetTransform(), center))
+    local row = area and area:GetAreaRow()
+    -- 首次有效命中前仍可重查，区域外仅播放特效的命中不锁定回退值。
+    if not row then return end
+    if state.vertexMaxHealth then
+        state.vertexMaxHealth = Grid.PositiveInt(row.SoilHealth) or state.vertexMaxHealth
+    end
+    local brush = row.SoilBrushMultiplier
+    if Grid.IsFinite(brush) and brush > 0 then state.brushRadiusMultiplier = brush end
+    state.soilAreaID = area:GetAreaID()
+end
+
 function BP_SdfTerrain:QueueSdfShovelHit(attacker, shovel, hitComponent, point, normal, swing, shovelLevel, profile)
     if not UGCGameSystem.IsServer() or not self:HasAuthority() then return false end
     if not Query.IsChunkHit(self, hitComponent) then return false,"hit_other_actor" end
@@ -524,12 +560,20 @@ function BP_SdfTerrain:QueueSdfShovelHit(attacker, shovel, hitComponent, point, 
     if not Runtime.IsValidShovelContact(point, normal) then return false,"invalid_contact" end
 
     -- 队列只保存本次参数，装备和属性的后续变化留给下一次命中。
-    local digSettings = Runtime.ResolveShovelDigSettings(shovelLevel or Runtime.ResolveShovelLevel(attacker))
     local state = self.SdfRuntime
-    local strengthSettings = Runtime.ResolveStrengthDigSettings(attacker)
-    local vertexDamage = state.vertexMaxHealth
-        and math.min(state.vertexMaxHealth, digSettings.vertexDamage * strengthSettings.damageMultiplier)
-    local brushMultiplier = state.brushRadiusMultiplier * digSettings.brushMultiplier * strengthSettings.brushMultiplier
+    if not state then return false, "terrain_unavailable" end
+    local power, reach = Runtime.ResolveStrengthDigSettings(attacker)
+    if not power then return false, "strength_unavailable" end
+    self:ResolveSdfSoil(state)
+    local shovelSettings = Runtime.ResolveShovelDigSettings(shovelLevel or Runtime.ResolveShovelLevel(attacker))
+    -- 同步协议记录整数血量，只在所有倍率乘完后取整。
+    local vertexDamage
+    if state.vertexMaxHealth then
+        local damage = math.floor(power * shovelSettings.strengthMultiplier + 0.5)
+        vertexDamage = math.min(state.vertexMaxHealth, math.max(1, damage))
+    end
+    -- 三项倍率合成后才保底，土壤可以缩小高力量玩家的笔刷。
+    local brushMultiplier = math.max(1, state.brushRadiusMultiplier * shovelSettings.brushMultiplier * reach)
     profile = state.bEnableSdfTiming and Runtime.NewTiming(self, "authority", state.timingOptions, profile) or nil
     if profile then
         profile.swing = swing

@@ -1,6 +1,7 @@
 local Grid = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainGrid")
 local Surface = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainSurface")
 local Mesh = UGCGameSystem.UGCRequire("Script.Common.Voxel.VoxelMineMesh")
+local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local Runtime = {}
 
 local terrainPath = "Asset/Blueprint/Voxel/BP_SdfTerrain.BP_SdfTerrain_C"
@@ -22,7 +23,6 @@ local defaultBrushRadiusCm = 70
 local frameEstimateStepMs = 2.5
 local defaultVertexDamage = 1
 
-local defaultStrengthDig = {damageMultiplier = 1, brushMultiplier = 1}
 local syncPacketLimit = 800 - 16 -- 预留地形重置代次前缀
 local syncBodyLimit = syncPacketLimit - 64
 
@@ -569,7 +569,7 @@ function Runtime.ValidBrushMultiplier(value)
     if Grid.IsFinite(value) and value >= 1 then return value end
 end
 
--- 仅供本模块使用。按等级降序查找，伤害和倍率各自沿用最近的低等级有效值。
+-- 仅供本模块使用。按等级降序查找，力量和范围倍率各自沿用最近的低等级有效值。
 function Runtime.ReadShovelLevels(dataTable)
     if not UGCGameSystem.IsServer() then return end
     if not UE.IsValid(dataTable) then return end
@@ -578,10 +578,11 @@ function Runtime.ReadShovelLevels(dataTable)
     local levels = {}
     for name, row in pairs(rows) do
         local level = Grid.PositiveInt(row.Level)
-        local damage = Grid.PositiveInt(row.VoxelDamage)
+        local strength = row.StrengthMultiplier
+        if not Grid.IsFinite(strength) or strength <= 0 then strength = nil end
         local brush = Runtime.ValidBrushMultiplier(row.BrushMultiplier)
-        if level and (damage or brush) then
-            levels[#levels + 1] = {name=tostring(name), level=level, vertexDamage=damage, brushMultiplier=brush}
+        if level and (strength or brush) then
+            levels[#levels + 1] = {name=tostring(name), level=level, strengthMultiplier=strength, brushMultiplier=brush}
         end
     end
     if #levels == 0 then return end
@@ -595,7 +596,7 @@ end
 function Runtime.ResolveShovelDigSettings(level)
     if not UGCGameSystem.IsServer() then return end
     local game = UGCGameSystem.GetGameState()
-    local damage, brush
+    local strength, brush
     if UE.IsValid(game) then
         if not game.SdfShovelLevels then
             game.SdfShovelLevels = Runtime.ReadShovelLevels(game.ShovelLevelTable)
@@ -603,55 +604,79 @@ function Runtime.ResolveShovelDigSettings(level)
         level = Grid.PositiveInt(level) or 1
         for _, row in ipairs(game.SdfShovelLevels or {}) do
             if row.level <= level then
-                damage = damage or row.vertexDamage
+                strength = strength or row.strengthMultiplier
                 brush = brush or row.brushMultiplier
-                if damage and brush then break end
+                if strength and brush then break end
             end
         end
     end
-    return {vertexDamage=damage or defaultVertexDamage, brushMultiplier=brush or 1}
+    return {strengthMultiplier=strength or 1, brushMultiplier=brush or 1}
 end
 
--- 仅供本模块使用。按门槛降序整理，重复门槛优先取行名靠前的有效行。
-function Runtime.ReadStrengthDigTiers(dataTable)
+-- 仅供本模块使用。按推荐面板力量排序，跳过大厅、无效行及重复锚点。
+function Runtime.ReadStrengthAnchors()
     if not UGCGameSystem.IsServer() then return end
-    if not UE.IsValid(dataTable) then return end
-    local rows = UGCGameSystem.GetDataTableData(dataTable)
-    if not rows then return end
-    local tiers = {}
-    for name, row in pairs(rows) do
-        local minimum = BigNumber.ParseConfig(row.MinStrength)
-        local damage = Grid.PositiveInt(row.DamageMultiplier)
-        local brush = Runtime.ValidBrushMultiplier(row.BrushMultiplier)
-        if minimum and damage and brush then
-            tiers[#tiers + 1] = {name = tostring(name), minimum = minimum,
-                damageMultiplier = damage, brushMultiplier = brush}
+    local index = GameData.GetAreaIndex()
+    if not index then return end
+    local rows = {}
+    for id, row in pairs(index.ByID) do
+        if id > 0 then
+            local panel = tonumber(BigNumber.ParseConfig(row.StrengthNeed) or "")
+            local power, brush = row.ActualStrength, row.StrengthBrushMultiplier
+            if Grid.IsFinite(panel) and panel > 0 and Grid.IsFinite(power) and power > 0
+                and Grid.IsFinite(brush) and brush > 0 then
+                rows[#rows+1] = {id=id, panel=panel, power=power, brush=brush}
+            end
         end
     end
-    if #tiers == 0 then return end
-    table.sort(tiers, function(a, b)
-        if a.minimum == b.minimum then return a.name < b.name end
-        return BigNumber.IsAtLeast(a.minimum, b.minimum)
+    if #rows == 0 then return end
+    table.sort(rows, function(a, b)
+        if a.panel == b.panel then return a.id < b.id end
+        return a.panel < b.panel
     end)
-    return tiers
+    local anchors = {}
+    for _, row in ipairs(rows) do
+        local prev = anchors[#anchors]
+        if not prev or row.panel > prev.panel then
+            if prev then row.logSpan = math.log(row.panel / prev.panel) end
+            anchors[#anchors+1] = row
+        end
+    end
+    return anchors
+end
+
+-- 仅供本模块使用。首段从零线性增长，末段延续最后一段斜率，不按玩家所在区域切档。
+function Runtime.EvaluateStrength(anchors, panel)
+    local lower = anchors[1]
+    if panel <= lower.panel then
+        local t = panel / lower.panel
+        return lower.power * t, lower.brush * t
+    end
+    for i = 2, #anchors do
+        local upper = anchors[i]
+        if panel <= upper.panel or i == #anchors then
+            local t = math.log(panel / lower.panel) / upper.logSpan
+            return lower.power + (upper.power - lower.power) * t,
+                lower.brush + (upper.brush - lower.brush) * t
+        end
+        lower = upper
+    end
+    return lower.power, lower.brush
 end
 
 function Runtime.ResolveStrengthDigSettings(attacker)
     if not UGCGameSystem.IsServer() then return end
     local playerState = UGCGameSystem.GetPlayerStateByPlayerPawn(attacker)
-    if not UE.IsValid(playerState) or not playerState.bStrengthLoaded then return defaultStrengthDig end
+    if not UE.IsValid(playerState) or not playerState.bStrengthLoaded then return end
+    -- 存档和训练仍用精确整数字符串，只有挖掘插值需要浮点数。
+    local panel = tonumber(playerState.PlayerStrength)
+    if not Grid.IsFinite(panel) or panel < 0 then return end
     local game = UGCGameSystem.GetGameState()
-    if not UE.IsValid(game) then return defaultStrengthDig end
-    -- 同局所有地形共用一份纯 Lua 档位。表尚未就绪时下次命中重试。
-    if not game.SdfStrengthDigTiers then
-        game.SdfStrengthDigTiers = Runtime.ReadStrengthDigTiers(game.SdfStrengthTable)
+    if not UE.IsValid(game) then return end
+    if not game.SdfStrengthAnchors then game.SdfStrengthAnchors = Runtime.ReadStrengthAnchors() end
+    if game.SdfStrengthAnchors then
+        return Runtime.EvaluateStrength(game.SdfStrengthAnchors, panel)
     end
-    if game.SdfStrengthDigTiers then
-        for _, settings in ipairs(game.SdfStrengthDigTiers) do
-            if BigNumber.IsAtLeast(playerState.PlayerStrength, settings.minimum) then return settings end
-        end
-    end
-    return defaultStrengthDig
 end
 
 -- 已入队的操作沿用命中时的保护区快照，空表也有效。仅服务端直接调用时补取当前范围。

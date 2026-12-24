@@ -8,7 +8,8 @@ local Bag = UGCBackpackSystemV2
 
 -- 仅供本组件使用。快捷栏始终使用定长数组，空位不影响后续引用。
 function YXQuickBarComponent:Capacity()
-    return math.max(3, math.min(40, math.floor(self.SlotCount or 10)))
+    local Config = Item.Config()
+    return math.max(3, Config and Config.LastLocked or 0, math.min(40, math.floor(self.SlotCount or 10)))
 end
 
 function YXQuickBarComponent:ReceiveBeginPlay()
@@ -60,7 +61,7 @@ function YXQuickBarComponent:OnInventoryChanged()
     end, false)
 end
 
--- 首次取得按排序尝试加入，普通道具满栏时保留在背包。配置未就绪时不改旧档。
+-- 固定格先保留同类选择。旧档的宝物尽量原位保留，被挤出的引用按原顺序补空。
 function YXQuickBarComponent:RefreshInventory()
     if not UGCGameSystem.IsServer() then return end
     local PC = self:GetOwner()
@@ -70,17 +71,32 @@ function YXQuickBarComponent:RefreshInventory()
     if not State or not State.QuickLayout or not State.OriginalTreasureBag then return end
     local Allowed, Required, Defaults, Granted = Item.Inventory(PC, State.QuickLayout, State.QuickGranted)
     if not Allowed then return end
-    local Layout = {}
-    for I = 1, self:Capacity() do
-        local Ref = State.QuickLayout[I] or Item.Empty
-        if Item.IsTreasure(Ref) then
-            local Entry = Item.Entry(State, Ref)
-            if not Entry or self:ShouldRemove(Ref, Entry) then Ref = Item.Empty end
-        elseif not Allowed[Ref] then
-            Ref = Item.Empty
+    local Layout, Displaced, Selected = {}, {}, {}
+    local Capacity = self:Capacity()
+    local Locked = Item.Config().Locked
+    for I = 1, Capacity do Layout[I] = Locked[I] or Item.Empty end
+    for I, Ref in ipairs(State.QuickLayout) do
+        local Target = Item.LockedSlot(Ref)
+        if Target then
+            if Allowed[Ref] and (I == Target or not Selected[Target]) then
+                Layout[Target], Selected[Target] = Ref, true
+            end
+        else
+            local bKeep = Allowed[Ref]
+            if Item.IsTreasure(Ref) then
+                local Entry = Item.Entry(State, Ref)
+                bKeep = Entry and not self:ShouldRemove(Ref, Entry)
+            end
+            if bKeep then
+                if Locked[I] or I > Capacity then
+                    Displaced[#Displaced + 1] = Ref
+                else
+                    Layout[I] = Ref
+                end
+            end
         end
-        Layout[I] = Ref
     end
+    Item.FillRequired(Layout, Displaced)
     local Pending = Item.FillRequired(Layout, Required)
     Item.FillRequired(Layout, Defaults)
     if not State:SaveQuickLayout(Layout, State.bQuickFolded, Granted) then return end
@@ -150,6 +166,7 @@ function YXQuickBarComponent:ResolveDraft(State, Payload, Required, Tools)
         else
             return
         end
+        if not Item.Accepts(#Layout + 1, Ref) then return end
         local Key = Ref
         local Previous = Seen[Key]
         if Previous then
@@ -182,7 +199,7 @@ function YXQuickBarComponent:AppendTreasure(State, Payload)
         local PC = self:GetOwner()
         if not PC.YX_TreasureComponent:GetBagItemStatus(Entry, UGCGameSystem.GetPlayerKeyByPlayerController(PC)) then return end
     end
-    local Free = Item.Find(State.QuickLayout, Item.Empty)
+    local Free = Item.FreeSlot(State.QuickLayout)
     if not Free then return end
     local Layout = {}
     for I, Old in ipairs(State.QuickLayout) do
@@ -227,7 +244,7 @@ function YXQuickBarComponent:HandleRequest(Action, Serial, Payload)
         local Pos, Revision, OldRef = string.match(Payload, "^(%d+):(%d+):([OFI]%d+)$")
         Pos = tonumber(Pos)
         local Old = OldRef and Item.Row(OldRef)
-        if tonumber(Revision) == State.QuickRevision and Pos and Layout[Pos] == OldRef
+        if tonumber(Revision) == State.QuickRevision and Pos and not Item.IsLocked(Pos) and Layout[Pos] == OldRef
             and (not Old or not Old.bRequired) and Allowed[self.Pending] and not Item.Find(Layout, self.Pending) then
             local Copy = {}
             for I, Ref in ipairs(Layout) do Copy[I] = Ref end
@@ -274,7 +291,7 @@ function YXQuickBarComponent:AddTreasure(bOriginal, Data)
     return self.View:AddTreasure(Item.TreasureView(Ref, Data.TypeID, Data.Hidden, true), Data.QuickRevision)
 end
 
--- 背包详情、拖放与后续商城共用。只提交物品标识，服务端从背包和配置表重建资格。
+-- 背包详情和拖放共用。只提交物品标识，服务端按背包和格子类型验证。
 function YXQuickBarComponent:EquipItem(Data, Position)
     if UGCGameSystem.IsServer() then return false end
     if not Data or not UE.IsValid(self.View) then return false end
