@@ -2,6 +2,9 @@
 --Edit Below--
 local YXMutationComponent = {}
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
+-- 雷劫的闪电束从挂点向下发射，单独抬高源点，环身光效仍用表内偏移。
+local LightningPath = "/Game/Arts_Effect/ParticleSystems/Share/P_lightning_01.P_lightning_01"
+local LightningSourceLift = 2048
 
 -- 仅客户端创建表现，不移动宝物 Actor、展台或交互根节点。
 function YXMutationComponent:ClearEffects()
@@ -65,20 +68,23 @@ end
 
 function YXMutationComponent:SpawnEffect(Row, Path, bPrimary)
     if UGCGameSystem.IsServer() then return end
-    local Template = GameData.LoadTreasureAsset(GameData.TreasureAssetPath(Path))
-    self:AttachEmitter(Row, Template, bPrimary)
+    local AssetPath = GameData.TreasureAssetPath(Path)
+    local Template = GameData.LoadTreasureAsset(AssetPath)
+    local Lift = Row.MutationID == 8 and AssetPath == LightningPath and LightningSourceLift or 0
+    self:AttachEmitter(Row, Template, bPrimary, Lift)
 end
 
-function YXMutationComponent:AttachEmitter(Row, Template, bPrimary)
+function YXMutationComponent:AttachEmitter(Row, Template, bPrimary, Lift)
     if UGCGameSystem.IsServer() then return end
     if not UE.IsValid(Template) then return end
     local Size = (Row.EffectScale or 0) > 0 and Row.EffectScale or 1
+    local Height = (Row.EffectOffset or 0) + (Lift or 0)
     local Emitters = self.Emitters
     local Slot = #Emitters + 1
     local function Play()
         if not UE.IsValid(self) or self.Emitters ~= Emitters or not UE.IsValid(self.Mesh)
             or not UE.IsValid(Template) or UE.IsValid(Emitters[Slot]) then return end
-        local FX = UGCGameSystem.SpawnEmitterAttached(Template, self.Mesh, "", Vector.New(0, 0, Row.EffectOffset or 0),
+        local FX = UGCGameSystem.SpawnEmitterAttached(Template, self.Mesh, "", Vector.New(0, 0, Height),
             Rotator.New(0, 0, 0), Vector.New(Size, Size, Size), (EAttachLocation and EAttachLocation.KeepRelativeOffset) or 0, true)
         if not UE.IsValid(FX) then return end
         Emitters[Slot] = FX
