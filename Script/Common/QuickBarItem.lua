@@ -8,13 +8,23 @@ local Config
 local Actions = {Shovel="铲子", Dumbbell="哑铃", Trap="陷阱", Use="道具"}
 QuickBarItem.Empty = Empty
 
--- 本模块只缓存数据表配置，持有状态和编辑草稿归玩家所有。
+-- 恢复同字段 DataTable 时只需指定资源路径。留空时完全使用内置配置。
+local ItemTablePath = nil
+local DefaultTools = {
+    {ItemID=8310001, ActionType="Shovel", LockedSlot=1, SortPriority=1, bDefaultEquip=true},
+    {ItemID=8310003, ActionType="Dumbbell", LockedSlot=2, SortPriority=500, bDefaultEquip=true},
+    {ItemID=8310004, ActionType="Trap", LockedSlot=3, SortPriority=501, bDefaultEquip=true, bKeepWhenEmpty=true},
+}
+
+-- 只缓存配置。同类道具共用一个锁定格，默认项优先，其次按排序和 ID 选择。
 function QuickBarItem.Config()
     if Config then return Config end
-    local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(
-        "Asset/Data/Table/YX_QuickBarItemTable.YX_QuickBarItemTable"))
-    if not Rows then return end
-    local Index = {ByRef={}, Ordered={}}
+    local Rows = DefaultTools
+    if ItemTablePath then
+        Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(ItemTablePath))
+        if not Rows then return end
+    end
+    local Index = {ByRef={}, Ordered={}, Locked={}, ByType={}, LastLocked=0}
     for _, Row in pairs(Rows) do
         local ID = Row.ItemID
         if not ID or ID < 1 or not Actions[Row.ActionType] then return end
@@ -26,9 +36,23 @@ function QuickBarItem.Config()
     if #Index.Ordered == 0 then return end
     table.sort(Index.Ordered, function(A, B)
         local X, Y = Index.ByRef[A], Index.ByRef[B]
-        if X.SortPriority == Y.SortPriority then return X.ItemID < Y.ItemID end
-        return X.SortPriority < Y.SortPriority
+        local AOrder, BOrder = X.SortPriority or 1000, Y.SortPriority or 1000
+        if AOrder == BOrder then return X.ItemID < Y.ItemID end
+        return AOrder < BOrder
     end)
+    for _, Ref in ipairs(Index.Ordered) do
+        local Row = Index.ByRef[Ref]
+        local Pos, Kind = Row.LockedSlot or 0, Row.ActionType
+        if type(Pos) ~= "number" or Pos % 1 ~= 0 or Pos < 0 or Pos > 40 then return end
+        if Pos > 0 then
+            if Index.ByType[Kind] and Index.ByType[Kind] ~= Pos then return end
+            local Old = Index.ByRef[Index.Locked[Pos]]
+            if Old and Old.ActionType ~= Kind then return end
+            if not Old or (Row.bDefaultEquip and not Old.bDefaultEquip) then Index.Locked[Pos] = Ref end
+            Index.ByType[Kind] = Pos
+            Index.LastLocked = math.max(Index.LastLocked, Pos)
+        end
+    end
     Config = Index
     return Index
 end
@@ -42,6 +66,23 @@ end
 function QuickBarItem.Row(Ref)
     local Index = QuickBarItem.Config()
     return Index and Index.ByRef[Ref]
+end
+
+function QuickBarItem.IsLocked(Position)
+    local Index = QuickBarItem.Config()
+    return Index ~= nil and Index.Locked[Position] ~= nil
+end
+
+function QuickBarItem.LockedSlot(Ref)
+    local Row = QuickBarItem.Row(Ref)
+    if Row then return QuickBarItem.Config().ByType[Row.ActionType] end
+end
+
+-- 客户端与服务端共用。自由格不能容纳锁定类型，空位和宝物不能占锁定格。
+function QuickBarItem.Accepts(Position, Ref)
+    local Slot = QuickBarItem.LockedSlot(Ref)
+    if Slot then return Position == Slot end
+    return not QuickBarItem.IsLocked(Position)
 end
 
 function QuickBarItem.Treasure(bOriginal, Slot)
@@ -68,12 +109,26 @@ function QuickBarItem.Find(Layout, Ref)
     end
 end
 
--- 返回目标和原位置。背包已有快捷引用时移动或互换，未指定位置时不覆盖旧格。
+function QuickBarItem.FreeSlot(Layout)
+    for I, Ref in ipairs(Layout) do
+        if Ref == Empty and not QuickBarItem.IsLocked(I) then return I end
+    end
+end
+
+-- 锁定类型只从背包替换对应格，不交换、不找空位。自由格保留原来的移动规则。
 function QuickBarItem.Destination(Layout, Ref, Position)
     local From = QuickBarItem.Find(Layout, Ref)
+    local Locked = QuickBarItem.LockedSlot(Ref)
+    if Locked then
+        if Position and Position ~= Locked then return nil, "请放入对应类型的固定格" end
+        if From then return nil, "已在道具栏" end
+        if not Layout[Locked] then return nil, "无效位置" end
+        return Locked
+    end
+    if QuickBarItem.IsLocked(Position) or QuickBarItem.IsLocked(From) then return nil, "固定格只能替换同类道具" end
     if not Position then
         if From then return nil, "已在道具栏" end
-        Position = QuickBarItem.Find(Layout, Empty)
+        Position = QuickBarItem.FreeSlot(Layout)
         if not Position then return nil, "道具栏已满" end
     end
     if not Layout[Position] then return nil, "无效位置" end
@@ -84,8 +139,8 @@ end
 
 function QuickBarItem.Sorted(Layout)
     local List, Priorities = {}, {}
-    for _, Ref in ipairs(Layout) do
-        if Ref ~= Empty then
+    for I, Ref in ipairs(Layout) do
+        if Ref ~= Empty and not QuickBarItem.IsLocked(I) then
             local Row = QuickBarItem.Row(Ref)
             local Order = Row and Row.SortPriority or 1000
             local Pos = #List + 1
@@ -96,8 +151,15 @@ function QuickBarItem.Sorted(Layout)
             Priorities[Pos], List[Pos] = Order, Ref
         end
     end
-    for I = #List + 1, #Layout do List[I] = Empty end
-    return List
+    local Result, Next = {}, 1
+    for I, Ref in ipairs(Layout) do
+        if QuickBarItem.IsLocked(I) then
+            Result[I] = Ref
+        else
+            Result[I], Next = List[Next] or Empty, Next + 1
+        end
+    end
+    return Result
 end
 
 -- 用相同规则修正正式排列和旧版本草稿。背包删除保序，快捷栏留空不挪动。
@@ -168,8 +230,13 @@ function QuickBarItem.Inventory(PC, Layout, Granted)
     for _, Ref in ipairs(Index.Ordered) do
         local Row = Index.ByRef[Ref]
         local bOwned = (Bag.GetItemCountV2(PC, Row.ItemID) or 0) > 0
+        local Locked = Index.ByType[Row.ActionType]
         local bKeep = Row.bKeepWhenEmpty and QuickBarItem.Find(Layout, Ref) ~= nil
-        if bOwned or bKeep then
+        if Locked then
+            -- 零数量允许保留当前格，不能以此切换到未持有的另一个物品。
+            if bOwned or Layout[Locked] == Ref then Allowed[Ref] = true end
+            if bOwned then Seen[Ref] = true end
+        elseif bOwned or bKeep then
             Allowed[Ref] = true
             if Row.bRequired then
                 Required[#Required+1] = Ref
@@ -186,7 +253,7 @@ end
 function QuickBarItem.FillRequired(Layout, Required)
     for _, Ref in ipairs(Required) do
         if not QuickBarItem.Find(Layout, Ref) then
-            local I = QuickBarItem.Find(Layout, Empty)
+            local I = QuickBarItem.FreeSlot(Layout)
             if not I then return Ref end
             Layout[I] = Ref
         end
@@ -221,7 +288,7 @@ function QuickBarItem.ReadView(Text)
     local Ref, TypeID, Hidden, Available = string.match(Text, "^([^:]+):(%d+):(%d+):(%d+)$")
     if Ref then return QuickBarItem.TreasureView(Ref, tonumber(TypeID), tonumber(Hidden), Available == "1") end
     local Row = QuickBarItem.Row(Text)
-    return {Ref=Text, bRemovable=Row and not Row.bRequired}
+    return {Ref=Text, bRemovable=Row and not Row.bRequired and not QuickBarItem.LockedSlot(Text)}
 end
 
 function QuickBarItem.MeleeID(Pawn)
@@ -246,7 +313,7 @@ function QuickBarItem.Present(PC, View, bEdit)
     local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(PC)
     local Count = Bag.GetItemCountV2(PC, Row.ItemID) or 0
     local Result = {ID=Row.ItemID, bEnabled=Count > 0 and UE.IsValid(Pawn), Label=Actions[Row.ActionType],
-        bRemovable=not Row.bRequired}
+        bRemovable=not Row.bRequired and not QuickBarItem.LockedSlot(Ref)}
     if Row.ActionType == "Shovel" then
         Result.bSelected = UE.IsValid(Pawn) and Weapons.GetCurrentWeaponSlot(Pawn) == ESurviveWeaponPropSlot.SWPS_MeleeWeapon
             and QuickBarItem.MeleeID(Pawn) == Row.ItemID

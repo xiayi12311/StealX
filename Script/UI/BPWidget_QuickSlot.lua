@@ -60,9 +60,12 @@ function BPWidget_QuickSlot:Present(Data, bEdit, bForced)
     if UGCGameSystem.IsServer() then return end
     self.Data = Data
     self.Image_Rim:SetColorAndOpacity(Data.bSelected and {R=1,G=.72,B=.14,A=1} or {R=.55,G=.66,B=.72,A=.68})
-    self.Button_Use:SetIsEnabled(not bForced and (bEdit or Data.bEnabled == true))
-    self:SetRenderOpacity((bEdit and not bForced or Data.bEnabled or bForced and Data.bRemovable) and 1 or .56)
-    local bOption = bEdit and Data.bRemovable
+    -- 固定格在原生背包内仍能点击接收同类替换，不能移除或拖动。
+    local bEditable = bEdit and not Data.bLocked
+    local bUse = bEdit and (bEditable or self.Bar.Native ~= nil) or (not bEdit and Data.bEnabled)
+    self.Button_Use:SetIsEnabled(not bForced and bUse == true)
+    self:SetRenderOpacity((bEditable and not bForced or Data.bEnabled or bForced and Data.bRemovable) and 1 or .56)
+    local bOption = bEditable and Data.bRemovable
     self.Button_Option:SetVisibility(bOption and V.Visible or V.Collapsed)
     if bOption then self.Text_Option:SetText("×") end
     self.CanvasPanel_Native:SetVisibility(V.Collapsed)

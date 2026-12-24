@@ -102,8 +102,8 @@ end
 
 function Rope.Create(terrain, pawn, contact, triggerTransform, triggerExtent)
     if not UGCGameSystem.IsServer() then return false end
-    local anchor = Query.FindBottomAnchor(terrain, contact)
-    if not anchor then return false,"no_anchor" end
+    local anchor,reason,waitAt = Query.FindBottomAnchor(terrain,contact)
+    if not anchor then return false,reason or "no_anchor",nil,waitAt end
     local class = terrain.ReturnRopeClass
     if not UE.IsValid(class) then return false,"return_rope_class_unavailable" end
     local defaults = UGCObjectUtility.GetClassDefaultObject(class)
@@ -198,10 +198,22 @@ function Rope.Destroy(actor)
     actor = nil
 end
 
+-- 仅供本模块使用。区域刷新或 GM 清绳时，取消同一范围内尚未生成的请求。
+function Rope.CancelEntries(game,area)
+    if not UGCGameSystem.IsServer() or not UE.IsValid(game) then return end
+    for zone in pairs(game.SdfEntryZones or {}) do
+        local terrain = zone.terrain
+        if UE.IsValid(terrain) and (not area or area:IsPointInside(terrain:K2_GetActorLocation())) then
+            terrain.SdfRopeEntries = nil
+        end
+    end
+end
+
 -- 仅供区域刷新使用，销毁落在区域盒内的绳，返回销毁数量。
 function Rope.DestroyInArea(area)
     if not UGCGameSystem.IsServer() or not UE.IsValid(area) then return 0 end
     local game = UGCGameSystem.GetGameState()
+    Rope.CancelEntries(game,area)
     local active = UE.IsValid(game) and game.SdfActiveRopes
     local matching = {}
     for _, rope in pairs(active or {}) do
@@ -217,6 +229,7 @@ end
 function Rope.DestroyAll()
     if not UGCGameSystem.IsServer() then return 0 end
     local game = UGCGameSystem.GetGameState()
+    Rope.CancelEntries(game,nil)
     local active = UE.IsValid(game) and game.SdfActiveRopes
     local matching = {}
     for _, rope in pairs(active or {}) do
@@ -229,6 +242,10 @@ end
 function Rope.DestroyAttached(terrain)
     if not UGCGameSystem.IsServer() then return end
     local game = UGCGameSystem.GetGameState()
+    if UE.IsValid(game) and game.SdfEntryZones and terrain.SdfEntryZone then
+        game.SdfEntryZones[terrain.SdfEntryZone] = nil
+    end
+    terrain.SdfEntryZone,terrain.SdfRopeEntries = nil,nil
     local active = UE.IsValid(game) and game.SdfActiveRopes
     local matching = {}
     for _, rope in pairs(active or {}) do
@@ -349,6 +366,14 @@ end
 
 function Rope.Notify(kind, actor, key)
     if not UGCGameSystem.IsServer() then return end
+    -- 成功返程即结束本次进洞，先解开该玩家的去重，再通知陷阱等订阅方。
+    if kind == "returned" and key and UE.IsValid(actor) then
+        local terrain = actor.SdfRopeTerrain
+        if UE.IsValid(terrain) and terrain.SdfRopeEntries then
+            terrain.SdfRopeEntries[key] = nil
+            if not next(terrain.SdfRopeEntries) then terrain.SdfRopeEntries = nil end
+        end
+    end
     local game = UGCGameSystem.GetGameState()
     local events = UE.IsValid(game) and game.ReturnRopeEvents
     if events then events:Broadcast(kind,actor,key) end
@@ -376,37 +401,174 @@ function Rope.GetBySerial(serial)
     if UE.IsValid(actor) and actor.SdfRopeInfo and actor.SdfRopeInfo.serial == serial then return actor end
 end
 
--- 进盒事件由地形广播。仅对下落穿过盒顶的玩家生成或复用绳索。
-function Rope.OnTerrainEntry(terrain,pawn,owner,box,bFromSweep,hit)
+-- 地形和进洞盒在一局内固定。登记时缓存世界包围盒，下降轨迹靠近时再精确检查盒内坐标。
+function Rope.RegisterEntryBox(terrain, box)
     if not UGCGameSystem.IsServer() then return end
-    local otherComponent = pawn.CapsuleComponent
-    local velocity, position = pawn:GetVelocity(), pawn:K2_GetActorLocation()
-    if velocity.Z >= -1 then return end
+    local game = UGCGameSystem.GetGameState()
+    if not UE.IsValid(game) then return end
     local transform, extent = box:K2_GetComponentToWorld(), box:GetUnscaledBoxExtent()
-    local contact = bFromSweep and hit and hit.ImpactPoint
-    if not contact or math.abs(contact.Z-position.Z) > otherComponent:GetScaledCapsuleHalfHeight()+5 then
-        contact = position
+    local zone = {terrain=terrain, transform=transform, extent=extent,
+        minX=math.huge, minY=math.huge, minZ=math.huge, maxX=-math.huge, maxY=-math.huge, maxZ=-math.huge}
+    for x=-1,1,2 do
+        for y=-1,1,2 do
+            for z=-1,1,2 do
+                local v = KismetMathLibrary.TransformLocation(transform,Vector.New(x*extent.X,y*extent.Y,z*extent.Z))
+                zone.minX,zone.maxX = math.min(zone.minX,v.X),math.max(zone.maxX,v.X)
+                zone.minY,zone.maxY = math.min(zone.minY,v.Y),math.max(zone.maxY,v.Y)
+                zone.minZ,zone.maxZ = math.min(zone.minZ,v.Z),math.max(zone.maxZ,v.Z)
+            end
+        end
     end
-    local _, top = Rope.BoxZRange(transform,extent,contact.X,contact.Y,contact.Z)
-    if not top then
-        contact = position
-        _, top = Rope.BoxZRange(transform,extent,contact.X,contact.Y,contact.Z)
+    game.SdfEntryZones = game.SdfEntryZones or {}
+    if terrain.SdfEntryZone then game.SdfEntryZones[terrain.SdfEntryZone] = nil end
+    terrain.SdfEntryZone = zone
+    game.SdfEntryZones[zone] = true
+end
+
+-- 仅供本模块使用。中心已经入盒，或相邻采样间从上方穿过薄盒，均取原盒顶上的位置。
+function Rope.EntryContact(zone, prev, current)
+    if current.Z > zone.maxZ or prev.Z < zone.minZ
+        or math.max(prev.X,current.X) < zone.minX or math.min(prev.X,current.X) > zone.maxX
+        or math.max(prev.Y,current.Y) < zone.minY or math.min(prev.Y,current.Y) > zone.maxY then return end
+    local t,e = zone.transform,zone.extent
+    local a = KismetMathLibrary.InverseTransformLocation(t,Vector.New(prev.X,prev.Y,prev.Z))
+    local b = KismetMathLibrary.InverseTransformLocation(t,current)
+    if a.Z > e.Z and b.Z <= e.Z then
+        local fraction = (a.Z-e.Z)/(a.Z-b.Z)
+        local x,y = a.X+(b.X-a.X)*fraction, a.Y+(b.Y-a.Y)*fraction
+        if math.abs(x) <= e.X and math.abs(y) <= e.Y then
+            return KismetMathLibrary.TransformLocation(t,Vector.New(x,y,e.Z))
+        end
     end
-    if not top then return end
-    local feet = position.Z-otherComponent:GetScaledCapsuleHalfHeight()
-    if feet < top-math.max(10,math.abs(velocity.Z)*0.12) or feet > top+10 then return end
-    local ropeContact = Vector.New(contact.X,contact.Y,top)
-    -- 触发点落在已有绳的触发盒内就直接复用，绳索保留到区域刷新才销毁。
-    local existing = Rope.FindReusable(terrain,ropeContact,transform,extent)
-    if existing then
-        Rope.Notify("rope",existing,owner)
+    if math.abs(b.X) <= e.X and math.abs(b.Y) <= e.Y and math.abs(b.Z) <= e.Z then
+        local _,top = Rope.BoxZRange(t,e,current.X,current.Y,current.Z)
+        if top then return Vector.New(current.X,current.Y,top) end
+    end
+end
+
+-- 仅用服务端已有的连续下落轨迹，正常移动、传送和返程不走此入口。
+function Rope.CheckEntryBoxes(pawn, prev, current)
+    if not UGCGameSystem.IsServer() then return end
+    local game = UGCGameSystem.GetGameState()
+    local zones = UE.IsValid(game) and game.SdfEntryZones
+    if not zones then return end
+    for zone in pairs(zones) do
+        local contact = Rope.EntryContact(zone,prev,current)
+        if contact then
+            local terrain = zone.terrain
+            if UE.IsValid(terrain) and terrain.bEnableReturnRope then
+                terrain:HandleSdfEntry(pawn,terrain.RopeTriggerBox,false,nil,contact)
+            end
+        end
+    end
+end
+
+-- 仅供本模块使用。区分原生事件与中心轨迹补判，碰撞等待期间不重复输出。
+function Rope.LogEntry(terrain,entry,result)
+    ugcprint(string.format("[OLA] type=event module=SdfRope side=server event=spawn player=%d target=%s source=%s result=%s",
+        entry.owner,UGCObjectUtility.GetObjectName(terrain),entry.source,result))
+end
+
+-- 仅供本模块使用。等待期间其他玩家可能已生成绳索，每次尝试均先查复用。
+function Rope.TryEntry(terrain,entry)
+    if not UGCGameSystem.IsServer() then return end
+    local contact,transform,extent = entry.contact,entry.transform,entry.extent
+    local actor = Rope.FindReusable(terrain,contact,transform,extent)
+    local reason,waitAt
+    entry.waitAt = nil
+    if not actor then
+        local bCreated
+        bCreated,reason,actor,waitAt = Rope.Create(terrain,entry.pawn,contact,transform,extent)
+        if not bCreated then
+            if reason == "collision_pending" then
+                entry.waitAt = waitAt or contact
+                if entry.bWaiting then return end
+                entry.bWaiting = true
+            elseif entry.source == "overlap" then
+                -- 位置相关的失败才允许补试。资源或配置错误不会因换点而恢复。
+                entry.bRetryCenter = reason == "no_clearance_below_anchor" or reason == "no_interactable_rope_segment"
+                    or reason == "anchor_outside_trigger" or reason == "no_anchor"
+            end
+            Rope.LogEntry(terrain,entry,reason or "rejected")
+            return
+        end
+        reason = "created"
+    end
+    Rope.Notify("rope",actor,entry.owner)
+    Rope.LogEntry(terrain,entry,reason or "reused")
+end
+
+-- 仅供本模块使用。等待原生点的碰撞时记下首次穿盒点，原生点失败后最多补试一次。
+function Rope.RetryAtCenter(terrain,entry,center)
+    if not UGCGameSystem.IsServer() or entry.source ~= "overlap" or not center then return end
+    if entry.waitAt then
+        entry.centerContact = entry.centerContact or center
+    elseif entry.bRetryCenter then
+        entry.source,entry.contact = "center",center
+        entry.bRetryCenter,entry.centerContact = nil,nil
+        Rope.TryEntry(terrain,entry)
+    end
+end
+
+-- 仅由服务端地形更新驱动。玩家穿过盒子后仍使用入洞点，碰撞未提交时不重复搜索底层。
+function Rope.UpdateEntries(terrain)
+    if not UGCGameSystem.IsServer() then return end
+    local entries = terrain.SdfRopeEntries
+    local now = UGCGameSystem.GetTimeSeconds(terrain)
+    for owner,entry in pairs(entries) do
+        if now >= entry.expires then
+            if entry.waitAt then Rope.LogEntry(terrain,entry,"collision_timeout") end
+            entries[owner] = nil
+        elseif entry.waitAt and Query.IsCollisionReady(terrain,entry.waitAt,0) then
+            local controller = UGCGameSystem.GetPlayerControllerByPlayerKey(owner)
+            local pawn = entry.pawn
+            if not terrain.bEnableReturnRope or not UE.IsValid(controller) or not UE.IsValid(pawn)
+                or not UE.IsValid(pawn.CapsuleComponent)
+                or UGCGameSystem.GetPlayerPawnByPlayerController(controller) ~= pawn
+                or controller:IsGameplayPawnDead(pawn)
+                or (UE.IsValid(pawn.YXRopeClimbingComponent) and pawn.YXRopeClimbingComponent:IsUsingRope())
+                or pawn:K2_GetActorLocation().Z > entry.contact.Z+pawn.CapsuleComponent:GetScaledCapsuleHalfHeight()+10 then
+                entries[owner] = nil
+                Rope.LogEntry(terrain,entry,"cancelled")
+            else
+                Rope.TryEntry(terrain,entry)
+                if entry.centerContact then Rope.RetryAtCenter(terrain,entry,entry.centerContact) end
+            end
+        end
+    end
+    if not next(entries) then terrain.SdfRopeEntries = nil end
+end
+
+-- 原生重叠按脚底穿过盒顶判定。中心轨迹已在专服验证，落地帧垂直速度可能已清零。
+function Rope.OnTerrainEntry(terrain,entry,box,bFromSweep,hit,fallback)
+    if not UGCGameSystem.IsServer() then return end
+    if entry.contact then
+        if fallback then Rope.RetryAtCenter(terrain,entry,fallback) end
         return
     end
-    local bCreated, reason, actor = Rope.Create(terrain,pawn,ropeContact,transform,extent)
-    if bCreated then Rope.Notify("rope",actor,owner) end
-    if not bCreated then
-        ugcprint(string.format("[OLA] type=event module=SdfRope side=server event=spawn player=%d result=%s",owner,reason or "rejected"))
+    local transform,extent = box:K2_GetComponentToWorld(),box:GetUnscaledBoxExtent()
+    entry.source = fallback and "center" or "overlap"
+    if fallback then
+        entry.contact = fallback
+    else
+        local pawn = entry.pawn
+        local velocity, position = pawn:GetVelocity(), pawn:K2_GetActorLocation()
+        if velocity.Z >= -1 or not UE.IsValid(pawn.CapsuleComponent) then return end
+        local halfHeight = pawn.CapsuleComponent:GetScaledCapsuleHalfHeight()
+        local contact = bFromSweep and hit and hit.ImpactPoint
+        if not contact or math.abs(contact.Z-position.Z) > halfHeight+5 then contact = position end
+        local _,top = Rope.BoxZRange(transform,extent,contact.X,contact.Y,contact.Z)
+        if not top then
+            contact = position
+            _,top = Rope.BoxZRange(transform,extent,contact.X,contact.Y,contact.Z)
+        end
+        if not top then return end
+        local feet = position.Z-halfHeight
+        if feet < top-math.max(10,math.abs(velocity.Z)*0.12) or feet > top+10 then return end
+        entry.contact = Vector.New(contact.X,contact.Y,top)
     end
+    entry.transform,entry.extent = transform,extent
+    Rope.TryEntry(terrain,entry)
 end
 
 return Rope
