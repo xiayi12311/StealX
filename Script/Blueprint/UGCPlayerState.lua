@@ -720,16 +720,12 @@ function UGCPlayerState:CompleteTreasureAppraisal(Actor, Treasure)
     return true
 end
 
--- 入口和扣石前共用同一判定。即使完成回调尚未执行，到点后也禁止变异。
+-- 入口和扣石前均校验鉴定记录、归属和展演状态。
 function UGCPlayerState:IsMutationAppraisalActive(Item)
     if not UGCGameSystem.IsServer() then return false end
     local Actor = Item and Item.Actor
-    if not UE.IsValid(Actor) or Actor.AppraisalEntry ~= Item or not Actor:IsIncubating()
-        or Actor.IncubateOwnerKey ~= UGCGameSystem.GetPlayerKeyByPlayerState(self) then return false end
-    local Clock = Actor.IncubateClock
-    local Now = UGCTimeSystem.Now()
-    return Now and Now > 0 and Item.FinishAt > Now and Clock and Clock.FinishAt
-        and Clock.FinishAt > UGCGameSystem.GetGameState():GetServerWorldTimeSeconds() or false
+    return UE.IsValid(Actor) and Actor.AppraisalEntry == Item and Actor:CanReceiveMutation()
+        and Actor.IncubateOwnerKey == UGCGameSystem.GetPlayerKeyByPlayerState(self)
 end
 
 -- 仅服务端调用。先生成候选存档并检查容量，落盘前不改内存中的宝物。
@@ -743,7 +739,7 @@ function UGCPlayerState:ApplyTreasureMutation(PC, Item, Row, bGM)
         if not UGCGameSystem.IsEnableGM(PC) or Item.TableID ~= 0 then return "当前无法进行 GM 变异" end
         Items, Key = self.TreasureBag, TreasureBagKey
     elseif not self:IsMutationAppraisalActive(Item) then
-        return "只能对正在鉴定的宝物使用变异石，未消耗道具"
+        return "只能在开始鉴定后、点击完成鉴定前使用变异石，未消耗道具"
     end
     local bFound = false
     for _, Entry in ipairs(Items or {}) do

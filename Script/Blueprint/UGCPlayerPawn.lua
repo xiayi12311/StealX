@@ -9,6 +9,7 @@ local UGCPlayerPawn = {
     MoveOrientRotationRate = 720,
     RunningMachineYaw = -1, -- 负值表示未上机，0 是有效朝向
     HeldTreasureCount = 0,
+    HeldMutationSerial = 0,
     RunningTrackID = 0, -- 只同步外观 ID，收益由专服查表。
     RopeAnimState = 0, -- 0 脱离，1 悬停，2 升降，3 绳顶腾空上升（仅姿势）
 }
@@ -179,6 +180,7 @@ function UGCPlayerPawn:ReceiveBeginPlay()
     if UGCGameSystem.IsServer() then
         self:InitInServer()
     else
+        self:OnRep_HeldMutationSerial()
         NewGuide.OnPawnReady(self)
     end
 
@@ -332,6 +334,14 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
     self.MoveOrientCheckTick = (self.MoveOrientCheckTick or 0) + 1
     if self.RunningMachineYaw >= 0 or self.MoveOrientCheckTick >= 10 then
         self.MoveOrientCheckTick = 0
+        if UGCGameSystem.IsServer() and self.HeldMutationRow then
+            local PC = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
+            if not UE.IsValid(PC) or not self:CanHoldMutationStone(UGCGameSystem.GetPlayerStateByPlayerPawn(self))
+                or (UGCGameSystem.GetTimeSeconds(self) > self.MutationHolsterUntil and UE.IsValid(UGCWeaponManagerSystem.GetCurrentWeapon(self)))
+                or (UGCBackpackSystemV2.GetItemCountV2(PC, self.HeldMutationRow.ItemID) or 0) < 1 then
+                self:StowMutationStone()
+            end
+        end
         self:EnsureMoveOrientationMode()
         self:AlignToRunningMachine()
     end
@@ -347,6 +357,7 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
 end
 
 function UGCPlayerPawn:ReceiveEndPlay()
+    if not UGCGameSystem.IsServer() then self:ClearMutationStoneModel() end
     if UGCGameSystem.IsServer() then
         self.DynamicStateEnterHandle:Remove(self.ChangeState, self)
     end
@@ -403,7 +414,53 @@ function UGCPlayerPawn:RPC_RequestWorldGuideGoal(route, runId)
 end
 
 function UGCPlayerPawn:GetReplicatedProperties()
-    return "RopeAnimState", "RunningMachineYaw", "HeldTreasureCount", "RunningTrackID"
+    return "RopeAnimState", "RunningMachineYaw", "HeldTreasureCount", "RunningTrackID", "HeldMutationSerial"
+end
+
+function UGCPlayerPawn:CanHoldMutationStone(State)
+    if not UGCGameSystem.IsServer() then return false end
+    local Training = self.YXDumbbellTrainingComponent
+    return UE.IsValid(State) and self:IsAlive() and not self:IsActionRestricted() and not self:NeedsCarryPose()
+        and not State.bRunningMachine and State.StrengthTrainingState ~= "active"
+        and not (UE.IsValid(Training) and Training:IsTraining())
+end
+
+function UGCPlayerPawn:StowMutationStone()
+    if not UGCGameSystem.IsServer() then return end
+    self.MutationHolsterUntil = nil
+    self.HeldMutationRow = nil
+    self.HeldMutationSerial = 0
+end
+
+function UGCPlayerPawn:ClearMutationStoneModel()
+    if UGCGameSystem.IsServer() then return end
+    if UE.IsValid(self.MutationStoneModel) then
+        UGCActorComponentUtility.DestroyActor(self.MutationStoneModel)
+    end
+    self.MutationStoneModel = nil
+end
+
+function UGCPlayerPawn:OnRep_HeldMutationSerial()
+    if UGCGameSystem.IsServer() then return end
+    if self.HeldMutationSerial == 0 then return self:ClearMutationStoneModel() end
+    if UE.IsValid(self.MutationStoneModel) or not UE.IsValid(self.Mesh) then return end
+    local Class = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(
+        "Asset/Blueprint/YXBlueprint/Treasure/BP_HeldMutationStone.BP_HeldMutationStone_C"))
+    if not UE.IsValid(Class) then return end
+    local Prop = UGCActorComponentUtility.SpawnActor(self, Class, self:K2_GetActorLocation(),
+        Rotator.New(0, 0, 0), Vector.New(1, 1, 1), self)
+    if not UE.IsValid(Prop) then return end
+    Prop:SetActorEnableCollision(false)
+    local Model = Prop.StoneMesh
+    local Snap = EAttachmentRule.SnapToTarget
+    if not UE.IsValid(Model) or not Model:K2_AttachToComponent(self.Mesh, "item_lSocket", Snap, Snap, Snap, false) then
+        UGCActorComponentUtility.DestroyActor(Prop)
+        ugcprint("[UGCPlayerPawn] 变异石挂接失败 Serial=" .. tostring(self.HeldMutationSerial))
+        return
+    end
+    -- 水晶球模型原点在底部，中心高约 7 cm。
+    Model:K2_SetRelativeLocation(Vector.New(0, 0, -7), false, nil, true)
+    self.MutationStoneModel = Prop
 end
 
 function UGCPlayerPawn:OnRep_RunningTrackID()
@@ -491,6 +548,7 @@ end
 -- 状态变化和强制死亡共用，控制器对同一次死亡只调用一次。
 function UGCPlayerPawn:CleanupOnDeath()
     if not UGCGameSystem.IsServer() then return end
+    self:StowMutationStone()
     self.NativeVaultController = nil
     if self.TrapHolder then self:EndTrapHold() end
     if self.ShovelStagger then self:EndShovelStagger() end

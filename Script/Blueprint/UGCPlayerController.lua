@@ -460,7 +460,7 @@ end
 
 function UGCPlayerController:GetAvailableServerRPCs()
     return "RPC_QuickBar", "RPC_RecoverTrap", "RPC_TrapHand", "GM_Function", "RPC_RequestSdfHistory", "RPC_SetStrengthTraining", "C2S_CarryOriginalTreasure",
-        "C2S_RequestTreasurePage", "C2S_CarryTreasure", "C2S_SellTreasure", "C2S_ConfirmMutation"
+        "C2S_RequestTreasurePage", "C2S_CarryTreasure", "C2S_SellTreasure", "C2S_ConfirmMutation", "C2S_StowMutationStone"
 end
 
 -- 客户端只指定选择，实际生成数据以所属 PlayerState 的存档为准。
@@ -509,55 +509,70 @@ function UGCPlayerController:ReportMutation(Message)
     if UE.IsValid(self.YXWidgetMangerComponent) then self.YXWidgetMangerComponent:ShowTipsUI_Server(Message) end
 end
 
--- 物编发起一次选择。道具和目标均在确认时由服务端重新校验。
+-- 换石或发起一次有效尝试时更新序号，防止重复请求扣石，保留手持模型。
+function UGCPlayerController:AdvanceMutationSerial(Pawn)
+    if not UGCGameSystem.IsServer() then return end
+    self.MutationSerial = (self.MutationSerial or 0) % 2147483647 + 1
+    Pawn.HeldMutationSerial = self.MutationSerial
+end
+
 function UGCPlayerController:UseMutationStone(ItemID)
     if not UGCGameSystem.IsServer() then return end
     local Index = GameData.GetMutationIndex()
     local Row = Index and Index.ByItem[ItemID]
-    local State, Key = self:GetTreasureBagState()
-    if not Row or not State or self:IsTrapped() or not UGCBackpackSystemV2.CheckInitPersistCompleted(self)
-        or (UGCBackpackSystemV2.GetItemCountV2(self, ItemID) or 0) < 1 then
-        return self:ReportMutation("变异石或背包尚不可用")
-    end
-    self.MutationRequest = nil
-    local Targets = {}
-    for _, Item in ipairs(State.IncubatingTreasures or {}) do
-        if State:IsMutationAppraisalActive(Item) then
-            Targets[#Targets + 1] = { Item = Item, Mask = Item.MutationMask or 0 }
-        end
-    end
-    if #Targets == 0 then return self:ReportMutation("请先开始鉴定，变异石只能在鉴定倒计时内使用") end
-    self.MutationSerial = (self.MutationSerial or 0) % 2147483647 + 1
-    self.MutationRequest = { Row = Row, PlayerKey = Key, Serial = self.MutationSerial, Targets = Targets }
-    UnrealNetwork.CallUnrealRPC(self, self, "S2C_SelectMutation", self.MutationSerial, Row.MutationID)
-end
-
-function UGCPlayerController:S2C_SelectMutation(Serial, ID)
-    if UGCGameSystem.IsServer() then return end
-    local Index = GameData.GetMutationIndex()
-    local Row = Index and Index.ByID[ID]
-    if not Row or not UE.IsValid(self.YXWidgetMangerComponent) then return end
-    self.PendingMutationSelection = { Row = Row, Serial = Serial }
-    self.YXWidgetMangerComponent:ShowUIByName("TreasureBag")
-end
-
--- 仅接受本次服务端快照中的编号，鉴定列表增删或重排时不按新下标重新选物。
-function UGCPlayerController:C2S_ConfirmMutation(Serial, Slot)
-    if not UGCGameSystem.IsServer() then return end
-    local State, Key = self:GetTreasureBagState()
-    local Request = self.MutationRequest
-    if not Request or not State or Request.Serial ~= Serial or Request.PlayerKey ~= Key then
-        return self:ReportMutation("变异请求已失效，请重新使用变异石")
-    end
-    self.MutationRequest = nil
-    local Target = type(Slot) == "number" and Slot >= 1 and Slot <= #Request.Targets
-        and Slot % 1 == 0 and Request.Targets[Slot]
+    local State = self:GetTreasureBagState()
     local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
-    if not Target or not Target.bShown or (Target.Item.MutationMask or 0) ~= Target.Mask
-        or self:IsTrapped() or not UE.IsValid(Pawn) or not Pawn:IsAlive() then
-        return self:ReportMutation("鉴定目标或玩家状态已变化，请重新选择")
+    if not Row or not State or not UE.IsValid(Pawn) or not Pawn:CanHoldMutationStone(State)
+        or not UGCBackpackSystemV2.CheckInitPersistCompleted(self)
+        or (UGCBackpackSystemV2.GetItemCountV2(self, ItemID) or 0) < 1 then
+        return self:ReportMutation("当前无法手持变异石，请检查背包和手持状态")
     end
-    local Message = State:ApplyTreasureMutation(self, Target.Item, Request.Row, false)
+    if Pawn.HeldMutationRow == Row then
+        Pawn:StowMutationStone()
+        return
+    end
+    if UE.IsValid(UGCWeaponManagerSystem.GetCurrentWeapon(Pawn)) then
+        self:InterruptShovelSwing(Pawn)
+        UGCWeaponManagerSystem.SwitchWeaponBySlot(Pawn, ESurviveWeaponPropSlot.SWPS_None, false)
+    end
+    Pawn.MutationHolsterUntil = UGCGameSystem.GetTimeSeconds(Pawn) + 1
+    Pawn.HeldMutationRow = Row
+    self:AdvanceMutationSerial(Pawn)
+    self:ReportMutation(string.format("已手持%s变异石，靠近已开始鉴定的宝物，在点击完成鉴定前可变异。成功率%.0f%%，成败均消耗一枚", Row.MutationName, Row.Probability * 100))
+end
+
+function UGCPlayerController:C2S_StowMutationStone(Serial)
+    if not UGCGameSystem.IsServer() then return end
+    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
+    if not UE.IsValid(Pawn) or not Pawn.HeldMutationRow or Serial ~= Pawn.HeldMutationSerial then
+        return self:ReportMutation("收回失败，手持变异石已变化")
+    end
+    Pawn:StowMutationStone()
+end
+
+function UGCPlayerController:C2S_ConfirmMutation(Serial, Target)
+    if not UGCGameSystem.IsServer() then return end
+    local State = self:GetTreasureBagState()
+    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
+    local Component = self.YXOriginalTreasureComponent
+    if not State or not UE.IsValid(Pawn) or not Pawn.HeldMutationRow or Serial ~= Pawn.HeldMutationSerial
+        or not Pawn:CanHoldMutationStone(State) or not UE.IsValid(Component) then
+        return self:ReportMutation("变异请求已失效，请检查手持状态")
+    end
+    local Nearby = Component:GetOriginalTreasureTargets("Mutate")
+    if not Nearby.Mutate or Nearby.Mutate ~= Target or Nearby.Active
+        or not State:IsMutationAppraisalActive(Nearby.Mutate.AppraisalEntry) then
+        return self:ReportMutation("请靠近自己鉴定中或待完成鉴定的宝物，未消耗变异石")
+    end
+    local Row = Pawn.HeldMutationRow
+    local Item = Nearby.Mutate.AppraisalEntry
+    local Mask, Reason = GameData.NextMutationMask(Item.MutationMask or 0, Row)
+    if not Mask then return self:ReportMutation(Reason) end
+    self:AdvanceMutationSerial(Pawn)
+    local Message = State:ApplyTreasureMutation(self, Item, Row, false)
+    if UE.IsValid(Pawn) and Pawn.HeldMutationRow == Row and UGCBackpackSystemV2.GetItemCountV2(self, Row.ItemID) == 0 then
+        Pawn:StowMutationStone()
+    end
     self:ReportMutation(Message)
 end
 
@@ -647,18 +662,10 @@ function UGCPlayerController:S2C_TreasureSold()
     if UE.IsValid(View) and not View.bOriginalTreasureTab then View:ShowTreasure(true) end
 end
 
-function UGCPlayerController:C2S_RequestTreasurePage(Request, First, MutationSerial)
+function UGCPlayerController:C2S_RequestTreasurePage(Request, First)
     if not UGCGameSystem.IsServer() then return end
     local State, Key = self:GetTreasureBagState()
-    local Targets
-    if MutationSerial and MutationSerial ~= 0 then
-        local Selection = self.MutationRequest
-        if not Selection or Selection.Serial ~= MutationSerial or Selection.PlayerKey ~= Key then
-            return self:ReportMutation("变异选择已失效，请重新使用变异石")
-        end
-        Targets = Selection.Targets
-    end
-    local Items = Targets or (State and State.TreasureBag)
+    local Items = State and State.TreasureBag
     if not State or type(Request) ~= "number" or Request < 1 or Request > 2147483647 or Request % 1 ~= 0
         or type(First) ~= "number" or First < 1 or First > math.max(1, #Items)
         or (First - 1) % TreasurePageSize ~= 0
@@ -683,26 +690,16 @@ function UGCPlayerController:C2S_RequestTreasurePage(Request, First, MutationSer
     local Last = math.min(First + TreasurePageSize - 1, #Items)
     local Rows = {}
     for Slot = First, Last do
-        if Targets then
-            local Target = Targets[Slot]
-            local Item = Target.Item
-            if State:IsMutationAppraisalActive(Item) and (Item.MutationMask or 0) == Target.Mask then
-                -- 鉴定结束前不下发隐藏款和天然词条。
-                Rows[#Rows + 1] = string.format("%d,%d,%.17g,0,%d,0", Slot, Item.TypeID, Item.Scale, Target.Mask)
-                Target.bShown = true
-            end
-        else
-            local Item = Items[Slot]
-            local bAvailable, bHeld = self.YX_TreasureComponent:GetBagItemStatus(Item, Key)
-            if bAvailable then
-                Rows[#Rows + 1] = string.format("%d,%d,%.17g,%d,%d,%d", Slot, Item.TypeID, Item.Scale, GameData.TreasureVariant(Item), Item.MutationMask or 0, bHeld and 1 or 0)
-            end
+        local Item = Items[Slot]
+        local bAvailable, bHeld = self.YX_TreasureComponent:GetBagItemStatus(Item, Key)
+        if bAvailable then
+            Rows[#Rows + 1] = string.format("%d,%d,%.17g,%d,%d,%d", Slot, Item.TypeID, Item.Scale, GameData.TreasureVariant(Item), Item.MutationMask or 0, bHeld and 1 or 0)
         end
     end
     self.TreasurePageRequest = Request
     self.NextTreasureSlot = Last < #Items and Last + 1 or 0
     -- 首页带回总占用，避免用当前页的物品数或预创建的控件数计算容量。
-    local Used = First == 1 and (Targets and #Targets or State:GetTreasureBagUsed()) or -1
+    local Used = First == 1 and State:GetTreasureBagUsed() or -1
     UnrealNetwork.CallUnrealRPC(self, self, "S2C_TreasurePage", Request, First, self.NextTreasureSlot, table.concat(Rows, ";"), Used, State.QuickRevision)
 end
 

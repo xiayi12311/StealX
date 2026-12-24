@@ -171,6 +171,9 @@ function BP_Treasure_Base:ApplyTreasureTrait(TraitMask, MutationMask)
     if MutationMask and MutationMask > 0 and UE.IsValid(self.YXMutationComponent) then
         bMutationMaterial = self.YXMutationComponent:ApplyEffects(MutationMask)
     end
+    if UE.IsValid(self.YXMutationComponent) then
+        self.YXMutationComponent:ApplyTraitParticles(Set)
+    end
     local Transition = self.YXMaterialTransitionComponent
     local bDirectMaterial = false
     if not bMutationMaterial and UE.IsValid(Transition) then
@@ -199,10 +202,7 @@ function BP_Treasure_Base:ApplyTreasureTrait(TraitMask, MutationMask)
 
     local function UpdateRainbow()
         if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
-        if not UE.IsValid(Material) then
-            self:StopTreasureTrait()
-            return
-        end
+        if not UE.IsValid(Material) then return end
         local T = UGCGameSystem.GetTimeSeconds(self) * 2
         local Phase = 2 * math.pi / 3
         Material:SetVectorParameterValue("Tint1", KismetMathLibrary.MakeColor(

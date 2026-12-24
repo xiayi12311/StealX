@@ -33,7 +33,7 @@ UGCGameData.MaterialTransitionTablePath = "Asset/Data/Table/YX_MaterialTransitio
 
 local TraitOrder = {}
 local TraitLimit = 3
-local TraitSets = { [0] = { Prefix = "", Ratio = 1 } }
+local TraitSets = { [0] = { Prefix = "", Ratio = 1, Rows = {} } }
 
 -- MaterialID 用于配表和 GM，Key 写入存档，不能随表的行顺序变化。
 function UGCGameData.LoadTreasureTraits()
@@ -126,13 +126,14 @@ function UGCGameData.GetTreasureTraits(Mask)
     if TraitSets[Mask] then return TraitSets[Mask] end
     if not UGCGameData.LoadTreasureTraits() then return end
     local Names, Sum, Ratio = {}, 0, 0
-    local Set = {}
+    local Set = { Rows = {} }
     for _, ID in ipairs(TraitOrder) do
         local Row = UGCGameData.GetTreasureTrait(ID)
         if Row and math.floor(Mask / Row.Key) % 2 == 1 then
             Sum = Sum + Row.Key
             Names[#Names + 1] = tostring(Row.MaterialName)
             Ratio = Ratio + tonumber(Row.IncomeRatio)
+            Set.Rows[#Set.Rows + 1] = Row
             if ID == UGCGameData.SpinTraitID then
                 Set.bSpin = true
             elseif ID == UGCGameData.RainbowTraitID then

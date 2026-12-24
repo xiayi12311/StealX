@@ -3,7 +3,9 @@
 ---@field Button_Drop UButton
 ---@field Button_FinishAuthenticate UButton
 ---@field Button_Incubate UButton
+---@field Button_Mutate UButton
 ---@field Button_PutIn UButton
+---@field Button_RecoverTrap UButton
 ---@field Button_SdfRope UButton
 ---@field Button_Steal UButton
 ---@field Button_StopRunning UButton
@@ -20,7 +22,7 @@ local BPWidget_IteractionButtons = { bInitDoOnce = false }
 -- 交互按钮 UI：控制原始宝物的拾取、放下、鉴定与完成鉴定
 --   WidgetSwitcher_PickDrop：index 0 = 偷取(pick)，index 1 = 放下(drop)，index 2 = 鉴定(incubate)，
 --                            index 3 = 完成鉴定(finish hatch)，index 4 = 收入背包(put in)，
---                            index 5 = 展示(display)，index 6 = 拿起(take)
+--                            index 5 = 展示(display)，index 6 = 拿起(take)，index 7 = 变异
 --   抱着宝物站在展台里 → 显示 展示（把宝物摆到展台上）；站在有展品的展台里 → 显示 拿起；
 --   鉴定展演中（相机已拉到原始宝物前、宝物还没出） → 不显示按钮；
 --   宝物已出现、等玩家收进背包 → 优先显示收入背包，收好后归位；
@@ -44,6 +46,7 @@ function BPWidget_IteractionButtons:Construct()
 	if UE.IsValid(PutInText) then PutInText:SetText("收入背包") end
 	self.Button_StowDumbbell.OnClicked:Add(self.OnStowDumbbell, self)
 	self.Button_RecoverTrap.OnClicked:Add(self.OnRecoverTrap, self)
+	self.Button_Mutate.OnClicked:Add(self.OnMutate, self)
 	if self.Button_SdfRope then self.Button_SdfRope:SetVisibility(ESlateVisibility.Collapsed) end
 	self:RefreshState()
 	if UE.IsValid(PC) then
@@ -70,6 +73,7 @@ function BPWidget_IteractionButtons:Destruct()
 	end
 	self.Button_StowDumbbell.OnClicked:Remove(self.OnStowDumbbell, self)
 	self.Button_RecoverTrap.OnClicked:Remove(self.OnRecoverTrap, self)
+	self.Button_Mutate.OnClicked:Remove(self.OnMutate, self)
 	self:BindStrengthTrainingDelegate(nil)
 	self:StopTimers()
 end
@@ -167,6 +171,12 @@ function BPWidget_IteractionButtons:Button_StopRunning_OnClicked()
 end
 function BPWidget_IteractionButtons:Button_TakeBack_OnClicked()
 	if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
+	local Serial = self:GetHeldMutationSerial()
+	if Serial then
+		local Controller = self:GetInteractionController()
+		if UE.IsValid(Controller) then UnrealNetwork.CallUnrealRPC(Controller, Controller, "C2S_StowMutationStone", Serial) end
+		return
+	end
 	local PC, Slot, Item, bOriginal = self:GetTakeBackItem()
 	if not Item then return end
 	if self.HoldState then self:CancelOriginalTreasureHold() end
@@ -197,7 +207,23 @@ function BPWidget_IteractionButtons:RefreshTakeBack()
 	if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
 	local _, _, Item = self:GetTakeBackItem()
 	local V = ESlateVisibility
-	self.CanvasPanel_TakeBack:SetVisibility(Item and V.SelfHitTestInvisible or V.Collapsed)
+	self.CanvasPanel_TakeBack:SetVisibility((Item or self:GetHeldMutationSerial()) and V.SelfHitTestInvisible or V.Collapsed)
+end
+
+function BPWidget_IteractionButtons:GetHeldMutationSerial()
+	if UGCGameSystem.IsServer() then return end
+	local Pawn = UGCGameSystem.GetLocalPlayerPawn()
+	if UE.IsValid(Pawn) and (Pawn.HeldMutationSerial or 0) > 0 then return Pawn.HeldMutationSerial end
+end
+
+function BPWidget_IteractionButtons:OnMutate()
+	if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
+	local PC = self:GetInteractionController()
+	local State, Target, Serial = self:GetInteractionState()
+	if not UE.IsValid(PC) or State ~= "Mutate" or not UE.IsValid(Target)
+		or Target ~= self.MutationTarget or Serial ~= self.MutationSerial then return end
+	self.MutationTarget, self.MutationSerial = nil, nil
+	UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_ConfirmMutation", Serial, Target)
 end
 
 function BPWidget_IteractionButtons:OnStowDumbbell()
@@ -324,7 +350,8 @@ end
 function BPWidget_IteractionButtons:RefreshState()
 	if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
 	self:RefreshTakeBack()
-	local State = self:GetInteractionState()
+	local State, Target, Serial = self:GetInteractionState()
+	self.MutationTarget, self.MutationSerial = Target, Serial
 	local bShowcase = State == "PutIn" or State == "ShowcasePending"
 	local TrainingMode, _, _, TrainingDelegate, BarMode = self:GetTrainingButtonMode()
 	local pc = self:GetInteractionController()
@@ -353,7 +380,10 @@ function BPWidget_IteractionButtons:RefreshState()
 	if self.HoldState and not self:IsOriginalTreasureHoldValid(State) then
 		self:CancelOriginalTreasureHold()
 	end
-	if State == "Display" then
+	if State == "Mutate" then
+		self.WidgetSwitcher_PickDrop:SetActiveWidgetIndex(7)
+		self.WidgetSwitcher_PickDrop:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
+	elseif State == "Display" then
 		self.WidgetSwitcher_PickDrop:SetActiveWidgetIndex(5)
 		self.WidgetSwitcher_PickDrop:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
 	elseif State == "TakeFromTable" then
@@ -383,12 +413,12 @@ function BPWidget_IteractionButtons:GetInteractionState()
 	local controller = self:GetInteractionController()
 	local originalTreasureComponent = controller and controller.YXOriginalTreasureComponent
 	if not UE.IsValid(originalTreasureComponent) then return "None" end
-	local State = originalTreasureComponent:GetInteractionState()
+	local State, Target, Serial = originalTreasureComponent:GetInteractionState()
 	if controller:IsTrapped() and (State == "Pick" or State == "Drop" or State == "Incubate"
 		or State == "TakeFromTable" or State == "Display") then
 		return "None"
 	end
-	return State
+	return State, Target, Serial
 end
 function BPWidget_IteractionButtons:CancelOriginalTreasureHold()
 	self:EndOriginalTreasureHold(false)
