@@ -1,5 +1,6 @@
 ---@class YXQuickBarComponent_C:UActorComponent
 ---@field SlotCount int32
+---@field bRemoveDisplayedTreasure bool
 --Edit Below--
 local YXQuickBarComponent = {}
 local Item = UGCGameSystem.UGCRequire("Script.Common.QuickBarItem")
@@ -59,7 +60,7 @@ function YXQuickBarComponent:OnInventoryChanged()
     end, false)
 end
 
--- 只读背包和已保存的快捷键。未就绪时保留存档，避免空背包覆盖已选铲子。
+-- 首次取得按排序尝试加入，普通道具满栏时保留在背包。配置未就绪时不改旧档。
 function YXQuickBarComponent:RefreshInventory()
     if not UGCGameSystem.IsServer() then return end
     local PC = self:GetOwner()
@@ -67,26 +68,31 @@ function YXQuickBarComponent:RefreshInventory()
     self:BindInventory()
     local State = PC:GetTreasureBagState()
     if not State or not State.QuickLayout or not State.OriginalTreasureBag then return end
-    local Required, Owned = Item.Required(PC, State.QuickLayout)
+    local Allowed, Required, Defaults, Granted = Item.Inventory(PC, State.QuickLayout, State.QuickGranted)
+    if not Allowed then return end
     local Layout = {}
     for I = 1, self:Capacity() do
         local Ref = State.QuickLayout[I] or Item.Empty
-        if Item.IsTreasure(Ref) and not Item.Entry(State, Ref) then Ref = Item.Empty end
-        if Item.Kind(Ref) == "W" and Owned[1] then
-            local bFound = false
-            for _, Key in ipairs(Owned) do
-                if Ref == Key then bFound = true end
-            end
-            if not bFound then Ref = Owned[1] end
+        if Item.IsTreasure(Ref) then
+            local Entry = Item.Entry(State, Ref)
+            if not Entry or self:ShouldRemove(Ref, Entry) then Ref = Item.Empty end
+        elseif not Allowed[Ref] then
+            Ref = Item.Empty
         end
         Layout[I] = Ref
     end
     local Pending = Item.FillRequired(Layout, Required)
-    if table.concat(Layout, ",") ~= table.concat(State.QuickLayout, ",") then
-        if not State:SaveQuickLayout(Layout, State.bQuickFolded) then return end
-    end
+    Item.FillRequired(Layout, Defaults)
+    if not State:SaveQuickLayout(Layout, State.bQuickFolded, Granted) then return end
     self.Pending = Pending
     self:Publish(State)
+end
+
+-- 仅供本组件使用。未编号展台的 TableID 也是 0，需要同时看场景实例。
+function YXQuickBarComponent:ShouldRemove(Ref, Entry)
+    if not UGCGameSystem.IsServer() then return false end
+    return self.bRemoveDisplayedTreasure ~= false and Item.Kind(Ref) == "F"
+        and ((Entry.TableID or 0) ~= 0 or (UE.IsValid(Entry.Actor) and Entry.Actor:IsPlaced()))
 end
 
 -- 仅供服务端调用。客户端不接触词条等私有数据，也不占用已鉴定背包的分页请求。
@@ -111,16 +117,10 @@ function YXQuickBarComponent:OnBagRemoved(State, Kind, Slot)
     self:RefreshInventory()
 end
 
--- 仅供本组件使用。校验引用和类别，禁止伪造物品、重复绑定及借排序删除功能格。
-function YXQuickBarComponent:ResolveDraft(State, Payload, Required, Owned)
-    if not UGCGameSystem.IsServer() then return end
+-- 仅供本组件使用。物品一律按实际持有的 ID 校验，宝物按背包修订号重放删除队列。
+function YXQuickBarComponent:ResolveDraft(State, Payload, Required, Tools)
+    if not UGCGameSystem.IsServer() or not self.bEditing then return end
     local Layout, Seen = {}, {}
-    local Tools = {}
-    for _, Ref in ipairs(Required) do Tools[Ref] = true end
-    for _, Ref in ipairs(Owned) do Tools[Ref] = true end
-    for _, Ref in ipairs(State.QuickLayout) do
-        if not Item.IsTreasure(Ref) then Tools[Ref] = true end
-    end
     for Part in string.gmatch(Payload, "[^,]+") do
         local Ref, Rev = string.match(Part, "^([OF][1-9]%d*)@(%d+)$")
         if Ref then
@@ -137,7 +137,11 @@ function YXQuickBarComponent:ResolveDraft(State, Payload, Required, Owned)
                         for _, Current in ipairs(State.QuickLayout) do
                             if Ref == Current then bBound = true end
                         end
-                        if not bBound then return end
+                        if self:ShouldRemove(Ref, Entry) then
+                            Ref = Item.Empty
+                        elseif not bBound then
+                            return
+                        end
                     end
                 end
             end
@@ -146,7 +150,7 @@ function YXQuickBarComponent:ResolveDraft(State, Payload, Required, Owned)
         else
             return
         end
-        local Key = Item.IsTreasure(Ref) and Ref or Item.Kind(Ref)
+        local Key = Ref
         local Previous = Seen[Key]
         if Previous then
             -- 背包删格后重新选中同一件宝物，保留旧引用在草稿中的位置，不挪动其他格。
@@ -161,8 +165,8 @@ function YXQuickBarComponent:ResolveDraft(State, Payload, Required, Owned)
         Layout[#Layout + 1] = Ref
     end
     if #Layout ~= self:Capacity() then return end
-    for _, Ref in ipairs(State.QuickLayout) do
-        if Ref ~= Item.Empty and not Item.IsTreasure(Ref) and not Seen[Item.Kind(Ref)] then return end
+    for _, Ref in ipairs(Required) do
+        if Item.Find(State.QuickLayout, Ref) and not Seen[Ref] then return end
     end
     return Layout
 end
@@ -211,17 +215,20 @@ function YXQuickBarComponent:HandleRequest(Action, Serial, Payload)
     end
     if Serial <= (self.LastAck or 0) then return end
     local Layout, Fold = State.QuickLayout, State.bQuickFolded
-    local Required, Owned = Item.Required(PC, Layout)
+    local Allowed, Required = Item.Inventory(PC, Layout, State.QuickGranted)
+    if not Allowed then return end
     if Action == "edit" then
-        Layout = self:ResolveDraft(State, Payload, Required, Owned)
+        Layout = self:ResolveDraft(State, Payload, Required, Allowed)
     elseif Action == "pin" then
         Layout = self:AppendTreasure(State, Payload)
     elseif Action == "fold" and (Payload == "1" or Payload == "0") then
         Fold = Payload == "1"
     elseif Action == "replace" and self.Pending then
-        local Pos, Revision, OldRef = string.match(Payload, "^(%d+):(%d+):([OF]%d+)$")
+        local Pos, Revision, OldRef = string.match(Payload, "^(%d+):(%d+):([OFI]%d+)$")
         Pos = tonumber(Pos)
-        if tonumber(Revision) == State.QuickRevision and Pos and Layout[Pos] == OldRef then
+        local Old = OldRef and Item.Row(OldRef)
+        if tonumber(Revision) == State.QuickRevision and Pos and Layout[Pos] == OldRef
+            and (not Old or not Old.bRequired) and Allowed[self.Pending] and not Item.Find(Layout, self.Pending) then
             local Copy = {}
             for I, Ref in ipairs(Layout) do Copy[I] = Ref end
             Layout = Copy
@@ -252,10 +259,11 @@ end
 
 function YXQuickBarComponent:UseSlot(Pos, View, Revision)
     if UGCGameSystem.IsServer() then return end
+    self.SwitchTo = nil
     if Item.IsTreasure(View.Ref) then
         self:Send("use", tostring(Pos), Revision)
     elseif View.Ref ~= Item.Empty then
-        Item.Use(self:GetOwner(), View.Ref)
+        Item.Use(self:GetOwner(), View.Ref, self)
     end
 end
 
@@ -264,6 +272,19 @@ function YXQuickBarComponent:AddTreasure(bOriginal, Data)
     if not UE.IsValid(self.View) or not Data or not Data.BagSlot then return false end
     local Ref = Item.Treasure(bOriginal, Data.BagSlot)
     return self.View:AddTreasure(Item.TreasureView(Ref, Data.TypeID, Data.Hidden, true), Data.QuickRevision)
+end
+
+-- 背包详情、拖放与后续商城共用。只提交物品标识，服务端从背包和配置表重建资格。
+function YXQuickBarComponent:EquipItem(Data, Position)
+    if UGCGameSystem.IsServer() then return false end
+    if not Data or not UE.IsValid(self.View) then return false end
+    local ID = Data.ItemID or (Data.ItemDefineID and Data.ItemDefineID.TypeSpecificID)
+    local Ref = Item.Tool(ID)
+    if not Ref or (Bag.GetItemCountV2(self:GetOwner(), ID) or 0) < 1 then
+        self.View:Tip("该物品无法放入道具栏")
+        return false
+    end
+    return self.View:EquipTool(Ref, Position)
 end
 
 return YXQuickBarComponent

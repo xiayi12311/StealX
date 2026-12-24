@@ -252,7 +252,7 @@ function UGCPlayerState:InitArchiveWhenReady(Elapsed)
     if self:IsArchiveReady() and self:InitArchive() then
         self.bArchiveInited = true
         self.QuickRevision = 0
-        self.QuickLayout, self.bQuickFolded = QuickItem.Unpack(self:GetDataByKey(QuickKey, {}))
+        self.QuickLayout, self.bQuickFolded, self.QuickGranted = QuickItem.Unpack(self:GetDataByKey(QuickKey, {}))
         self:LoadOriginalTreasures()
         self:LoadAppraisalArchive()
         local Bar = self:GetQuickBar()
@@ -296,14 +296,16 @@ function UGCPlayerState:GetQuickBar()
     if UE.IsValid(PC) and UE.IsValid(PC.YXQuickBarComponent) then return PC.YXQuickBarComponent end
 end
 
-function UGCPlayerState:SaveQuickLayout(Layout, bFolded)
+function UGCPlayerState:SaveQuickLayout(Layout, bFolded, Granted)
     if not UGCGameSystem.IsServer() then return false end
     if not self.bArchiveInited then return false end
-    if self.bQuickFolded == bFolded and table.concat(Layout, ",") == table.concat(self.QuickLayout, ",") then return true end
-    local Saved = QuickItem.Pack(Layout, bFolded)
+    Granted = Granted or self.QuickGranted
+    if self.bQuickFolded == bFolded and self.QuickGranted == Granted
+        and table.concat(Layout, ",") == table.concat(self.QuickLayout, ",") then return true end
+    local Saved = QuickItem.Pack(Layout, bFolded, Granted)
     if not self:IsSingleSaveSizeEnough(Saved) or not self:IsTotalSizeEnough(QuickKey, Saved)
         or not self:SaveDataByKey(QuickKey, Saved) then return false end
-    self.QuickLayout, self.bQuickFolded = Layout, bFolded
+    self.QuickLayout, self.bQuickFolded, self.QuickGranted = Layout, bFolded, Granted
     return true
 end
 
@@ -316,7 +318,7 @@ function UGCPlayerState:WriteBagChanges(Changes, Layout)
     local Data = {}
     for Key, Value in pairs(Current) do Data[Key] = Value end
     for Key, Value in pairs(Changes) do Data[Key] = Value end
-    if Layout then Data[QuickKey] = QuickItem.Pack(Layout, self.bQuickFolded) end
+    if Layout then Data[QuickKey] = QuickItem.Pack(Layout, self.bQuickFolded, self.QuickGranted) end
     return self:IsSingleSaveSizeEnough(Data) and self:SaveArchiveTable(Data)
 end
 
@@ -778,13 +780,13 @@ function UGCPlayerState:ApplyTreasureMutation(PC, Item, Row, bGM)
     return Row.MutationName .. "变异成功", true
 end
 
-function UGCPlayerState:SaveTreasureDisplay(Entry, TableID)
+function UGCPlayerState:SaveTreasureDisplay(Entry, TableID, bPlacing)
     if not UGCGameSystem.IsServer() then return false end
     if not self.TreasureBag or not Entry then return false end
     for I, Item in ipairs(self.TreasureBag) do
         if Item == Entry then
             -- 从未编号展台取回时，存档 ID 虽然仍为 0，也要先确认背包有空位。
-            if TableID == 0 and not GameData.OccupiesTreasureBagSlot(Item)
+            if not bPlacing and TableID == 0 and not GameData.OccupiesTreasureBagSlot(Item)
                 and not self:HasTreasureBagSpace(false) then return false end
             -- 下一帧读取放置结果，兼容没有编号的展台。
             UGCTimerUtility.CreateLuaTimer(0.1, function()
@@ -792,11 +794,22 @@ function UGCPlayerState:SaveTreasureDisplay(Entry, TableID)
                 local Bar = self:GetQuickBar()
                 if Bar then Bar:Publish(self) end
             end, false)
-            if Item.TableID == TableID then return true end
+            -- 放置和快捷引用一起保存。这里没有删除背包项，后续格号保持不变。
+            local Bar = self:GetQuickBar()
+            local Ref = QuickItem.Treasure(false, I)
+            local Pos = bPlacing and Bar and Bar.bRemoveDisplayedTreasure ~= false
+                and self.QuickLayout and QuickItem.Find(self.QuickLayout, Ref)
+            if not Pos and Item.TableID == TableID then return true end
             local Saved = UGCPlayerState.PackAppraisalItems(self.TreasureBag, false)
             local Offset = (I - 1) * TreasureRecordWidth + 4
             Saved[Offset] = TableID
-            if not self:IsSingleSaveSizeEnough(Saved) or not self:IsTotalSizeEnough(TreasureBagKey, Saved)
+            if Pos then
+                local Layout = {}
+                for J, Value in ipairs(self.QuickLayout) do Layout[J] = Value end
+                Layout[Pos] = QuickItem.Empty
+                if not self:WriteBagChanges({[TreasureBagKey]=Saved}, Layout) then return false end
+                self.QuickLayout = Layout
+            elseif not self:IsSingleSaveSizeEnough(Saved) or not self:IsTotalSizeEnough(TreasureBagKey, Saved)
                 or not self:SaveDataByKey(TreasureBagKey, Saved) then return false end
             Item.TableID = TableID
             return true
