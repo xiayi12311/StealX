@@ -63,6 +63,15 @@ function YXTerritoryComponent:GetMyTerritory()
     return nil
 end
 
+-- 归属以当前领地的直接引用为准，未绑定时不分配机器。
+function YXTerritoryComponent:GetOwnedRunningMachine()
+    if not UGCGameSystem.IsServer() then return nil end
+    local Territory = self:GetMyTerritory()
+    if not Territory or not Territory:IsOwnedByKey(self:GetOwnerPlayerKey()) then return nil end
+    if UE.IsValid(Territory.RunningMachine) then return Territory.RunningMachine end
+    return nil
+end
+
 -- 指定位置是否在本玩家的领地范围内（仅服务端用于鉴定判定）
 function YXTerritoryComponent:IsPositionInMyTerritory(Location)
     local Territory = self:GetMyTerritory()
@@ -171,6 +180,7 @@ function YXTerritoryComponent:ClaimTerritory()
         self.MyTerritory = Best
         local PC = self:GetOwner()
         local State = UGCGameSystem.GetPlayerStateByPlayerController(PC)
+        if UE.IsValid(State) then State:RefreshRunningMachineLevel() end
         if UE.IsValid(State) and UE.IsValid(PC.YXOriginalTreasureComponent) then
             PC.YXOriginalTreasureComponent:RestoreAppraisalArchive(State)
         end
@@ -180,9 +190,14 @@ end
 
 -- 释放领地（仅服务端）：玩家离开时把领地放回空闲池
 function YXTerritoryComponent:ReleaseTerritory()
+    if not UGCGameSystem.IsServer() then return end
     local Territory = self.MyTerritory
     self.MyTerritory = nil
     if Territory ~= nil and UGCObjectUtility.IsObjectValid(Territory) then
+        if UE.IsValid(Territory.RunningMachine) then
+            Territory.RunningMachine.bBeltRunning = false
+            Territory.RunningMachine.MachineLevel = 1
+        end
         Territory:Release()
     end
 end

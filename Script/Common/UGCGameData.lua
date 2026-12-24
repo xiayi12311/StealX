@@ -1,4 +1,22 @@
 UGCGameData = {}
+local RunningMachinesByLevel = {}
+
+-- ID 是行编号，训练收益和外观统一按 Level 取同一行。
+function UGCGameData.GetRunningMachineConfig(Level)
+    if not next(RunningMachinesByLevel) then
+        local Path = "Asset/Data/Table/YX_RunningMachineTable.YX_RunningMachineTable"
+        local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(Path))
+        if not Rows then return nil end
+        for _, Row in pairs(Rows) do
+            local Rank = tonumber(Row.Level)
+            if Rank and Rank >= 1 and Rank % 1 == 0 then
+                RunningMachinesByLevel[Rank] = Row
+            end
+        end
+    end
+    return RunningMachinesByLevel[Level or 1]
+end
+
 -- 同一份宝物表同时供生成点按区域抽取、原始宝物按类型读取。只缓存成功加载的配置。
 local TreasureIndexes = {}
 

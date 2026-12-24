@@ -860,8 +860,35 @@ function UGCPlayerState:LoadTrainingLevels()
     self.ShovelLevel = UGCPlayerState.IsValidShovelLevel(ShovelLevel) and ShovelLevel or 1
     local Level = tonumber(self:GetDataByKey("RunningMachineLevel", 1))
     local TrackID = tonumber(self:GetDataByKey("TrackID", 0))
-    self.RunningMachineLevel = Level and Level >= 1 and Level <= 12 and Level % 1 == 0 and Level or 1
+    self.RunningMachineLevel = Level and GameData.GetRunningMachineConfig(Level) and Level or 1
+    self:RefreshRunningMachineLevel()
     self.TrackID = TrackID and TrackID > 0 and TrackID <= 2147483647 and TrackID % 1 == 0 and TrackID or 0
+end
+
+-- 认领与读档顺序不固定，两处都尝试刷新。
+function UGCPlayerState:RefreshRunningMachineLevel()
+    if not UGCGameSystem.IsServer() or not self.RunningMachineLevel then return end
+    local PC = UGCGameSystem.GetPlayerControllerByPlayerState(self)
+    local Comp = UE.IsValid(PC) and PC.YXTerritoryComponent or nil
+    local Machine = UE.IsValid(Comp) and Comp:GetOwnedRunningMachine() or nil
+    if not Machine then return end
+    local Training = PC.YXRunningMachineComponent
+    if UE.IsValid(Training) and Training.ActiveMachine == Machine then
+        Training:RefreshActiveLevel(self.RunningMachineLevel)
+    else
+        Machine.MachineLevel = self.RunningMachineLevel
+    end
+end
+
+function UGCPlayerState:SetRunningMachineLevel(Level)
+    if not UGCGameSystem.IsServer() or not self.bArchiveInited then return false end
+    if type(Level) ~= "number" or not GameData.GetRunningMachineConfig(Level) then return false end
+    if self.RunningMachineLevel ~= Level then
+        if not self:SaveDataByKey("RunningMachineLevel", Level) then return false end
+        self.RunningMachineLevel = Level
+    end
+    self:RefreshRunningMachineLevel()
+    return true
 end
 
 -- 仅供本文件使用。等级对应表中的 int32，外观和技能等级上限不影响存档。

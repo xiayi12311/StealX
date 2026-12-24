@@ -1,15 +1,62 @@
 ---@class BP_RunningMachine_Base_C:AActor
 ---@field StaticMesh UStaticMeshComponent
+---@field Belt_ClosedEnds UStaticMeshComponent
 ---@field Box UBoxComponent
 ---@field DefaultSceneRoot USceneComponent
 ---@field RunningMachineID int32
 ---@field TerritoryID int32
 --Edit Below--
--- 跑步机 Actor（场景中预摆放）：Box 是「可交互范围」，玩家碰到就自动吸附到中心并开始跑步。
--- 归属由服务端按「机器上配置的 TerritoryID 与本玩家领地编号是否一致」判定（0 = 未配置，该机器不可用）；玩家主动走开离开 Box 即停止跑步。
--- 服务端：Box 重叠进/出 → 组件按组件计数维护范围，进入即开始、离开即停止。
--- 客户端：只维护本机玩家的重叠计数，供 UI 查询。
 local BP_RunningMachine_Base = {}
+
+-- Box 只提供交互范围，履带由服务端确认的跑步状态驱动。
+BP_RunningMachine_Base.bBeltRunning = false
+BP_RunningMachine_Base.MachineLevel = 1
+local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
+
+-- 公共力量训练点复用碰撞逻辑，不使用跑步机等级外观。
+function BP_RunningMachine_Base:IsStrengthTrainingMachine()
+    return self.RunningMachineID == -1
+end
+
+function BP_RunningMachine_Base:GetReplicatedProperties()
+    return "bBeltRunning", "MachineLevel"
+end
+
+function BP_RunningMachine_Base:OnRep_MachineLevel()
+    if UGCGameSystem.IsServer() or not self.bInitDoOnce then return end
+    self:ApplyMachineLevel()
+end
+
+function BP_RunningMachine_Base:ApplyMachineLevel()
+    if UGCGameSystem.IsServer() or self:IsStrengthTrainingMachine() then return end
+    local Row = GameData.GetRunningMachineConfig(self.MachineLevel)
+    if not Row then
+        ugcprint("[BP_RunningMachine_Base] 找不到跑步机配置 Level=" .. tostring(self.MachineLevel))
+        return
+    end
+    self:StopBeltScroll()
+    self.BeltSpeed = tonumber(Row.BeltSpeed) or 0
+    if UE.IsValid(self.StaticMesh) and UE.IsValid(Row.MachineMesh) then
+        self.StaticMesh:SetStaticMesh(Row.MachineMesh)
+    end
+    local Belt = self.Belt_ClosedEnds
+    if UE.IsValid(Belt) and UE.IsValid(Row.BeltMesh) and Belt.StaticMesh ~= Row.BeltMesh then
+        -- 清除旧履带的动态材质覆盖，让新网格使用自己的第 0 槽材质。
+        if UE.IsValid(self.BeltMaterial) then Belt:SetMaterial(0, nil) end
+        self.BeltMaterial = nil
+        Belt:SetStaticMesh(Row.BeltMesh)
+    end
+    if self.bBeltRunning then self:StartBeltScroll() end
+end
+
+function BP_RunningMachine_Base:OnRep_bBeltRunning()
+    if UGCGameSystem.IsServer() or not self.bInitDoOnce then return end
+    if self.bBeltRunning then
+        self:StartBeltScroll()
+    else
+        self:StopBeltScroll()
+    end
+end
 
 --- 本地 +X 在水平面上的世界朝向，统一到 [0, 360)。
 function BP_RunningMachine_Base:GetRunningYaw()
@@ -21,15 +68,58 @@ end
 function BP_RunningMachine_Base:ReceiveBeginPlay()
     BP_RunningMachine_Base.SuperClass.ReceiveBeginPlay(self)
     self:LuaInit()
+    if not UGCGameSystem.IsServer() then self:ApplyMachineLevel() end
 end
-	
--- function BP_RunningMachine_Base:ReceiveTick(DeltaTime)
---     BP_RunningMachine_Base.SuperClass.ReceiveTick(self, DeltaTime)
--- end
 
--- function BP_RunningMachine_Base:ReceiveEndPlay()
---     BP_RunningMachine_Base.SuperClass.ReceiveEndPlay(self) 
--- end
+function BP_RunningMachine_Base:StartBeltScroll()
+    if UGCGameSystem.IsServer() or self.BeltTimer then return end
+    local BeltOffsetSpeed = self.BeltSpeed or 0
+    if not self.bBeltRunning or BeltOffsetSpeed == 0 then return end
+    local Belt = self.Belt_ClosedEnds
+    if not UE.IsValid(Belt) then return end
+    local Material = self.BeltMaterial
+    if not UE.IsValid(Material) then
+        Material = Belt:CreateDynamicMaterialInstance(0, nil)
+    end
+    if not UE.IsValid(Material) then
+        ugcprint("[BP_RunningMachine_Base] 履带材质实例创建失败 MachineID=" .. tostring(self.RunningMachineID) .. " Slot=0")
+        return
+    end
+
+    self.BeltMaterial = Material
+    local StartOffset = self.BeltOffset or 0
+    Material:SetScalarParameterValue("V_Offset", StartOffset)
+    local StartTime = UGCGameSystem.GetTimeSeconds(self)
+    self.BeltTimer, self.BeltTimerDelegate = UGCGameSystem.SetTimer(self, function()
+        if not UE.IsValid(self) then return end
+        if not UE.IsValid(Belt) or not UE.IsValid(Material) then
+            self:StopBeltScroll()
+            return
+        end
+        local Elapsed = UGCGameSystem.GetTimeSeconds(self) - StartTime
+        self.BeltOffset = (StartOffset + Elapsed * BeltOffsetSpeed) % 1000
+        Material:SetScalarParameterValue("V_Offset", self.BeltOffset)
+    end, 1 / 30, true)
+end
+
+function BP_RunningMachine_Base:StopBeltScroll()
+    if UGCGameSystem.IsServer() or not self.BeltTimer then return end
+    UGCGameSystem.ClearTimer(self, self.BeltTimer)
+    self.BeltTimer = nil
+    self.BeltTimerDelegate = nil
+end
+
+function BP_RunningMachine_Base:ReceiveEndPlay()
+    if not UGCGameSystem.IsServer() then
+        self:StopBeltScroll()
+    end
+    if self.bInitDoOnce and UE.IsValid(self.Box) then
+        self.Box.OnComponentBeginOverlap:Remove(self.Box_OnComponentBeginOverlap, self)
+        self.Box.OnComponentEndOverlap:Remove(self.Box_OnComponentEndOverlap, self)
+        self.bInitDoOnce = false
+    end
+    BP_RunningMachine_Base.SuperClass.ReceiveEndPlay(self)
+end
 
 --- 通过踩上来的 Pawn 找到其 PlayerController 上挂的 YXRunningMachineComponent
 --- 非玩家 Actor（掉落的枪械、道具等）、人机，以及客户端上其他玩家的 Pawn 取不到对应组件，返回 nil

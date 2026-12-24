@@ -1591,6 +1591,29 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                 UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "StartRunning", InData)
             end
         end,
+        -- SetRunningMachineLevel <等级>，仅修改发起者自己的存档。
+        ["SetRunningMachineLevel"] = ServerCommand("SetRunningMachineLevel", function(PC, Args)
+            if not UGCGameSystem.IsServer() then return end
+            local Level = type(Args) == "table" and Args[2] == nil and tonumber(Args[1])
+            local Row = Level and Level >= 1 and Level % 1 == 0 and GameData.GetRunningMachineConfig(Level)
+            local State = UGCGameSystem.GetPlayerStateByPlayerController(PC)
+            local Message
+            if not Row then
+                Message = "用法 SetRunningMachineLevel <表中已配置的正整数等级>"
+            elseif not UE.IsValid(State) or not State.bArchiveInited then
+                Message = "跑步机等级修改失败，存档尚未就绪"
+            elseif not State:SetRunningMachineLevel(Level) then
+                Message = "跑步机等级修改失败，存档未写入"
+            else
+                Message = string.format("跑步机已设为 %d 级，每步基础增速 %s，履带速度 %s",
+                    Level, tostring(Row.AddPanelSpeed), tostring(Row.BeltSpeed))
+            end
+            ugcprint("[UGCPlayerController] SetRunningMachineLevel PlayerKey="
+                .. tostring(UGCGameSystem.GetPlayerKeyByPlayerController(PC)) .. " " .. Message)
+            if UE.IsValid(PC.YXWidgetMangerComponent) then
+                PC.YXWidgetMangerComponent:ShowTipsUI_Server(Message)
+            end
+        end, true),
         -- 面板速度：SetPanelSpeed [绝对值 | 负数增量]，不带参数只打印当前值
         -- 服务端按分段对数公式重算倍率；参数非法或只打印时本机已处理完，不再往服务端转发
         ["SetPanelSpeed"] = function(self, InData)
