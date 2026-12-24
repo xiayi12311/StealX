@@ -233,7 +233,7 @@ function Backpack.Arrange(Bar, Width, Buttons)
     Bar.Place(Bar.Button_Edit, Left, -Buttons, Width-Left, Buttons)
     Bar.Image_Hint:SetVisibility(V.HitTestInvisible)
     Bar.Text_Hint:SetVisibility(V.HitTestInvisible)
-    Bar.Text_Hint:SetText("从右侧拖入道具，长按格子换位")
+    Bar.Text_Hint:SetText("固定格可替换同类道具，宝物长按换位")
     Bar.Place(Bar.Image_Hint, 0, -54, Width, 44)
     Bar.Place(Bar.Text_Hint, 0, -52, Width, 40)
     for I = 1, #Bar.Cells do
@@ -251,7 +251,7 @@ function Backpack.Refresh(Bar)
     local Selected = N.Selected and Item.Tool(N.Selected)
     local Label = N.Selected and "无法放入道具栏" or "请在右侧选择道具"
     if Selected then
-        Label = Seen[Selected] and "已在道具栏" or "放入道具栏"
+        Label = Seen[Selected] and "已在道具栏" or (Item.LockedSlot(Selected) and "装备" or "放入道具栏")
     elseif not N.Selected and Bar.Melee and UE.IsValid(N.List) and N.List.Context.GetUseCount() >= N.List.Context.GetTotalGrid() then
         local Ref, Row = Item.Tool(Bar.Melee)
         if Row and Row.ActionType == "Shovel" and not Seen[Ref] then

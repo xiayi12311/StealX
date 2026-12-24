@@ -120,11 +120,12 @@ end
 -- ⭐ 夜晚处理（服务端） ⭐
 function YX_DayNightComponent:HandleNight()
     if not UGCGameSystem.IsServer() then return end
-    local Chasing = {}
+    local GuardiansToReset = {}
     for _, Area in ipairs(AreaBase:GetFieldAreaList()) do
         local Guardian = Area:GetGuardian()
-        if UE.IsValid(Guardian) and Guardian:GetChaseTargetKey() > 0 then
-            Chasing[#Chasing + 1] = Guardian
+        if UE.IsValid(Guardian) and (Guardian:GetChaseTargetKey() > 0
+            or Guardian:IsReturningHome() or Guardian.bReturnHomeFlag) then
+            GuardiansToReset[#GuardiansToReset + 1] = Guardian
         end
     end
 
@@ -150,7 +151,7 @@ function YX_DayNightComponent:HandleNight()
         end
     end
 
-    for _, Guardian in ipairs(Chasing) do
+    for _, Guardian in ipairs(GuardiansToReset) do
         if UE.IsValid(Guardian) then Guardian:ReturnToSleepAtNight() end
     end
     for _, Terrain in ipairs(TerrainRuntime.GetTerrains() or {}) do
@@ -177,7 +178,13 @@ function YX_DayNightComponent:SendPlayerHome(PC, NightStart, FallbackStart)
     local Target = UE.IsValid(NightStart) and UGCActorComponentUtility.GetActorLocation(NightStart)
         or self:GetHomeLocation(PC, FallbackStart)
     if Target ~= nil then
+        local Rope = Pawn.YXRopeClimbingComponent
+        if UE.IsValid(Rope) then Rope:DetachForTrap() end
+        Pawn:EndTrapHold()
+        Pawn:EndShovelStagger()
         UGCPlayerControllerSystem.TeleportTo(PC, Target.X, Target.Y, Target.Z)
+        local Trap = PC.YXTrapComponent
+        if UE.IsValid(Trap) then Trap:OnSurfaceRestored(PlayerKey) end
     end
     if bLost then
         local GameState = UGCGameSystem.GetGameState()

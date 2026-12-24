@@ -167,6 +167,7 @@ function YXRopeClimbingComponent:TrackRopeGround(pawn)
     end
     local position = pawn:K2_GetActorLocation()
     local bGrounded = movement:IsMovingOnGround()
+    local bFalling = not bGrounded and movement:IsFalling()
     local bLanded = bGrounded and self.bRopeWasAirborne == true
     local lastZ = self.RopeLastGroundZ
     self.bRopeWasAirborne = not bGrounded
@@ -174,13 +175,13 @@ function YXRopeClimbingComponent:TrackRopeGround(pawn)
         local capsule = pawn.CapsuleComponent
         self.RopeLastGroundZ = UE.IsValid(capsule)
             and position.Z - capsule:GetScaledCapsuleHalfHeight() or nil
-    elseif not movement:IsFalling() then
+    elseif not bFalling then
         self.RopeLastGroundZ = nil
         lastZ = nil
     end
     local path = self.RopePath
-    if movement.bJustTeleported == true or movement.bJustTeleported == 1
-        or (not bGrounded and not movement:IsFalling()) then
+    local bTeleported = movement.bJustTeleported == true or movement.bJustTeleported == 1
+    if bTeleported or (not bGrounded and not bFalling) then
         path = nil
     end
     local now = KismetSystemLibrary.GetGameTimeInSeconds(pc)
@@ -196,6 +197,15 @@ function YXRopeClimbingComponent:TrackRopeGround(pawn)
     self.RopePath = path
     path[#path+1] = {X=position.X,Y=position.Y,Z=position.Z,time=now,
         bAirborne=not bGrounded or bLanded,groundZ=lastZ}
+    -- 下落时复用服务端移动轨迹。传送会清空 path，落地帧仍可补查穿过的薄盒。
+    if (bFalling or bLanded) and not bTeleported and UGCGameSystem.IsServer() then
+        local previous = path[#path-1]
+        if previous and previous.Z > position.Z then
+            Rope.CheckEntryBoxes(pawn,previous,position)
+        elseif not previous and bFalling and pawn:GetVelocity().Z < -1 then
+            Rope.CheckEntryBoxes(pawn,position,position)
+        end
+    end
     return bGrounded,bLanded,lastZ
 end
 

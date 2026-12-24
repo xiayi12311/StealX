@@ -22,9 +22,9 @@ bUseFbxExtImportOptions=1
 
 [MatchSetting]
 NumberOfTeams=1
-TeamPlayers=1
+TeamPlayers=8
 bIsAllowStageMatching=1
-TeamSettings="{\"TeamSettings\": [{\"NumberOfTeams\": 1,\"TeamPlayers\": 1}]}"
+TeamSettings="{\"TeamSettings\": [{\"NumberOfTeams\": 1,\"TeamPlayers\": 8},{\"NumberOfTeams\": 1,\"TeamPlayers\": 4},{\"NumberOfTeams\": 1,\"TeamPlayers\": 3},{\"NumberOfTeams\": 1,\"TeamPlayers\": 2},{\"NumberOfTeams\": 1,\"TeamPlayers\": 1}]}"
 bEnableChat=0
 bEnableRoomChat=1
 ChannelName=本局

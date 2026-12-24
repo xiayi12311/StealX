@@ -3,6 +3,7 @@
 -- 野外区域（BP_Area_Base 的子类）：在共用能力之外，负责门卫追击目标与原始宝物点位刷新。
 -- 框架不会自动继承父类 Lua 方法，必须显式 require + 元表
 local Base = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
+local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 ---@type BP_Area_Field_C
 local BP_Area_Field = setmetatable({}, { __index = Base })
@@ -27,6 +28,11 @@ function BP_Area_Field:ReceiveBeginPlay()
     if UE.IsValid(GameState) then
         self.VoxelPawnEnteredDelegate = GameState:GetVoxelPawnEnteredTrigger()
         self.VoxelPawnEnteredDelegate:Add(self.OnTerrainTriggerEntered, self)
+    end
+    local Guardian = self:GetGuardian()
+    if Guardian then
+        Guardian.GuardianArea = self
+        Guardian:SetGuardianSpeedScale(GameData.GetGuardianSpeedScale(self:GetAreaID()))
     end
     self:AssignSpawnAreaIDs()      -- 先写 AreaID，点位靠它找区域盒
     self:SpawnOriginalTreasuresFromSpawnAreas() -- 开局生成原始宝物
@@ -303,7 +309,7 @@ function BP_Area_Field:CollectOriginalTreasures()
             local Spawned = SpawnArea.SpawnedOriginalTreasures
             if type(Spawned) == "table" then
                 for _, OriginalTreasure in ipairs(Spawned) do
-                    if OriginalTreasure ~= nil and UGCObjectUtility.IsObjectValid(OriginalTreasure) then
+                    if OriginalTreasure ~= nil and UGCObjectUtility.IsObjectValid(OriginalTreasure) and not OriginalTreasure.BagSlot then
                         Result[#Result + 1] = OriginalTreasure
                     end
                 end

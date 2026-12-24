@@ -54,7 +54,8 @@ end
 function Query.FindBottomAnchor(terrain, point)
     if not UE.IsValid(terrain) then return end
     local state = terrain.SdfRuntime
-    if not state or not state.bReady then return end
+    if not state then return end
+    if not state.bReady then return nil,"collision_pending" end
 
     local field, transform = state.grid, terrain:GetTransform()
     local halfX, halfY = field.solid[1]*field.spacing/2, field.solid[2]*field.spacing/2
@@ -85,7 +86,10 @@ function Query.FindBottomAnchor(terrain, point)
             end
         end
     end
-    if anchor and not state.collisionDirty[anchorKey] then return anchor end
+    if not anchor then return end
+    -- 第三个返回值只用来等碰撞就绪，补试时重新确认实体仍然存在。
+    if state.collisionDirty[anchorKey] then return nil,"collision_pending",anchor end
+    return anchor
 end
 
 -- 查询原始顶面高度，切削后实际落脚点仍需场景检测。

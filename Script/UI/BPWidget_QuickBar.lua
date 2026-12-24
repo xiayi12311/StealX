@@ -187,7 +187,8 @@ function BPWidget_QuickBar:Layout()
         BPWidget_QuickBar.Place(Cell, ((I - 1) % Cols) * self.Step, math.floor((I - 1) / Cols) * self.Step, L, L)
     end
     local EditWidth = math.min(Width * .66, L * math.max(.6, self.AdjustWidth))
-    local Third = (Width - 2 * Gap) / 3
+    local bSort = self.Draft ~= nil and self.bCanSort
+    local Size = bSort and (Width - 2 * Gap) / 3 or (Width - Gap) / 2
     local function PlaceButton(Button, bShow, Left, Size)
         Button:SetVisibility(bShow and V.Visible or V.Collapsed)
         if bShow then BPWidget_QuickBar.Place(Button, Left, -Buttons, Size, Buttons) end
@@ -196,9 +197,9 @@ function BPWidget_QuickBar:Layout()
     PlaceButton(self.Button_Fold, not bEdit, EditWidth + Gap, Width - EditWidth - Gap)
     self.Text_Fold:SetText(self.bFolded and "▲" or "▼")
     self.Button_Fold:SetRenderOpacity(math.max(.1, math.min(1, self.FoldOpacity)))
-    PlaceButton(self.Button_Sort, self.Draft and self.bCanSort, 0, Third)
-    PlaceButton(self.Button_Cancel, self.Draft, Third + Gap, Third)
-    PlaceButton(self.Button_Done, self.Draft, 2 * (Third + Gap), Third)
+    PlaceButton(self.Button_Sort, bSort, 0, Size)
+    PlaceButton(self.Button_Cancel, self.Draft, bSort and Size + Gap or 0, Size)
+    PlaceButton(self.Button_Done, self.Draft, Width - Size, Size)
     self.Image_Hint:SetVisibility(bForced and V.HitTestInvisible or V.Collapsed)
     self.Text_Hint:SetVisibility(bForced and V.HitTestInvisible or V.Collapsed)
     if bForced then
@@ -216,6 +217,7 @@ function BPWidget_QuickBar:RefreshItems()
     local bForced = self.Pending ~= nil and not self.Draft
     for I, View in ipairs(self.Draft or self.Submitted or self.Current) do
         local Data = Item.Present(self.PC, View, self.Draft ~= nil)
+        Data.bLocked = Item.IsLocked(I)
         self.Cells[I]:Present(Data, self.Draft ~= nil or bForced, bForced)
     end
     if self.Native then Backpack.Refresh(self) end
@@ -307,7 +309,7 @@ function BPWidget_QuickBar:Click(Pos)
             if self.Native.Selected then
                 self.Component:EquipItem({ItemID=self.Native.Selected}, Pos)
             end
-        elseif self.Draft[Pos].Ref == Item.Empty then
+        elseif not Item.IsLocked(Pos) and self.Draft[Pos].Ref == Item.Empty then
             self.PC.YXWidgetMangerComponent:ShowUIByName("TreasureBag")
         end
     elseif not self.Pending then
@@ -316,7 +318,7 @@ function BPWidget_QuickBar:Click(Pos)
 end
 
 function BPWidget_QuickBar:Option(Pos)
-    if UGCGameSystem.IsServer() or self.Waiting then return end
+    if UGCGameSystem.IsServer() or self.Waiting or Item.IsLocked(Pos) then return end
     self:Touch()
     local View = (self.Draft or self.Current)[Pos]
     if self.Pending and not self.Draft and View.bRemovable then
@@ -360,7 +362,7 @@ function BPWidget_QuickBar:AddTreasure(View, Version)
             self:Tip("该宝物已在道具栏")
             return false
         end
-        if Bound.Ref == Item.Empty and not Free then Free = I end
+        if Bound.Ref == Item.Empty and not Free and not Item.IsLocked(I) then Free = I end
     end
     if not Free or (self.Pending and not self.Draft) then
         self:Tip("道具栏已满")
@@ -425,7 +427,7 @@ end
 function BPWidget_QuickBar:Press(Pos)
     if UGCGameSystem.IsServer() or self.Waiting or self.PressInfo or not self.Draft then return end
     self:Touch()
-    if not self.bCanDrag or self.Draft[Pos].Ref == Item.Empty then return end
+    if not self.bCanDrag or Item.IsLocked(Pos) or self.Draft[Pos].Ref == Item.Empty then return end
     local Cell = self.Cells[Pos]
     local Info = {Position = Pos, Cell=Cell, Start = self.ActiveAt}
     self.PressInfo = Info
@@ -480,7 +482,7 @@ function BPWidget_QuickBar:Release(Pos)
     if not Press.bMoving then return false end
     self:Touch()
     local Target = self:IndexAt(self:Pointer(Press) or Press.Last)
-    if Target then
+    if Target and Target ~= Pos and not Item.IsLocked(Pos) and not Item.IsLocked(Target) then
         if self.Native then self.Native.bChanged = true end
         self.Draft[Pos], self.Draft[Target] = self.Draft[Target], self.Draft[Pos]
     end

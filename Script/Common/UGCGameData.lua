@@ -403,6 +403,13 @@ function UGCGameData.GetAreaIndex()
     return AreaIndex
 end
 
+function UGCGameData.GetGuardianSpeedScale(AreaID)
+    local Index = UGCGameData.GetAreaIndex()
+    local Row = Index and Index.ByID[AreaID]
+    local Scale = Row and tonumber(Row.GuardianSpeedScale)
+    return Scale and Scale > 0 and Scale or 1
+end
+
 function UGCGameData.GetTreasureIndex(Path)
     if TreasureIndexes[Path] then return TreasureIndexes[Path] end
 
