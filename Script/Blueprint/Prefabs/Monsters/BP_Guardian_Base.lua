@@ -79,6 +79,121 @@ function BP_Guardian_Base:SetGuardianSpeedScale(Scale)
     UGCAttributeSystem.SetGameAttributeValue(self, SpeedAttribute, Scale)
 end
 
+function BP_Guardian_Base:ApplyGuardianSpeed(Ratio)
+    if not UGCGameSystem.IsServer() then return end
+    local Scale = self.GuardianConfig.GuardianSpeedScale * Ratio
+    if Scale == self.ActiveGuardianScale then return end
+    self.ActiveGuardianScale = Scale
+    self:SetGuardianSpeedScale(Scale)
+end
+
+function BP_Guardian_Base:UpdateChaseSpeed(Pawn)
+    if not UGCGameSystem.IsServer() then return end
+    local Config = self.GuardianConfig
+    local Distance = VectorHelper.GetDistance3D(self:K2_GetActorLocation(), Pawn:K2_GetActorLocation())
+    self.bExtremeChase = Distance > Config.GuardianChaseSwitchDistance * 100
+    self:ApplyGuardianSpeed(self.bExtremeChase and Config.GuardianExtremeSpeedRatio or 1)
+end
+
+function BP_Guardian_Base:CanGuardianAttack()
+    if not UGCGameSystem.IsServer() then return false end
+    local Pawn = self.GuardianPawn
+    if not UE.IsValid(Pawn) or not self.ActiveTask or not UE.IsValid(self.ActiveTask.Item) then return false end
+    if not self.ActiveTask.Item:IsHeldByKey(self:GetChaseTargetKey()) then return false end
+    self:UpdateChaseSpeed(Pawn)
+    return not self.bExtremeChase
+end
+
+-- 临时复用回位分支，真实出生点与朝向始终保留。
+function BP_Guardian_Base:SetRecoveryLocation(Location)
+    if not UGCGameSystem.IsServer() then return end
+    if not Location and not self.RecoveryLocation then return end
+    self.RecoveryLocation = Location
+    if not Location then self.RecoveryTask = nil end
+    self.bHomeWritten = false
+    self.bReturnHomeGiveUp = false
+    self:WriteBlackboardHome()
+    local Controller = self:GetController()
+    if UE.IsValid(Controller) then Controller:StopMovement() end
+    self:UpdateReturnHomeFlag()
+end
+
+function BP_Guardian_Base:CancelGuardianWork()
+    if not UGCGameSystem.IsServer() then return end
+    if not self.ActiveTask then return end
+    if self.CarryingTreasure and UE.IsValid(self.ActiveTask.Item) then
+        self.ActiveTask.Item:ReleaseFromGuardian(self:K2_GetActorLocation())
+    end
+    self.ActiveTask, self.WakeAt, self.GuardianPawn, self.CarryingTreasure = nil, nil, nil, nil
+    self:SetRecoveryLocation(nil)
+    if self:GetChaseTargetKey() > 0 then self:ClearChaseTarget() end
+    self:ApplyGuardianSpeed(self.GuardianConfig.GuardianReturnSpeedRatio)
+end
+
+function BP_Guardian_Base:SetGuardianTask(Task)
+    if not UGCGameSystem.IsServer() then return end
+    if not Task then
+        self:CancelGuardianWork()
+        return
+    end
+    if self:IsSdfRopeDead() then return end
+    if self.CarryingTreasure and Task ~= self.ActiveTask then
+        if UE.IsValid(self.ActiveTask.Item) then return end
+        self.CarryingTreasure = nil
+    end
+    if not self.ActiveTask and not self:IsInBattleState() and not self.bReturnHomeFlag and not self.bReturningHome then
+        self.WakeAt = KismetSystemLibrary.GetGameTimeInSeconds(self) + self.GuardianConfig.GuardianWakeDelay
+    end
+    self.ActiveTask = Task
+    if self.WakeAt or self.SdfRopeFall then return end
+    local Item = Task.Item
+    if Task.Recover then
+        if self.RecoveryLocation and self.RecoveryTask == Task then return end
+        self.GuardianPawn = nil
+        self.RecoveryTask = Task
+        self:ApplyGuardianSpeed(self.GuardianConfig.GuardianPickupSpeedRatio)
+        self:SetRecoveryLocation(Item:K2_GetActorLocation())
+        if self:GetChaseTargetKey() > 0 then self:ClearChaseTarget() end
+        return
+    end
+    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(Item.HolderKey)
+    if not UE.IsValid(Pawn) then return end
+    if self:GetChaseTargetKey() == Item.HolderKey and self:IsChaseTargetValid() then return end
+    if self.bReturningHome then self:AbortSdfReturnRope("new_original_treasure") end
+    self:SetRecoveryLocation(nil)
+    self:UpdateChaseSpeed(Pawn)
+    if self:SetChaseTarget(Pawn) then self.GuardianPawn = Pawn end
+end
+
+function BP_Guardian_Base:UpdateGuardianTask()
+    if not UGCGameSystem.IsServer() then return end
+    if self.WakeAt then
+        if KismetSystemLibrary.GetGameTimeInSeconds(self) < self.WakeAt then return end
+        self.WakeAt = nil
+        self.GuardianArea:OnOriginalTreasureHoldCheck()
+        return
+    end
+    if self.SdfRopeFall then return end
+    if UE.IsValid(self.GuardianPawn) then
+        self:UpdateChaseSpeed(self.GuardianPawn)
+        return
+    end
+    if not self.RecoveryLocation or self.SdfRopeRise or self.SdfReturnRope then return end
+    local Item = self.ActiveTask.Item
+    if not UE.IsValid(Item) or not self:IsAtHome(self.RecoveryLocation) then return end
+    if self.CarryingTreasure then
+        Item:ReleaseFromGuardian(Item.OriginalTreasureSpawnLocation)
+        self.CarryingTreasure = nil
+        self.GuardianArea:RemoveGuardianTask(self.ActiveTask)
+        self:SetRecoveryLocation(nil)
+        self.GuardianArea:OnOriginalTreasureHoldCheck()
+    elseif Item:CarryByGuardian(self) then
+        self.CarryingTreasure = true
+        self:ApplyGuardianSpeed(self.GuardianConfig.GuardianCarrySpeedRatio)
+        self:SetRecoveryLocation(Item.OriginalTreasureSpawnLocation)
+    end
+end
+
 function BP_Guardian_Base:RefreshGuardianAcceleration()
     local Scale = UGCAttributeSystem.GetGameAttributeValue(self, SpeedAttribute)
     if Scale and UGCObjectUtility.IsObjectValid(self.CharacterMovement) then
@@ -168,7 +283,7 @@ function BP_Guardian_Base:WriteBlackboardHome()
         return
     end
 
-    Blackboard:SetValueAsVector(BP_Guardian_Base.BlackboardHomeKey, self.HomeLocation)
+    Blackboard:SetValueAsVector(BP_Guardian_Base.BlackboardHomeKey, self.RecoveryLocation or self.HomeLocation)
     if self.HomeRotation ~= nil then
         local Yaw = math.rad(self.HomeRotation.Yaw or 0)
         -- 目标点取初始点正前方 1000cm，转向节点据此把门卫转回开局朝向
@@ -196,14 +311,19 @@ function BP_Guardian_Base:TryRecordHome()
 end
 
 -- 仅服务端：水平距离与高度差分开判，初始点可能比实际地面高一截。
-function BP_Guardian_Base:IsAtHome()
-    if self.HomeLocation == nil then return false end
+function BP_Guardian_Base:IsAtHome(Destination)
+    Destination = Destination or self.HomeLocation
+    if Destination == nil then return false end
     local location = self:K2_GetActorLocation()
     local radius = tonumber(BP_Guardian_Base.ReturnHomeRadius) or 50
-    local dx, dy = location.X - self.HomeLocation.X, location.Y - self.HomeLocation.Y
+    local dx, dy = location.X - Destination.X, location.Y - Destination.Y
     if dx * dx + dy * dy > radius * radius then return false end
-    return math.abs(location.Z - self.HomeLocation.Z)
-        <= (tonumber(BP_Guardian_Base.ReturnHomeHeightTolerance) or 100)
+    local Z = location.Z
+    if self.RecoveryLocation and Destination == self.RecoveryLocation and UE.IsValid(self.CapsuleComponent) then
+        -- 宝物目标在地面，门卫坐标位于胶囊中心。
+        Z = Z - self.CapsuleComponent:GetScaledCapsuleHalfHeight()
+    end
+    return math.abs(Z - Destination.Z) <= BP_Guardian_Base.ReturnHomeHeightTolerance
 end
 
 
@@ -215,7 +335,7 @@ function BP_Guardian_Base:UpdateReturnHomeFlag()
     end
 
     local bNeed = false
-    if self.SdfReturnRope or self.SdfRopeFall then
+    if self.RecoveryLocation or self.SdfReturnRope or self.SdfRopeFall then
         bNeed = true -- 回位绳阶段仍算回位中，不能让「待机脱战」提前脱战
     elseif not self.SdfRopeRise and not self.bReturnHomeGiveUp then
         local Target = Blackboard:GetValueAsObject(BP_Guardian_Base.BlackboardTargetKey)
@@ -341,6 +461,7 @@ end
 function BP_Guardian_Base:ReturnToSleepAtNight()
     if not UGCGameSystem.IsServer() then return end
     if self:IsSdfRopeDead() or not self.HomeLocation then return end
+    self:CancelGuardianWork()
     self:ClearSdfRopeRise()
     self:AbortSdfReturnRope("night")
     local Controller = self:GetController()
@@ -408,19 +529,9 @@ function BP_Guardian_Base:UpdateReturningHome()
     self.bReturningHome = false
 end
 
--- 仅服务端：玩家新偷取的原始宝物时打断回位并立即追击。
-function BP_Guardian_Base:OnOriginalTreasureStolen(Pawn)
-    if not UGCGameSystem.IsServer() then return end
-    if self:IsSdfRopeDead() then return end
-    if self.bReturningHome then
-        self:AbortSdfReturnRope("new_original_treasure")
-    end
-    self:SetChaseTarget(Pawn)
-end
-
--- 是否正在回位（区域据此决定要不要重推目标）
+-- 入夜时拾取和送回中的门卫也需重置。
 function BP_Guardian_Base:IsReturningHome()
-    return self.bReturningHome == true
+    return self.bReturningHome == true or self.RecoveryLocation ~= nil
 end
 
 -- 仅服务端：没有携带原始宝物的目标需要回位、且身在地表时，锁定最近的绳准备下落。
@@ -431,6 +542,7 @@ function BP_Guardian_Base:BeginSdfReturnRope()
     local info = UE.IsValid(rope) and rope.SdfRopeInfo
     if not info then return false end
     if self:K2_GetActorLocation().Z < info.top - BP_Guardian_Base.RopeClimbDepth then return false end
+    if self.RecoveryLocation and self.RecoveryLocation.Z >= info.top - BP_Guardian_Base.RopeClimbDepth then return false end
     self:ClearChaseTarget()
     self:StartSdfRopeReturnPhase(rope, info)
     return true
@@ -567,6 +679,7 @@ function BP_Guardian_Base:FinishSdfRopeFall()
     self.SdfReturnRope = nil
     self:ResetSdfRopeBlackboard()
     self.ReturnHomeStarted = KismetSystemLibrary.GetGameTimeInSeconds(self)
+    if self.ActiveTask then self.GuardianArea:OnOriginalTreasureHoldCheck() end
     RopeLog(string.format("下降完成 z=%.0f", self:K2_GetActorLocation().Z))
 end
 
@@ -629,6 +742,7 @@ end
 function BP_Guardian_Base:CanClimbSdfRope(info)
     local depth = info.top - BP_Guardian_Base.RopeClimbDepth
     if self:K2_GetActorLocation().Z >= depth then return false end
+    if self.RecoveryLocation then return self.RecoveryLocation.Z >= depth end
     local Blackboard = self:GetBlackboard()
     if Blackboard == nil then return false end
     local Target = Blackboard:GetValueAsObject(BP_Guardian_Base.BlackboardTargetKey)
@@ -694,7 +808,7 @@ function BP_Guardian_Base:TrySdfRopeAttack(rise, location)
     if not UGCGameSystem.IsServer() then return false end
     local skill = rise.attackSkill
     if UE.IsValid(skill) and skill:IsActivating() then return true end
-    if rise.paused then return false end
+    if rise.paused or not self:CanGuardianAttack() then return false end
 
     local board = self:GetBlackboard()
     local target = board and board:GetValueAsObject(BP_Guardian_Base.BlackboardTargetKey)
@@ -724,6 +838,7 @@ end
 -- 区域清目标有宽限期，攻击结束时以当前追击目标的实际持宝状态为准。
 function BP_Guardian_Base:ShouldReturnAfterRopeAttack()
     if not UGCGameSystem.IsServer() then return false end
+    if self.RecoveryLocation then return false end
     if not self:IsChaseTargetValid() then return true end
     local controller = UGCGameSystem.GetPlayerControllerByPlayerKey(self:GetChaseTargetKey())
     if not UE.IsValid(controller) then return false end
@@ -922,6 +1037,7 @@ end
 function BP_Guardian_Base:ReceiveTick(DeltaTime)
     local parent = BP_Guardian_Base.SuperClass
     if parent and parent.ReceiveTick then parent.ReceiveTick(self, DeltaTime) end
+    if UGCGameSystem.IsServer() and self.ActiveTask then self:UpdateGuardianTask() end
     if self:CanTickSdfRopeClimb() then
         self:UpdateSdfRopeRise()
     end
@@ -986,6 +1102,7 @@ end
 ---@param DamageTypeID int32 伤害类型
 function BP_Guardian_Base:BPDie(KillingDamage, EventInstigator, DamageCauser, DamageEvent, DamageTypeID)
     if not self:HasAuthority() then return end
+    self:CancelGuardianWork()
     -- 死亡动画仍在播放时，立即取消这只守卫的追击提示。
     self:ClearChaseTarget()
     self.UGCPresetCommonDropItemComponent:StartDrop(self, EventInstigator, {})

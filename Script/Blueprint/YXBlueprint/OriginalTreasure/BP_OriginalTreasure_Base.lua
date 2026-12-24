@@ -31,6 +31,7 @@ BP_OriginalTreasure_Base.STATE_INCUBATING = 2
 BP_OriginalTreasure_Base.STATE_HATCHED = 3
 -- 展演中：宝物已生成、原始宝物已隐藏，等玩家点「收入背包」把视角归位后再销毁
 BP_OriginalTreasure_Base.STATE_SHOWCASE = 4
+BP_OriginalTreasure_Base.STATE_GUARDIAN = 5
 
 -- 宝物表和尺寸表路径
 BP_OriginalTreasure_Base.TreasureTablePath = GameData.TreasureTablePath
@@ -732,9 +733,41 @@ function BP_OriginalTreasure_Base:PickUpByPawn(Pawn)
     self.DropLocation = {}
     self:SetHolderKey(HolderKey)
     self:SetState(self.STATE_HELD)
+    local Spawn = self.OriginalTreasureSpawnArea
+    if UE.IsValid(Spawn) and UE.IsValid(Spawn.AreaActor) then
+        Spawn.AreaActor:QueueGuardianTreasure(self)
+    end
     NewGuide.Notify("originalTreasure",self,HolderKey)
 
     return true
+end
+
+-- 复用角色头顶携带的偏移和引擎附着同步，门卫不占用玩家 HolderKey。
+function BP_OriginalTreasure_Base:CarryByGuardian(Guardian)
+    if not UGCGameSystem.IsServer() then return false end
+    if not self:IsFree() or self:IsOccupied() or not self.OriginalTreasureSpawnLocation then return false end
+    local Old = self:K2_GetActorLocation()
+    local Pos = Guardian:K2_GetActorLocation()
+    UGCActorComponentUtility.SetActorLocation(self, Vector.New(Pos.X, Pos.Y, Pos.Z + self.CarryOffsetZ))
+    local Keep = EAttachmentRule.KeepWorld
+    UGCActorComponentUtility.AttachToActor(self, Guardian, Keep, Keep, Keep, "")
+    if self:GetAttachParentActor() ~= Guardian then
+        UGCActorComponentUtility.SetActorLocation(self, Old)
+        return false
+    end
+    self.DropLocation = {}
+    self:SetState(self.STATE_GUARDIAN)
+    self:ApplyOriginalTreasureScale()
+    return true
+end
+
+function BP_OriginalTreasure_Base:ReleaseFromGuardian(Location)
+    if not UGCGameSystem.IsServer() then return end
+    if self.OriginalTreasureState ~= self.STATE_GUARDIAN then return end
+    UGCActorComponentUtility.DetachFromParent(UGCActorComponentUtility.GetRootComponent(self), true, false)
+    if Location then UGCActorComponentUtility.SetActorLocation(self, Location) end
+    self:SetState(self.STATE_FREE)
+    self:SyncDropLocation()
 end
 
 -- 大厅写档后沿用当前附着和持有者，转为背包手持物。
@@ -745,6 +778,10 @@ function BP_OriginalTreasure_Base:BindStoredOriginalTreasure(PC, Slot)
     PC.HeldOriginalTreasureSlot = Slot
     self:UpdateCarrySpeed(PC, true)
     local SpawnArea = self.OriginalTreasureSpawnArea
+    if UE.IsValid(SpawnArea) and UE.IsValid(SpawnArea.AreaActor) then
+        SpawnArea.AreaActor:RemoveGuardianTask(self.GuardianTask)
+        SpawnArea.AreaActor:OnOriginalTreasureHoldCheck()
+    end
     self.OriginalTreasureSpawnArea = nil
     self.OriginalTreasureSpawnLocation = nil
     if SpawnArea then NewGuide.Notify("lost", self, SpawnArea) end
@@ -864,7 +901,7 @@ end
 ---@param bForAppraisal boolean|nil 仅鉴定允许从背包移出，须先写档成功。
 ---@param DropOrigin FVector|nil 服务端在放下或受击时记录的角色中心。
 ---@param RopeBottom FVector|nil 受击时所在绳索的下探终点。
----@param bSettleByArea boolean|nil 掉落后按区域结算：同区域传回出生点，跨区域留原地。
+---@param bSettleByArea boolean|nil 主动放下或门卫命中时按落点决定是否由门卫回收。
 function BP_OriginalTreasure_Base:DropByPawn(Pawn, bForAppraisal, DropOrigin, RopeBottom, bSettleByArea)
     if not UGCGameSystem.IsServer() then return false end
     if bForAppraisal then
@@ -910,23 +947,22 @@ function BP_OriginalTreasure_Base:DropByPawn(Pawn, bForAppraisal, DropOrigin, Ro
     self:SetHolderKey(0)
     self:SetState(self.STATE_FREE)
 
-    -- 死亡、离线按区域回收，受击掉落按调用方要求结算；主动放下不传走。
     if not bForAppraisal and (not DropOrigin or bSettleByArea) then
-        self:SettleDroppedOriginalTreasure()
+        self:SettleDroppedOriginalTreasure(bSettleByArea)
+    elseif self.GuardianTask and UE.IsValid(self.OriginalTreasureSpawnArea) then
+        local Area = self.OriginalTreasureSpawnArea.AreaActor
+        if UE.IsValid(Area) then
+            Area:RemoveGuardianTask(self.GuardianTask)
+            Area:OnOriginalTreasureHoldCheck()
+        end
     end
     if not bForAppraisal then self:SyncDropLocation() end
     NewGuide.Notify(bForAppraisal and "lost" or "originalTreasure",self,bForAppraisal and self.OriginalTreasureSpawnArea or nil)
     return true
 end
 
--- ⭐ 落点结算（唯一对外接口，仅服务端）⭐
---- 由「生成这件原始宝物的点位」决定落点：
----   落点在 AreaID 对应的区域盒内 → 传回原生成点；否则留在原地
---- 不是点位生成的原始宝物（没有 OriginalTreasureSpawnArea）直接返回 false，不改动位置
---- 死亡、离线或按区域结算的受击掉落时调用。其余掉落直接使用搜索到的位置。
---- 执行端：仅服务端
----@return boolean 已传回生成点为 true
-function BP_OriginalTreasure_Base:SettleDroppedOriginalTreasure()
+-- 由生成点按实际落点决定是否保留回收任务。
+function BP_OriginalTreasure_Base:SettleDroppedOriginalTreasure(bGuardianRecovery)
     if not UGCGameSystem.IsServer() then
         return false
     end
@@ -936,7 +972,7 @@ function BP_OriginalTreasure_Base:SettleDroppedOriginalTreasure()
         return false
     end
 
-    return SpawnArea:ResolveDroppedOriginalTreasure(self) == true
+    return SpawnArea:ResolveDroppedOriginalTreasure(self, bGuardianRecovery) == true
 end
 
 --- 就地释放：脱离携带、清空持有者并回到 Free 状态（保持在当前位置）

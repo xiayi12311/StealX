@@ -9,7 +9,7 @@ local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 local BP_Area_Field = setmetatable({}, { __index = Base })
 BP_Area_Field.__index = BP_Area_Field
 
--- 原始宝物归属轮询间隔（秒）：服务端只读本区域原始宝物的 HolderKey
+-- 队列有效性检查间隔，偷取顺序由拾取事件决定。
 BP_Area_Field.OriginalTreasureHoldCheckInterval = 0.2
 
 -- 失去目标的滞后（秒）：玩家连续这么久不在任何野外区域内才清目标
@@ -32,7 +32,8 @@ function BP_Area_Field:ReceiveBeginPlay()
     local Guardian = self:GetGuardian()
     if Guardian then
         Guardian.GuardianArea = self
-        Guardian:SetGuardianSpeedScale(GameData.GetGuardianSpeedScale(self:GetAreaID()))
+        Guardian.GuardianConfig = GameData.GetGuardianConfig(self:GetAreaID())
+        Guardian:SetGuardianSpeedScale(Guardian.GuardianConfig.GuardianSpeedScale)
     end
     self:AssignSpawnAreaIDs()      -- 先写 AreaID，点位靠它找区域盒
     self:SpawnOriginalTreasuresFromSpawnAreas() -- 开局生成原始宝物
@@ -93,25 +94,28 @@ function BP_Area_Field:OnPlayerLeave(PlayerKey, Pawn, OtherComp)
     if UE.IsValid(PC) then PC:LeaveGuardianArrowArea(self, Pawn) end
 end
 
--- ⭐ 门卫目标判定（服务端） ⭐
--- 判据：当前持有本区域任意一件原始宝物、且人还在任意野外区域内；多人取离门卫最近的。
--- 位移与分支由行为树负责，这里只把"追谁"通过 SetChaseTarget 推给门卫。
--- 玩家位置到门卫的直线距离（多人各持一件原始宝物时取最近的）
-function BP_Area_Field:GetDistanceToGuardian(Guardian, Location)
-    local GuardianLoc = UGCActorComponentUtility.GetActorLocation(Guardian)
-    if GuardianLoc == nil or Location == nil then
-        return 0
+-- 任务随宝物保留，重新被捡起时只更新持有者。
+function BP_Area_Field:QueueGuardianTreasure(Item)
+    if not UGCGameSystem.IsServer() then return end
+    if not self.GuardianQueue or Item.BagSlot then return end
+    local Task = Item.GuardianTask
+    if not Task then
+        Task = { Item = Item }
+        Item.GuardianTask = Task
+        table.insert(self.GuardianQueue, Task)
     end
-
-    local Delta = UGCMathUtility.SubtractVector(Location, GuardianLoc)
-    if Delta == nil then
-        return 0
-    end
-
-    return UGCMathUtility.VSize(Delta) or 0
+    Task.Recover = Item:IsFree()
+    Task.OutsideTime = 0
+    self:OnOriginalTreasureHoldCheck()
 end
 
--- 启动原始宝物归属轮询（仅服务端）：只要求配了门卫，原始宝物每轮现取（开局可能一件都没有）。
+function BP_Area_Field:RemoveGuardianTask(Task)
+    if not UGCGameSystem.IsServer() then return end
+    if not Task then return end
+    if UE.IsValid(Task.Item) then Task.Item.GuardianTask = nil end
+    VectorHelper.ArrayRemoveValue(self.GuardianQueue, Task)
+end
+
 function BP_Area_Field:StartOriginalTreasureHoldCheck()
     if not UGCGameSystem.IsServer() then
         return
@@ -130,10 +134,9 @@ function BP_Area_Field:StartOriginalTreasureHoldCheck()
         SpawnCount = Spawns:Num()
     end
 
-    self.LoseTargetElapsed = 0
-    self.LastTargetKey = 0
+    self.GuardianQueue = {}
     self.OriginalTreasureHoldTimer = UGCTimerUtility.CreateLuaTimer(BP_Area_Field.OriginalTreasureHoldCheckInterval, function()
-        self:OnOriginalTreasureHoldCheck()
+        self:OnOriginalTreasureHoldCheck(BP_Area_Field.OriginalTreasureHoldCheckInterval)
     end, true)
 
     self:LogArea(string.format("原始宝物归属轮询启动 AreaID=%s 点位数=%d 间隔=%.2fs",
@@ -147,93 +150,46 @@ function BP_Area_Field:StopOriginalTreasureHoldCheck()
     end
 end
 
--- 0.2s 一次：现取原始宝物读 HolderKey，选出该被追的玩家推给门卫
-function BP_Area_Field:OnOriginalTreasureHoldCheck()
-    if not UGCGameSystem.IsServer() then
-        return
-    end
-
+function BP_Area_Field:OnOriginalTreasureHoldCheck(Elapsed)
+    if not UGCGameSystem.IsServer() then return end
     local Guardian = self:GetGuardian()
-    if Guardian == nil then
-        self:StopOriginalTreasureHoldCheck()
+    if not Guardian or not self.GuardianQueue then return end
+    if #self.GuardianQueue == 0 and not Guardian.ActiveTask then return end
+    local State = UGCGameSystem.GetGameState()
+    local Clock = UE.IsValid(State) and State.YX_DayNightComponent
+    if UE.IsValid(Clock) and Clock.Phase == "Night" then
+        Guardian:CancelGuardianWork()
+        for i = #self.GuardianQueue, 1, -1 do self:RemoveGuardianTask(self.GuardianQueue[i]) end
         return
     end
-
-    -- 每轮现取：点位刷新原始宝物后自动跟上
-    local OriginalTreasureList = self:CollectOriginalTreasures()
-
-    -- 记录每件原始宝物上一次的持有者，识别"刚被偷"的原始宝物（无主 → 有主）
-    local NewStolenPawn, NewStolenKey = nil, 0
-    local HolderCache = self.OriginalTreasureHolderCache
-    local NextCache = {}
-    for i = 1, #OriginalTreasureList do
-        local OriginalTreasure = OriginalTreasureList[i]
-        local HolderKey = tonumber(OriginalTreasure.HolderKey) or 0
-        local OriginalTreasurePath = UGCObjectUtility.GetObjectPathName(OriginalTreasure)
-        NextCache[OriginalTreasurePath] = HolderKey
-        -- 首轮只建缓存，忽略首轮已被持有的原始宝物
-        if HolderCache ~= nil and HolderKey > 0
-            and (tonumber(HolderCache[OriginalTreasurePath]) or 0) == 0 and NewStolenKey == 0 then
-            local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(HolderKey)
-            if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
-                NewStolenPawn, NewStolenKey = Pawn, HolderKey
-            end
-        end
-    end
-    self.OriginalTreasureHolderCache = NextCache
-
-    local BestPawn, BestKey, BestDist = nil, 0, nil
-
-    for i = 1, #OriginalTreasureList do
-        local OriginalTreasure = OriginalTreasureList[i]
-        local HolderKey = tonumber(OriginalTreasure.HolderKey) or 0
-
-        -- 候选：持有者还在场上，且人在任意野外区域内
-        if HolderKey > 0 then
-            local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(HolderKey)
-            if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
-                local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
-                if PawnLoc ~= nil and self:HasAnyArea(PawnLoc) then
-                    local Dist = self:GetDistanceToGuardian(Guardian, PawnLoc)
-                    if BestDist == nil or Dist < BestDist then
-                        BestPawn, BestKey, BestDist = Pawn, HolderKey, Dist
-                    end
+    local First
+    for i = #self.GuardianQueue, 1, -1 do
+        local Task = self.GuardianQueue[i]
+        local Item = Task.Item
+        local Valid = UE.IsValid(Item) and not Item.BagSlot and UE.IsValid(Item.OriginalTreasureSpawnArea)
+        if Valid and not Task.Recover then
+            local Key = tonumber(Item.HolderKey) or 0
+            local Pawn = Key > 0 and UGCGameSystem.GetPlayerPawnByPlayerKey(Key) or nil
+            Valid = UE.IsValid(Pawn)
+            if Valid then
+                local Location = Pawn:K2_GetActorLocation()
+                if self:IsInLobby(Location) then
+                    Valid = false
+                elseif self:HasAnyArea(Location) then
+                    Task.OutsideTime = 0
+                else
+                    Task.OutsideTime = Task.OutsideTime + (Elapsed or 0)
                 end
             end
         end
-    end
-
-    -- 门卫回位期间不重推目标，只有玩家新偷取的原始宝物才打断回位。
-    if Guardian:IsReturningHome() then
-        if NewStolenPawn ~= nil then
-            self.LastTargetKey = NewStolenKey
-            self.LoseTargetElapsed = 0
-            Guardian:OnOriginalTreasureStolen(NewStolenPawn)
-            self:LogArea(string.format("回位中检测到新偷取的原始宝物 AreaID=%s Key=%s",
-                tostring(self:GetAreaID()), tostring(NewStolenKey)))
-        end
-        return
-    end
-
-    if BestPawn ~= nil then
-        self.LoseTargetElapsed = 0
-
-        -- 只在目标变化、或黑板引用失效（死亡换 Pawn）时重写
-        if BestKey ~= (tonumber(self.LastTargetKey) or 0) or not Guardian:IsChaseTargetValid() then
-            self.LastTargetKey = BestKey
-            Guardian:SetChaseTarget(BestPawn)
-            self:LogArea(string.format("目标更新 AreaID=%s Key=%s 距离=%.0f",
-                tostring(self:GetAreaID()), tostring(BestKey), BestDist or -1))
-        end
-    else
-        self.LoseTargetElapsed = (tonumber(self.LoseTargetElapsed) or 0) + BP_Area_Field.OriginalTreasureHoldCheckInterval
-        if self.LoseTargetElapsed >= BP_Area_Field.LoseTargetGraceTime and (tonumber(self.LastTargetKey) or 0) ~= 0 then
-            self.LastTargetKey = 0
-            Guardian:ClearChaseTarget()
-            self:LogArea(string.format("目标清空 AreaID=%s（连续 %.1fs 区域内没有持有原始宝物的玩家）",
-                tostring(self:GetAreaID()), self.LoseTargetElapsed))
+        if not Valid then
+            self:RemoveGuardianTask(Task)
+        elseif Task.OutsideTime < BP_Area_Field.LoseTargetGraceTime then
+            -- 区域间隙内暂失目标，重返野外时仍按原顺序处理。
+            First = Task
         end
     end
+    Guardian:SetGuardianTask(First)
 end
 
 -- ⭐ 点位归属（服务端）⭐
@@ -256,6 +212,7 @@ function BP_Area_Field:AssignSpawnAreaIDs()
         local SpawnArea = Spawns:Get(i)
         if SpawnArea ~= nil and UGCObjectUtility.IsObjectValid(SpawnArea) then
             SpawnArea.AreaID = MyAreaID
+            SpawnArea.AreaActor = self
             Assigned = Assigned + 1
         end
     end
@@ -291,33 +248,6 @@ function BP_Area_Field:SpawnOriginalTreasuresFromSpawnAreas()
         tostring(self:GetAreaID()), Count, Spawned))
 
     return Spawned
-end
-
--- 取各点位当前生成的原始宝物（每次现取，不缓存）。OriginalTreasureSpawns 用 Num()/Get(i)，点位 SpawnedOriginalTreasures 用 ipairs。
-function BP_Area_Field:CollectOriginalTreasures()
-    local Result = {}
-
-    local Spawns = self.OriginalTreasureSpawns
-    if Spawns == nil then
-        return Result
-    end
-
-    local Count = Spawns:Num()
-    for i = 1, Count do
-        local SpawnArea = Spawns:Get(i)
-        if SpawnArea ~= nil and UGCObjectUtility.IsObjectValid(SpawnArea) then
-            local Spawned = SpawnArea.SpawnedOriginalTreasures
-            if type(Spawned) == "table" then
-                for _, OriginalTreasure in ipairs(Spawned) do
-                    if OriginalTreasure ~= nil and UGCObjectUtility.IsObjectValid(OriginalTreasure) and not OriginalTreasure.BagSlot then
-                        Result[#Result + 1] = OriginalTreasure
-                    end
-                end
-            end
-        end
-    end
-
-    return Result
 end
 
 -- ⭐ 刷新接口（服务端） ⭐

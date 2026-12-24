@@ -621,7 +621,7 @@ end
 
 -- ⭐ 放下（仅服务端）：把当前携带的原始宝物放回地面（回到 Free，任何玩家可再拾取）⭐
 --- 把当前携带的原始宝物放回地面（回到 Free，任何玩家可再拾取）
---- 在宝物所属区域内放下会传回出生点，出了区域才留在脚边
+--- 在所属区域或更后方放下，由门卫按偷取顺序取回。
 --- 执行端：仅服务端
 function YXOriginalTreasureComponent:TryDropOriginalTreasure()
     if not UGCGameSystem.IsServer() then return false end

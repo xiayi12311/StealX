@@ -385,7 +385,7 @@ function UGCGameData.GetAreaIndex()
     if AreaIndex then return AreaIndex end
     local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(UGCGameData.AreaTablePath))
     if not Rows then return end
-    local Index = { ByID = {}, MaxSlow = {} }
+    local Index = { ByID = {}, MaxSlow = {}, Guardians = {} }
     for _, Row in pairs(Rows) do
         local ID = tonumber(Row.ID)
         if ID then
@@ -403,11 +403,29 @@ function UGCGameData.GetAreaIndex()
     return AreaIndex
 end
 
-function UGCGameData.GetGuardianSpeedScale(AreaID)
+local GuardianDefaults = {
+    GuardianSpeedScale = 1, GuardianChaseSwitchDistance = math.huge,
+    GuardianWakeDelay = 0, GuardianKnockbackScale = 1,
+    GuardianExtremeSpeedRatio = 2, GuardianPickupSpeedRatio = 1,
+    GuardianCarrySpeedRatio = 0.75, GuardianReturnSpeedRatio = 0.75,
+}
+
+function UGCGameData.GetGuardianConfig(AreaID)
     local Index = UGCGameData.GetAreaIndex()
-    local Row = Index and Index.ByID[AreaID]
-    local Scale = Row and tonumber(Row.GuardianSpeedScale)
-    return Scale and Scale > 0 and Scale or 1
+    if not Index or not Index.ByID[AreaID] then return GuardianDefaults end
+    if Index.Guardians[AreaID] then return Index.Guardians[AreaID] end
+    local Config = setmetatable({}, { __index = GuardianDefaults })
+    local Ok, Values = pcall(function() return Index.ByID[AreaID].GuardianConfig end)
+    if Ok and Values then
+        for Key, Raw in pairs(Values) do
+            local Value = tonumber(Raw)
+            if GuardianDefaults[Key] and Value and (Value > 0 or Key == "GuardianWakeDelay" and Value == 0) then
+                Config[Key] = Value
+            end
+        end
+    end
+    Index.Guardians[AreaID] = Config
+    return Config
 end
 
 function UGCGameData.GetTreasureIndex(Path)
