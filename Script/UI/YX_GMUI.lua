@@ -1,7 +1,7 @@
 ---@class YX_GMUI_C:UUserWidget
 ---@field Btn_AddAttribute UButton
----@field Btn_SetAttribute UButton
 ---@field Btn_AddStrength UButton
+---@field Btn_SetAttribute UButton
 ---@field Btn_SetStrength UButton
 ---@field Button_Function UButton
 ---@field Button_GiveItem UButton
@@ -12,7 +12,6 @@
 ---@field EditableTextBox_ItemID UEditableTextBox
 ---@field TB_Attribute UEditableTextBox
 ---@field TB_Strength UEditableTextBox
----@field TextBlock_37 UTextBlock
 ---@field TextBlock_Linked UTextBlock
 --Edit Below--
 local YX_GMUI = { bInitDoOnce = false } 

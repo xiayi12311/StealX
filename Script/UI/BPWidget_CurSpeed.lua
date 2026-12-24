@@ -192,7 +192,7 @@ function BPWidget_CurSpeed:OnRunningStep(Amount, bStrength)
         if not Exact or Exact == "0" then return end
         DeltaText = BigNumber.Compact(Exact) .. " 力量"
     else
-        DeltaText = BPWidget_CurSpeed.FormatPanelSpeed(Amount, true) .. " 面板速度"
+        DeltaText = BPWidget_CurSpeed.FormatPanelSpeed(Amount, true) .. " 速度"
     end
     PlayerController.YXFloatTextComponent:ShowFloatText(" +" .. DeltaText)
     if not bStrength then

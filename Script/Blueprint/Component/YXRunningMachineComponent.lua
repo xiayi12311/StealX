@@ -15,20 +15,11 @@ local YXRunningMachineComponent = {}
 --      跑步期间禁止跳跃、蹲下、开火与近战，全部限制统一由 `LockPawnControl` / `UnlockPawnControl` 管理；
 --      停止只有一个入口：`C2S_StopRunning`（客户端 UI 按钮接入时调它）；GM 与死亡也会停止，
 --      停止时解除全部限制、解锁移动，并沿入场方向把玩家移出 Box 范围。
--- 单独的公共力量训练点使用 -1，普通跑步机继续按正数 ID 读取速度配置。
-local StrengthTrainingMachineID = -1
 local StrengthStepSeconds = 1
 local StrengthStepAmount = "1"
 
--- 跑步机配置表路径
-YXRunningMachineComponent.RunningMachineTablePath = 'Asset/Data/Table/YX_RunningMachineTable.YX_RunningMachineTable'
-
+local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local TrackTablePath = "Asset/Data/Table/YX_TrackTable.YX_TrackTable"
-
--- 仅缓存本组件成功读到的配置。
-YXRunningMachineComponent.RunningMachineConfig = nil
-YXRunningMachineComponent.ConfigByID = nil
-YXRunningMachineComponent.ConfigLoadFailedLog = false
 
 -- 复活后检测新 Pawn 的轮询间隔（秒）
 YXRunningMachineComponent.NewPawnCheckInterval = 0.5
@@ -588,6 +579,7 @@ end
 function YXRunningMachineComponent:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
         if self.ActiveMachine then
+            if UE.IsValid(self.ActiveMachine) then self.ActiveMachine.bBeltRunning = false end
             local State = UGCGameSystem.GetPlayerStateByPlayerController(self:GetOwner())
             if UE.IsValid(State) then State:SetRunningMachineState(false) end
         end
@@ -647,80 +639,6 @@ function YXRunningMachineComponent:RefreshPawnSpeed()
 end
 
 -- ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐ 配置加载与表数据访问相关 ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
---- 加载跑步机配置表（进程内只加载一次，失败只打一次日志）
---- 执行端：双端可用
----@return table|nil 配置表数据，加载失败返回 nil
-function YXRunningMachineComponent:GetRunningMachineConfig()
-    if self.RunningMachineConfig == nil then
-        self.RunningMachineConfig = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(self.RunningMachineTablePath))
-        if self.RunningMachineConfig == nil and not self.ConfigLoadFailedLog then
-            self.ConfigLoadFailedLog = true
-            ugcprint("[YXRunningMachineComponent] 加载表失败: YX_RunningMachineTable")
-        end
-    end
-    return self.RunningMachineConfig
-end
-
--- 同一机型由 ID 标识，每级一行。旧表没有 Level 列，按 1 级使用。
-function YXRunningMachineComponent:GetConfigByID(InID, Level)
-    local ID = tonumber(InID)
-    if not ID then return end
-    if not self.ConfigByID then
-        local Rows = self:GetRunningMachineConfig()
-        if not Rows then return end
-        local ByID = {}
-        for _, Row in pairs(Rows) do
-            local RowID = tonumber(Row.ID)
-            if RowID and RowID > 0 then
-                -- OE 的旧行结构可能在访问不存在的字段时抛错，仅在建索引时探测。
-                local bRead, Field = pcall(function() return Row.Level end)
-                local Rank = bRead and tonumber(Field) or 1
-                if Rank == 0 then Rank = 1 end
-                if Rank >= 1 and Rank <= 12 and Rank % 1 == 0 then
-                    local Levels = ByID[RowID] or {}
-                    Levels[Rank] = Row
-                    ByID[RowID] = Levels
-                end
-            end
-        end
-        if not next(ByID) then return end
-        self.ConfigByID = ByID
-    end
-    local Levels = self.ConfigByID[ID]
-    if not Levels then
-        ugcprint("[OLA] type=error module=PanelSpeed side=" .. (UGCGameSystem.IsServer() and "server" or "client")
-            .. " event=config reason=missing_machine id=" .. tostring(ID) .. " available=" .. self:GetConfiguredIDText())
-        return
-    end
-    -- 等级尚未填齐时沿用该机型的基础行，不跨机型借用收益。
-    local Row = Levels[Level or 1]
-    if Row and self:IsValidConfig(Row) then return Row end
-    return Levels[1]
-end
-
---- 表内已配置的 ID 列表文本（仅用于日志排查，最多列 20 个）
---- 执行端：双端可用
----@return string ID 列表文本
-function YXRunningMachineComponent:GetConfiguredIDText()
-    if self.ConfigByID == nil then
-        return "(空)"
-    end
-
-    local Texts = {}
-    for ID, _ in pairs(self.ConfigByID) do
-        table.insert(Texts, tostring(ID))
-    end
-    if #Texts == 0 then
-        return "(空)"
-    end
-
-    table.sort(Texts)
-    if #Texts > 20 then
-        return table.concat(Texts, ",", 1, 20) .. "..."
-    end
-    return table.concat(Texts, ",")
-end
-
 -- 仅供本组件使用。每步基础收益 AddPanelSpeed 使用十进制或科学计数法字符串，兼容旧表的数值。
 function YXRunningMachineComponent:IsValidConfig(Cfg)
     return Cfg ~= nil and BigNumber.ParseDecimal(Cfg.AddPanelSpeed) ~= nil
@@ -815,52 +733,12 @@ function YXRunningMachineComponent:IsMachineInRange(Machine)
     return Count ~= nil and Count > 0
 end
 
---- 跑步机是否属于本玩家：机器上配置的 TerritoryID 与本玩家当前领地编号一致
---- 只看编号、不看位置：机器可以摆在地图任意位置，只要编号配对就归该玩家
---- 机器 TerritoryID 为 0 / 未配置时一律不可用（不回退按位置判定，配置漏了要立刻暴露）
---- 执行端：仅服务端
----@param Machine BP_RunningMachine_Base 跑步机 Actor
----@return boolean 属于本玩家领地为 true
+-- 只允许使用服务端已认领领地直接绑定的实例。
 function YXRunningMachineComponent:IsMachineOwnedByMe(Machine)
-    if Machine == nil or not UGCObjectUtility.IsObjectValid(Machine) then
-        return false
-    end
-
-    local Owner = self:GetOwner()
-    if Owner == nil then
-        return false
-    end
-
-    -- 机器必须配了领地编号：0 或读不到都判不可用
-    local MachineTerritoryID = tonumber(Machine.TerritoryID) or 0
-    if MachineTerritoryID <= 0 then
-        ugcprint("[YXRunningMachineComponent] 归属校验失败：跑步机未配置 TerritoryID（当前="
-            .. tostring(Machine.TerritoryID) .. "）")
-        return false
-    end
-
-    local TerritoryComp = Owner.YXTerritoryComponent
-    if TerritoryComp == nil then
-        ugcprint("[YXRunningMachineComponent] 归属校验失败：本玩家 PC 上没有 YXTerritoryComponent")
-        return false
-    end
-
-    -- 还没认领到领地：一律不可用，等认领成功后再来
-    local MyTerritory = TerritoryComp:GetMyTerritory()
-    if MyTerritory == nil then
-        ugcprint("[YXRunningMachineComponent] 归属校验失败：本地玩家尚未认领领地")
-        return false
-    end
-
-    local MyTerritoryID = MyTerritory:GetTerritoryID()
-    if MachineTerritoryID ~= MyTerritoryID then
-        ugcprint(string.format(
-            "[YXRunningMachineComponent] 归属校验失败：机器 TerritoryID=%s, 我的领地ID=%s",
-            tostring(MachineTerritoryID), tostring(MyTerritoryID)))
-        return false
-    end
-
-    return true
+    if not UGCGameSystem.IsServer() or not UE.IsValid(Machine) then return false end
+    local PC = self:GetOwner()
+    local Comp = UE.IsValid(PC) and PC.YXTerritoryComponent or nil
+    return UE.IsValid(Comp) and Comp:GetOwnedRunningMachine() == Machine
 end
 
 --- 找出范围内、且属于本玩家的跑步机
@@ -924,7 +802,7 @@ function YXRunningMachineComponent:TryStartRunning()
             ugcprint("[YXRunningMachineComponent] 开始跑步被拒绝：范围内没有跑步机（请先走进跑步机的 Box 范围）")
         else
             ugcprint("[YXRunningMachineComponent] 开始跑步被拒绝：范围内有 " .. InRangeCount
-                .. " 台跑步机，但都不在自己的领地内（详见上方归属校验失败日志）")
+                .. " 台跑步机，均未绑定到玩家已认领的领地")
         end
         return false
     end
@@ -938,7 +816,7 @@ function YXRunningMachineComponent:TryStartRunning()
     end
     self.bWaitingForTrainingArchive = false
 
-    local Cfg = self:GetConfigByID(Machine.RunningMachineID, PlayerState.RunningMachineLevel)
+    local Cfg = GameData.GetRunningMachineConfig(PlayerState.RunningMachineLevel)
     if not self:IsValidConfig(Cfg) then
         ugcprint("[OLA] type=error module=PanelSpeed side=server event=start reason=invalid_step")
         return false
@@ -956,6 +834,8 @@ function YXRunningMachineComponent:TryStartRunning()
 
     if self.StrengthMachine then self:StopStrengthTraining() end
     self.ActiveMachine = Machine
+    Machine.MachineLevel = PlayerState.RunningMachineLevel or 1
+    Machine.bBeltRunning = true
     self.ActivePawn = Pawn
     self.ActiveCfg = Cfg
     self.ActiveLevel = PlayerState.RunningMachineLevel or 1
@@ -1316,6 +1196,7 @@ function YXRunningMachineComponent:StopRunning(Reason)
     ugcprint("[YXRunningMachineComponent] 停止跑步, 原因=" .. tostring(Reason))
 
     local Machine = self.ActiveMachine
+    if UE.IsValid(Machine) then Machine.bBeltRunning = false end
     -- 击飞时只松开吸附，保留命中位置和真实的离开碰撞事件。
     local bMoveOut = Reason ~= "pawn_dead" and Reason ~= "switch_machine" and Reason ~= "shovel_hit"
 
@@ -1356,6 +1237,14 @@ function YXRunningMachineComponent:ScheduleNextStep()
     end, false)
 end
 
+-- 切级只更新配置，保留当前计步定时器，避免重复发放或推迟下一步。
+function YXRunningMachineComponent:RefreshActiveLevel(Level)
+    if not UGCGameSystem.IsServer() or not UE.IsValid(self.ActiveMachine) then return end
+    self.ActiveCfg = GameData.GetRunningMachineConfig(Level)
+    self.ActiveLevel = Level
+    self.ActiveMachine.MachineLevel = Level
+end
+
 --- 走一步：每步立即生效（永久），然后排下一步
 --- 执行端：仅服务端
 function YXRunningMachineComponent:OnStep()
@@ -1363,6 +1252,11 @@ function YXRunningMachineComponent:OnStep()
     if self.ActiveMachine == nil then return end
     if not UE.IsValid(self.ActiveMachine) then
         self:StopRunning("machine_removed")
+        return
+    end
+
+    if not self:IsMachineOwnedByMe(self.ActiveMachine) then
+        self:StopRunning("ownership_changed")
         return
     end
 
@@ -1387,8 +1281,7 @@ function YXRunningMachineComponent:OnStep()
     -- 仅等级变化时重新选行，后续每步沿用当前配置。
     local Level = State.RunningMachineLevel or 1
     if Level ~= (self.ActiveLevel or 1) then
-        self.ActiveCfg = self:GetConfigByID(self.ActiveMachine.RunningMachineID, Level)
-        self.ActiveLevel = Level
+        self:RefreshActiveLevel(Level)
     end
     local TrackID = State.TrackID or 0
     if self.ActivePawn.RunningTrackID ~= TrackID then self.ActivePawn.RunningTrackID = TrackID end
@@ -1611,7 +1504,7 @@ function YXRunningMachineComponent:OnPawnEnter(Machine, PlayerPawn)
     if not UGCGameSystem.IsServer() then
         return
     end
-    if Machine and Machine.RunningMachineID == StrengthTrainingMachineID then
+    if Machine and Machine:IsStrengthTrainingMachine() then
         self:UpdateStrengthOverlap(Machine, PlayerPawn, 1)
         return
     end
@@ -1643,7 +1536,7 @@ function YXRunningMachineComponent:OnPawnLeave(Machine, Pawn)
     if not UGCGameSystem.IsServer() then
         return
     end
-    if Machine and Machine.RunningMachineID == StrengthTrainingMachineID then
+    if Machine and Machine:IsStrengthTrainingMachine() then
         self:UpdateStrengthOverlap(Machine, Pawn, -1)
         return
     end

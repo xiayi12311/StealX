@@ -122,6 +122,7 @@ Script/UI/BPWidget_TreasureShopItem.lua
 Script/UI/BPWidget_ViewZooming.lua
 Script/UI/EnemyArrow/BP_EnemyArrowComponent.lua
 Script/UI/EnemyArrow/WBP_HTEnemyArrow.lua
+Script/UI/QuickBarBackpack.lua
 Script/UI/RopeGuardianArrow.lua
 Script/UI/YX_GMUI.lua
 Script/YX_StealXConfig.lua

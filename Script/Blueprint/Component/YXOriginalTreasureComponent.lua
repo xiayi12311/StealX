@@ -256,28 +256,31 @@ end
 --- 客户端同帧共享按钮、长按和描边结果。服务端每次操作重新判定，只计算所需类别的距离。
 function YXOriginalTreasureComponent:GetOriginalTreasureTargets(Kind)
     local bServer = UGCGameSystem.IsServer()
+    local Pawn = self:GetOwnerPawn()
+    local Serial = UE.IsValid(Pawn) and Pawn.HeldMutationSerial or 0
     local Now
     if not bServer then
         Kind = nil
         Now = UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())
         local Cached = self.OriginalTreasureTargets
-        if Now and Cached and Cached.Time == Now
+        if Now and Cached and Cached.Time == Now and Cached.MutationSerial == Serial
             and (not Cached.Active or UE.IsValid(Cached.Active))
             and (not Cached.Held or UE.IsValid(Cached.Held))
             and (not Cached.Free or UE.IsValid(Cached.Free))
+            and (not Cached.Mutate or UE.IsValid(Cached.Mutate))
             and (not Cached.Hatched or UE.IsValid(Cached.Hatched))
             and (not Cached.Showcase or UE.IsValid(Cached.Showcase)) then
             return Cached
         end
     end
 
-    local Targets = { Time = Now }
+    local Targets = { Time = Now, MutationSerial = Serial }
     local MyKey = self:GetOwnerPlayerKey()
-    local Pawn = self:GetOwnerPawn()
     if not MyKey and UE.IsValid(Pawn) then
         MyKey = UGCGameSystem.GetPlayerKeyByPlayerPawn(Pawn)
     end
     local Origin = Pawn and UGCActorComponentUtility.GetActorLocation(Pawn)
+    local bCheckMutation = (not Kind or Kind == "Mutate") and Serial > 0
     local Range = tonumber(self.PickRange) or 300
     local RangeSquared = Range * Range
     local Distances = {}
@@ -293,7 +296,9 @@ function YXOriginalTreasureComponent:GetOriginalTreasureTargets(Kind)
                 Category = "Free"
             elseif MyKey and MyKey > 0 and tonumber(OriginalTreasure.IncubateOwnerKey) == MyKey then
                 if OriginalTreasure.bShowcaseActive then Targets.Active = OriginalTreasure end
-                if (not Kind or Kind == "Hatched") and OriginalTreasure:IsHatched() then
+                if bCheckMutation and OriginalTreasure:CanReceiveMutation() then
+                    Category = "Mutate"
+                elseif (not Kind or Kind == "Hatched") and OriginalTreasure:IsHatched() then
                     Category = "Hatched"
                 elseif (not Kind or Kind == "Showcase") and OriginalTreasure:IsShowcase() then
                     Category = "Showcase"
@@ -355,6 +360,10 @@ function YXOriginalTreasureComponent:UpdateNearestOriginalTreasureOutline()
     end
 
     local Nearest = Targets.Free
+    local Pawn = self:GetOwnerPawn()
+    if UE.IsValid(Pawn) and (Pawn.HeldMutationSerial or 0) > 0 then
+        Nearest = Targets.Mutate
+    end
     if Nearest == self.OutlinedOriginalTreasure then
         return
     end
@@ -404,6 +413,11 @@ function YXOriginalTreasureComponent:GetInteractionState()
     if self:HasPendingShowcase() then return "ShowcasePending" end
 
     local PC = self:GetOwnerController()
+    local Pawn = self:GetOwnerPawn()
+    if UE.IsValid(Pawn) and (Pawn.HeldMutationSerial or 0) > 0 then
+        if Targets.Mutate and UE.IsValid(PC) and not PC:IsTrapped() then return "Mutate", Targets.Mutate, Pawn.HeldMutationSerial end
+        return "None"
+    end
     local Treasures = PC and PC.YX_TreasureComponent
     local Interaction = Treasures and Treasures:GetDisplayInteraction()
     if Interaction then return Interaction end

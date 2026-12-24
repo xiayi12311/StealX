@@ -404,6 +404,11 @@ function BP_OriginalTreasure_Base:IsHatched()
     return self.OriginalTreasureState == self.STATE_HATCHED
 end
 
+-- 倒计时结束后仍可变异。点击完成鉴定开始展演时，状态可能暂时仍是 Hatched。
+function BP_OriginalTreasure_Base:CanReceiveMutation()
+    return not self.bShowcaseActive and (self:IsIncubating() or self:IsHatched())
+end
+
 --- 原始宝物是否处于 Showcase 状态（展演中：宝物已生成、原始宝物已隐藏，等玩家收进展馆）
 --- 执行端：双端可用
 ---@return boolean 展演中为 true

@@ -1,4 +1,22 @@
 UGCGameData = {}
+local RunningMachinesByLevel = {}
+
+-- ID 是行编号，训练收益和外观统一按 Level 取同一行。
+function UGCGameData.GetRunningMachineConfig(Level)
+    if not next(RunningMachinesByLevel) then
+        local Path = "Asset/Data/Table/YX_RunningMachineTable.YX_RunningMachineTable"
+        local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(Path))
+        if not Rows then return nil end
+        for _, Row in pairs(Rows) do
+            local Rank = tonumber(Row.Level)
+            if Rank and Rank >= 1 and Rank % 1 == 0 then
+                RunningMachinesByLevel[Rank] = Row
+            end
+        end
+    end
+    return RunningMachinesByLevel[Level or 1]
+end
+
 -- 同一份宝物表同时供生成点按区域抽取、原始宝物按类型读取。只缓存成功加载的配置。
 local TreasureIndexes = {}
 
@@ -33,7 +51,7 @@ UGCGameData.MaterialTransitionTablePath = "Asset/Data/Table/YX_MaterialTransitio
 
 local TraitOrder = {}
 local TraitLimit = 3
-local TraitSets = { [0] = { Prefix = "", Ratio = 1 } }
+local TraitSets = { [0] = { Prefix = "", Ratio = 1, Rows = {} } }
 
 -- MaterialID 用于配表和 GM，Key 写入存档，不能随表的行顺序变化。
 function UGCGameData.LoadTreasureTraits()
@@ -126,13 +144,14 @@ function UGCGameData.GetTreasureTraits(Mask)
     if TraitSets[Mask] then return TraitSets[Mask] end
     if not UGCGameData.LoadTreasureTraits() then return end
     local Names, Sum, Ratio = {}, 0, 0
-    local Set = {}
+    local Set = { Rows = {} }
     for _, ID in ipairs(TraitOrder) do
         local Row = UGCGameData.GetTreasureTrait(ID)
         if Row and math.floor(Mask / Row.Key) % 2 == 1 then
             Sum = Sum + Row.Key
             Names[#Names + 1] = tostring(Row.MaterialName)
             Ratio = Ratio + tonumber(Row.IncomeRatio)
+            Set.Rows[#Set.Rows + 1] = Row
             if ID == UGCGameData.SpinTraitID then
                 Set.bSpin = true
             elseif ID == UGCGameData.RainbowTraitID then

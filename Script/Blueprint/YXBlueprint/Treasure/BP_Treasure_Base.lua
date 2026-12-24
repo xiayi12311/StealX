@@ -171,6 +171,9 @@ function BP_Treasure_Base:ApplyTreasureTrait(TraitMask, MutationMask)
     if MutationMask and MutationMask > 0 and UE.IsValid(self.YXMutationComponent) then
         bMutationMaterial = self.YXMutationComponent:ApplyEffects(MutationMask)
     end
+    if UE.IsValid(self.YXMutationComponent) then
+        self.YXMutationComponent:ApplyTraitParticles(Set)
+    end
     local Transition = self.YXMaterialTransitionComponent
     local bDirectMaterial = false
     if not bMutationMaterial and UE.IsValid(Transition) then
@@ -199,10 +202,7 @@ function BP_Treasure_Base:ApplyTreasureTrait(TraitMask, MutationMask)
 
     local function UpdateRainbow()
         if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
-        if not UE.IsValid(Material) then
-            self:StopTreasureTrait()
-            return
-        end
+        if not UE.IsValid(Material) then return end
         local T = UGCGameSystem.GetTimeSeconds(self) * 2
         local Phase = 2 * math.pi / 3
         Material:SetVectorParameterValue("Tint1", KismetMathLibrary.MakeColor(
@@ -550,11 +550,11 @@ function BP_Treasure_Base:PickUpByPawn(Pawn, Table)
     return true
 end
 
-function BP_Treasure_Base:SaveDisplayTableID(TableID)
+function BP_Treasure_Base:SaveDisplayTableID(TableID, bPlacing)
     if not UGCGameSystem.IsServer() then return false end
     if not self.ArchiveEntry then return true end
     if self.ArchiveEntry.Actor == self and UE.IsValid(self.ArchiveState)
-        and self.ArchiveState:SaveTreasureDisplay(self.ArchiveEntry, TableID) then return true end
+        and self.ArchiveState:SaveTreasureDisplay(self.ArchiveEntry, TableID, bPlacing) then return true end
     ugcprint("[BP_Treasure_Base] 展台写档失败 OwnerKey=" .. tostring(self.OwnerKey) .. " TableID=" .. tostring(TableID))
     return false
 end
@@ -635,7 +635,7 @@ function BP_Treasure_Base:PlaceOnTable(Table, Top, bRestoring)
 
     -- 对象名只供当前对局的附着检查。未编号的临时展台在重登时按背包物品处理。
     local TableID = GameData.GetDisplayTableID(Table)
-    if not bRestoring and not self:SaveDisplayTableID(TableID) then
+    if not bRestoring and not self:SaveDisplayTableID(TableID, true) then
         UGCActorComponentUtility.DetachFromParent(Root, true, false)
         UGCActorComponentUtility.SetActorLocation(self, Pos)
         UGCActorComponentUtility.SetActorRotation(self, OldRotation)

@@ -23,18 +23,18 @@ end
 function BPWidget_QuickSlot:Press()
     if UGCGameSystem.IsServer() then return end
     self.bDragged = false
-    if UE.IsValid(self.Bar) and not self.bPicker then self.Bar:Press(self.Position) end
+    if UE.IsValid(self.Bar) then self.Bar:Press(self.Position) end
 end
 
 function BPWidget_QuickSlot:Release()
     if UGCGameSystem.IsServer() then return end
-    if UE.IsValid(self.Bar) and not self.bPicker then self.bDragged = self.Bar:Release(self.Position) end
+    if UE.IsValid(self.Bar) then self.bDragged = self.Bar:Release(self.Position) end
 end
 
 function BPWidget_QuickSlot:Click()
     if UGCGameSystem.IsServer() then return end
     if self.bDragged or not UE.IsValid(self.Bar) then return end
-    if self.bPicker then self.Bar:SelectShovel(self.Position) else self.Bar:Click(self.Position) end
+    self.Bar:Click(self.Position)
 end
 
 function BPWidget_QuickSlot:Option()
@@ -62,9 +62,9 @@ function BPWidget_QuickSlot:Present(Data, bEdit, bForced)
     self.Image_Rim:SetColorAndOpacity(Data.bSelected and {R=1,G=.72,B=.14,A=1} or {R=.55,G=.66,B=.72,A=.68})
     self.Button_Use:SetIsEnabled(not bForced and (bEdit or Data.bEnabled == true))
     self:SetRenderOpacity((bEdit and not bForced or Data.bEnabled or bForced and Data.bRemovable) and 1 or .56)
-    local bOption = bEdit and (Data.bRemovable or not bForced and Data.bHasOptions)
+    local bOption = bEdit and Data.bRemovable
     self.Button_Option:SetVisibility(bOption and V.Visible or V.Collapsed)
-    if bOption then self.Text_Option:SetText(Data.bRemovable and "×" or "▲") end
+    if bOption then self.Text_Option:SetText("×") end
     self.CanvasPanel_Native:SetVisibility(V.Collapsed)
     self.Image_Art:SetVisibility(V.Collapsed)
     self.Text_Mark:SetText(Data.Label or "")

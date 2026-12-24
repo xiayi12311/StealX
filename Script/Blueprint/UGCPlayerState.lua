@@ -252,7 +252,7 @@ function UGCPlayerState:InitArchiveWhenReady(Elapsed)
     if self:IsArchiveReady() and self:InitArchive() then
         self.bArchiveInited = true
         self.QuickRevision = 0
-        self.QuickLayout, self.bQuickFolded = QuickItem.Unpack(self:GetDataByKey(QuickKey, {}))
+        self.QuickLayout, self.bQuickFolded, self.QuickGranted = QuickItem.Unpack(self:GetDataByKey(QuickKey, {}))
         self:LoadOriginalTreasures()
         self:LoadAppraisalArchive()
         local Bar = self:GetQuickBar()
@@ -296,14 +296,16 @@ function UGCPlayerState:GetQuickBar()
     if UE.IsValid(PC) and UE.IsValid(PC.YXQuickBarComponent) then return PC.YXQuickBarComponent end
 end
 
-function UGCPlayerState:SaveQuickLayout(Layout, bFolded)
+function UGCPlayerState:SaveQuickLayout(Layout, bFolded, Granted)
     if not UGCGameSystem.IsServer() then return false end
     if not self.bArchiveInited then return false end
-    if self.bQuickFolded == bFolded and table.concat(Layout, ",") == table.concat(self.QuickLayout, ",") then return true end
-    local Saved = QuickItem.Pack(Layout, bFolded)
+    Granted = Granted or self.QuickGranted
+    if self.bQuickFolded == bFolded and self.QuickGranted == Granted
+        and table.concat(Layout, ",") == table.concat(self.QuickLayout, ",") then return true end
+    local Saved = QuickItem.Pack(Layout, bFolded, Granted)
     if not self:IsSingleSaveSizeEnough(Saved) or not self:IsTotalSizeEnough(QuickKey, Saved)
         or not self:SaveDataByKey(QuickKey, Saved) then return false end
-    self.QuickLayout, self.bQuickFolded = Layout, bFolded
+    self.QuickLayout, self.bQuickFolded, self.QuickGranted = Layout, bFolded, Granted
     return true
 end
 
@@ -316,7 +318,7 @@ function UGCPlayerState:WriteBagChanges(Changes, Layout)
     local Data = {}
     for Key, Value in pairs(Current) do Data[Key] = Value end
     for Key, Value in pairs(Changes) do Data[Key] = Value end
-    if Layout then Data[QuickKey] = QuickItem.Pack(Layout, self.bQuickFolded) end
+    if Layout then Data[QuickKey] = QuickItem.Pack(Layout, self.bQuickFolded, self.QuickGranted) end
     return self:IsSingleSaveSizeEnough(Data) and self:SaveArchiveTable(Data)
 end
 
@@ -720,16 +722,12 @@ function UGCPlayerState:CompleteTreasureAppraisal(Actor, Treasure)
     return true
 end
 
--- 入口和扣石前共用同一判定。即使完成回调尚未执行，到点后也禁止变异。
+-- 入口和扣石前均校验鉴定记录、归属和展演状态。
 function UGCPlayerState:IsMutationAppraisalActive(Item)
     if not UGCGameSystem.IsServer() then return false end
     local Actor = Item and Item.Actor
-    if not UE.IsValid(Actor) or Actor.AppraisalEntry ~= Item or not Actor:IsIncubating()
-        or Actor.IncubateOwnerKey ~= UGCGameSystem.GetPlayerKeyByPlayerState(self) then return false end
-    local Clock = Actor.IncubateClock
-    local Now = UGCTimeSystem.Now()
-    return Now and Now > 0 and Item.FinishAt > Now and Clock and Clock.FinishAt
-        and Clock.FinishAt > UGCGameSystem.GetGameState():GetServerWorldTimeSeconds() or false
+    return UE.IsValid(Actor) and Actor.AppraisalEntry == Item and Actor:CanReceiveMutation()
+        and Actor.IncubateOwnerKey == UGCGameSystem.GetPlayerKeyByPlayerState(self)
 end
 
 -- 仅服务端调用。先生成候选存档并检查容量，落盘前不改内存中的宝物。
@@ -743,7 +741,7 @@ function UGCPlayerState:ApplyTreasureMutation(PC, Item, Row, bGM)
         if not UGCGameSystem.IsEnableGM(PC) or Item.TableID ~= 0 then return "当前无法进行 GM 变异" end
         Items, Key = self.TreasureBag, TreasureBagKey
     elseif not self:IsMutationAppraisalActive(Item) then
-        return "只能对正在鉴定的宝物使用变异石，未消耗道具"
+        return "只能在开始鉴定后、点击完成鉴定前使用变异石，未消耗道具"
     end
     local bFound = false
     for _, Entry in ipairs(Items or {}) do
@@ -782,13 +780,13 @@ function UGCPlayerState:ApplyTreasureMutation(PC, Item, Row, bGM)
     return Row.MutationName .. "变异成功", true
 end
 
-function UGCPlayerState:SaveTreasureDisplay(Entry, TableID)
+function UGCPlayerState:SaveTreasureDisplay(Entry, TableID, bPlacing)
     if not UGCGameSystem.IsServer() then return false end
     if not self.TreasureBag or not Entry then return false end
     for I, Item in ipairs(self.TreasureBag) do
         if Item == Entry then
             -- 从未编号展台取回时，存档 ID 虽然仍为 0，也要先确认背包有空位。
-            if TableID == 0 and not GameData.OccupiesTreasureBagSlot(Item)
+            if not bPlacing and TableID == 0 and not GameData.OccupiesTreasureBagSlot(Item)
                 and not self:HasTreasureBagSpace(false) then return false end
             -- 下一帧读取放置结果，兼容没有编号的展台。
             UGCTimerUtility.CreateLuaTimer(0.1, function()
@@ -796,11 +794,22 @@ function UGCPlayerState:SaveTreasureDisplay(Entry, TableID)
                 local Bar = self:GetQuickBar()
                 if Bar then Bar:Publish(self) end
             end, false)
-            if Item.TableID == TableID then return true end
+            -- 放置和快捷引用一起保存。这里没有删除背包项，后续格号保持不变。
+            local Bar = self:GetQuickBar()
+            local Ref = QuickItem.Treasure(false, I)
+            local Pos = bPlacing and Bar and Bar.bRemoveDisplayedTreasure ~= false
+                and self.QuickLayout and QuickItem.Find(self.QuickLayout, Ref)
+            if not Pos and Item.TableID == TableID then return true end
             local Saved = UGCPlayerState.PackAppraisalItems(self.TreasureBag, false)
             local Offset = (I - 1) * TreasureRecordWidth + 4
             Saved[Offset] = TableID
-            if not self:IsSingleSaveSizeEnough(Saved) or not self:IsTotalSizeEnough(TreasureBagKey, Saved)
+            if Pos then
+                local Layout = {}
+                for J, Value in ipairs(self.QuickLayout) do Layout[J] = Value end
+                Layout[Pos] = QuickItem.Empty
+                if not self:WriteBagChanges({[TreasureBagKey]=Saved}, Layout) then return false end
+                self.QuickLayout = Layout
+            elseif not self:IsSingleSaveSizeEnough(Saved) or not self:IsTotalSizeEnough(TreasureBagKey, Saved)
                 or not self:SaveDataByKey(TreasureBagKey, Saved) then return false end
             Item.TableID = TableID
             return true
@@ -851,8 +860,35 @@ function UGCPlayerState:LoadTrainingLevels()
     self.ShovelLevel = UGCPlayerState.IsValidShovelLevel(ShovelLevel) and ShovelLevel or 1
     local Level = tonumber(self:GetDataByKey("RunningMachineLevel", 1))
     local TrackID = tonumber(self:GetDataByKey("TrackID", 0))
-    self.RunningMachineLevel = Level and Level >= 1 and Level <= 12 and Level % 1 == 0 and Level or 1
+    self.RunningMachineLevel = Level and GameData.GetRunningMachineConfig(Level) and Level or 1
+    self:RefreshRunningMachineLevel()
     self.TrackID = TrackID and TrackID > 0 and TrackID <= 2147483647 and TrackID % 1 == 0 and TrackID or 0
+end
+
+-- 认领与读档顺序不固定，两处都尝试刷新。
+function UGCPlayerState:RefreshRunningMachineLevel()
+    if not UGCGameSystem.IsServer() or not self.RunningMachineLevel then return end
+    local PC = UGCGameSystem.GetPlayerControllerByPlayerState(self)
+    local Comp = UE.IsValid(PC) and PC.YXTerritoryComponent or nil
+    local Machine = UE.IsValid(Comp) and Comp:GetOwnedRunningMachine() or nil
+    if not Machine then return end
+    local Training = PC.YXRunningMachineComponent
+    if UE.IsValid(Training) and Training.ActiveMachine == Machine then
+        Training:RefreshActiveLevel(self.RunningMachineLevel)
+    else
+        Machine.MachineLevel = self.RunningMachineLevel
+    end
+end
+
+function UGCPlayerState:SetRunningMachineLevel(Level)
+    if not UGCGameSystem.IsServer() or not self.bArchiveInited then return false end
+    if type(Level) ~= "number" or not GameData.GetRunningMachineConfig(Level) then return false end
+    if self.RunningMachineLevel ~= Level then
+        if not self:SaveDataByKey("RunningMachineLevel", Level) then return false end
+        self.RunningMachineLevel = Level
+    end
+    self:RefreshRunningMachineLevel()
+    return true
 end
 
 -- 仅供本文件使用。等级对应表中的 int32，外观和技能等级上限不影响存档。

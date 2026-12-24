@@ -5,6 +5,7 @@
 ---@field Level int32
 ---@field DisplayTables ULuaArrayHelper<BP_DisplayTable_Base_C>
 ---@field VisitorManager YX_VisitorManager_C
+---@field RunningMachine BP_RunningMachine_Base_C
 --Edit Below--
 local BP_Territory_Base = {}
 
