@@ -291,9 +291,12 @@ function Rope.DistanceIfReachable(actor,pawn,bCarryingOriginalTreasure,path)
     return best
 end
 
--- 供怪物复用玩家绳：返回水平距离内最近的绳索，不校验归属。
-function Rope.FindNearest(pawn,maxDistance)
-    if not UE.IsValid(pawn) or not maxDistance or maxDistance <= 0 then return end
+-- 门卫可能已追到外区，按绑定区域筛绳。回位时不传距离上限。
+function Rope.FindNearestInArea(pawn, area, maxDistance)
+    if not UGCGameSystem.IsServer() then return end
+    if not UE.IsValid(pawn) or not UE.IsValid(area) then return end
+    if maxDistance and maxDistance <= 0 then return end
+    local limitSq = maxDistance and maxDistance^2 or math.huge
     local class = Rope.GetRopeClass()
     if not UE.IsValid(class) then return end
     local location = pawn:K2_GetActorLocation()
@@ -302,7 +305,8 @@ function Rope.FindNearest(pawn,maxDistance)
         if UE.IsValid(actor) and actor.SdfRopeInfo then
             local ropeLocation = actor:K2_GetActorLocation()
             local distance = (ropeLocation.X-location.X)^2 + (ropeLocation.Y-location.Y)^2
-            if distance <= maxDistance^2 and (not nearest or distance < nearestDistance) then
+            if distance <= limitSq and (not nearest or distance < nearestDistance)
+                and area:IsPointInside(ropeLocation) then
                 nearest, nearestDistance = actor, distance
             end
         end

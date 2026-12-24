@@ -208,9 +208,9 @@ function YX_Res.GetInfo(RowKey, Key)
     return Info
 end
 
----@param Callback fun(Asset: UObject/UClass)
+---@param Callback fun(...: any)
 ---@param CallbackSelf any
----@param Asset UObject/UClass
+---@param Asset UObject|UClass
 local function CallCallback(Callback, CallbackSelf, Asset)
     if Callback == nil then
         return
@@ -225,7 +225,7 @@ end
 -- 同步取资源：命中缓存直接返回；否则同步加载并缓存
 ---@param RowKey string
 ---@param Key string
----@return UObject/UClass nil
+---@return UObject|UClass nil
 function YX_Res.Get(RowKey, Key)
     local Info = YX_Res.GetInfo(RowKey, Key)
     if Info == nil then
@@ -258,7 +258,7 @@ end
 -- 异步取资源：加载完成后通过回调返回；同一 行+Key 的并发请求合并
 ---@param RowKey string
 ---@param Key string
----@param Callback fun(Asset: UObject/UClass)
+---@param Callback fun(...: any)
 ---@param CallbackSelf any
 function YX_Res.GetAsync(RowKey, Key, Callback, CallbackSelf)
     local Info = YX_Res.GetInfo(RowKey, Key)
@@ -286,7 +286,7 @@ function YX_Res.GetAsync(RowKey, Key, Callback, CallbackSelf)
     WaitingList = { { Callback = Callback, CallbackSelf = CallbackSelf } }
     RowWaiting[Key] = WaitingList
 
-    ---@param Asset UObject/UClass
+    ---@param Asset UObject|UClass
     local function OnLoaded(Asset)
         local CallbackList = RowWaiting[Key]
         RowWaiting[Key] = nil

@@ -31,6 +31,7 @@ function BP_Area_Field:ReceiveBeginPlay()
     end
     local Guardian = self:GetGuardian()
     if Guardian then
+        Guardian.GuardianArea = self
         Guardian:SetGuardianSpeedScale(GameData.GetGuardianSpeedScale(self:GetAreaID()))
     end
     self:AssignSpawnAreaIDs()      -- 先写 AreaID，点位靠它找区域盒
@@ -308,7 +309,7 @@ function BP_Area_Field:CollectOriginalTreasures()
             local Spawned = SpawnArea.SpawnedOriginalTreasures
             if type(Spawned) == "table" then
                 for _, OriginalTreasure in ipairs(Spawned) do
-                    if OriginalTreasure ~= nil and UGCObjectUtility.IsObjectValid(OriginalTreasure) then
+                    if OriginalTreasure ~= nil and UGCObjectUtility.IsObjectValid(OriginalTreasure) and not OriginalTreasure.BagSlot then
                         Result[#Result + 1] = OriginalTreasure
                     end
                 end

@@ -15,6 +15,7 @@ BP_Guardian_Base.__index = BP_Guardian_Base
 -- 黑板键名（与 BB_GuardianBase 一致）
 BP_Guardian_Base.BlackboardTargetKey = "Target"
 BP_Guardian_Base.BlackboardAttackRangeKey = "AttackRangeCm"
+BP_Guardian_Base.BlackboardSpeedKey = "BaseMoveSpeed"
 
 -- 返程绳黑板键（需在 BB_GuardianBase 里建同名字段）
 BP_Guardian_Base.BlackboardRopeKey = "RopeLocation"
@@ -26,19 +27,14 @@ BP_Guardian_Base.RopeChaseSearchRadius = 2000
 BP_Guardian_Base.ropeFloorProbeRange = 500
 -- 探测不到地面而取消下降后，隔这么久才再尝试，避免每轮扫描反复重试。
 BP_Guardian_Base.ropeDescendRetryCooldown = 10
--- 回位时找绳的范围：落点可能离绳有一段距离。
-BP_Guardian_Base.RopeReturnSearchRadius = 2000
 -- 自身比绳顶低这么多才算在洞里。
 BP_Guardian_Base.RopeClimbDepth = 100
-BP_Guardian_Base.ropeRiseSpeed = 300
--- 下降速度与上升一致。
-BP_Guardian_Base.ropeDescendSpeed = 300
 -- 落点额外抬高，避免胶囊卡进地形。
 BP_Guardian_Base.ropeLandingExtraZ = 50
 local ropeScanInterval = 0.2
 local ropeAttackSlot = "Skill.Slot.Slot0"
 local ropeAttackPause = 2
--- 复制串：token,状态(1 上升 / 2 攻击暂停 / -1 下降 / 0 无),startZ,targetZ,started(服务端世界时间),x,y
+-- 复制串：token,状态(1 上升 / 2 攻击暂停 / -1 下降 / 0 无),startZ,targetZ,started(服务端世界时间),x,y,实际速度
 BP_Guardian_Base.RopeClimbData = ""
 
 -- 回位点：服务端记初始位置并写进黑板 HomeLocation，行为树「回位待机」据此移动
@@ -95,6 +91,7 @@ function BP_Guardian_Base:ReceiveBeginPlay()
     self:RefreshSpecialVolumeIgnore()
     self.GuardianSpeedDelegate = UGCAttributeSystem.AddGameAttributeChangedDelegate(self, SpeedAttribute, function()
         self:RefreshGuardianAcceleration()
+        self:RefreshRopeSpeed()
     end)
     self:RefreshGuardianAcceleration()
 
@@ -113,8 +110,10 @@ function BP_Guardian_Base:ReceiveBeginPlay()
         self.HomeRecordElapsed = 0
         self:TryRecordHome()
 
-    elseif self.RopeClimbData ~= "" then
-        self:OnRep_RopeClimbData()
+    else
+        self.RopeClimbChanged = UGCDelegateUtility.CreateLuaDelegate()
+        self.RopeClimbChanged:Add(self.ApplyRopeClimbData, self)
+        self:ApplyRopeClimbData(self.RopeClimbData)
     end
 end
 
@@ -131,17 +130,22 @@ function BP_Guardian_Base:GetBlackboard()
     end
 
     self.CachedBlackboard = Blackboard
-    self:InitGuardianAttackRange(Blackboard)
+    self:InitGuardianBlackboard(Blackboard)
     return Blackboard
 end
 
 -- 场景实例的行为树参数可能为空，首次取得黑板时从实际子类读取默认值。
-function BP_Guardian_Base:InitGuardianAttackRange(board)
+function BP_Guardian_Base:InitGuardianBlackboard(board)
     if not UGCGameSystem.IsServer() then return end
     local class = UGCObjectUtility.GetObjectClass(self)
     local defaults = UE.IsValid(class) and UGCObjectUtility.GetClassDefaultObject(class)
     local setting = UE.IsValid(defaults) and UGCGenericCharacterSystem.GetBehaviorTreeSetting(defaults)
     local values = setting and setting.BTReflectProp_Float
+    local speedKey = BP_Guardian_Base.BlackboardSpeedKey
+    local speed = values and values[speedKey]
+    if type(speed) == "number" then
+        board:SetValueAsFloat(speedKey, speed)
+    end
     local key = BP_Guardian_Base.BlackboardAttackRangeKey
     local range = values and values[key]
     if type(range) == "number" then
@@ -423,7 +427,7 @@ end
 function BP_Guardian_Base:BeginSdfReturnRope()
     local now = KismetSystemLibrary.GetGameTimeInSeconds(self)
     if now < (self.SdfRopeDescendBlockedUntil or 0) then return false end
-    local rope = Rope.FindNearest(self, BP_Guardian_Base.RopeReturnSearchRadius)
+    local rope = Rope.FindNearestInArea(self, self.GuardianArea)
     local info = UE.IsValid(rope) and rope.SdfRopeInfo
     if not info then return false end
     if self:K2_GetActorLocation().Z < info.top - BP_Guardian_Base.RopeClimbDepth then return false end
@@ -510,7 +514,6 @@ function BP_Guardian_Base:BeginSdfRopeFall(rope, info)
         rope = rope, serial = info.serial,
         startZ = location.Z, targetZ = targetZ,
         x = location.X, y = location.Y,
-        lastTime = self:GetRopeClimbTime(),
     }
     local Blackboard = self:GetBlackboard()
     if Blackboard ~= nil then
@@ -518,7 +521,7 @@ function BP_Guardian_Base:BeginSdfRopeFall(rope, info)
         Blackboard:SetValueAsBool(BP_Guardian_Base.BlackboardRisingKey, true)
     end
     self:EnterSdfRopeFallMove()
-    self:SyncRopeClimbData(-1, location.Z, targetZ, location.X, location.Y)
+    self:SyncRopeClimbData(-1, self.SdfRopeFall)
     RopeLog(string.format("开始下降 startZ=%.0f targetZ=%.0f floorZ=%.0f x=%.0f y=%.0f",
         location.Z, targetZ, floorZ, location.X, location.Y))
 end
@@ -544,21 +547,13 @@ function BP_Guardian_Base:ExitSdfRopeFallMove()
     if UE.IsValid(movement) then movement:SetMovementMode(EMovementMode.MOVE_Walking, 0) end
 end
 
--- 下降速度取值入口：后续门卫速度改成动态值时只改这一处。
-function BP_Guardian_Base:GetRopeDescendSpeed()
-    return BP_Guardian_Base.ropeDescendSpeed
-end
-
 -- 双端：按速度竖直下降，位置直接写入，不受洞口尺寸限制。
 function BP_Guardian_Base:UpdateSdfRopeFall()
     local fall = self.SdfRopeFall
     if not fall then return end
-    local now = self:GetRopeClimbTime()
-    local delta = math.max(now - (fall.lastTime or now), 0)
-    fall.lastTime = now
-    local location = self:K2_GetActorLocation()
-    local z = math.max(location.Z - self:GetRopeDescendSpeed() * delta, fall.targetZ)
-    self:K2_SetActorLocation(Vector.New(fall.x or location.X, fall.y or location.Y, z), false, nil, false)
+    local elapsed = math.max(self:GetRopeClimbTime() - fall.started, 0)
+    local z = math.max(fall.startZ - fall.speed * elapsed, fall.targetZ)
+    self:K2_SetActorLocation(Vector.New(fall.x, fall.y, z), false, nil, false)
     if z > fall.targetZ then return end
     self:FinishSdfRopeFall()
 end
@@ -568,6 +563,7 @@ function BP_Guardian_Base:FinishSdfRopeFall()
     self:ClearSdfRopeFall()
     self:ExitSdfRopeFallMove()
     if not UGCGameSystem.IsServer() then return end
+    self:SyncRopeClimbData(0)
     self.SdfReturnRope = nil
     self:ResetSdfRopeBlackboard()
     self.ReturnHomeStarted = KismetSystemLibrary.GetGameTimeInSeconds(self)
@@ -582,7 +578,7 @@ end
 function BP_Guardian_Base:AbortSdfReturnRope(reason)
     self:ClearSdfRopeFall()
     self:ExitSdfRopeFallMove()
-    self:SyncRopeClimbData(0, 0, 0, 0, 0)
+    self:SyncRopeClimbData(0)
     self.SdfReturnRope = nil
     self:ResetSdfRopeBlackboard()
     self.bReturningHome = false
@@ -614,7 +610,8 @@ function BP_Guardian_Base:UpdateSdfRopeScan()
         return
     end
     -- 爬绳：一次遍历选出范围内最近的绳；只要目标已上绳或已到地表就优先爬绳。
-    local rope = Rope.FindNearest(self, math.max(BP_Guardian_Base.RopeSearchRadius, BP_Guardian_Base.RopeChaseSearchRadius))
+    local rope = Rope.FindNearestInArea(self, self.GuardianArea,
+        math.max(BP_Guardian_Base.RopeSearchRadius, BP_Guardian_Base.RopeChaseSearchRadius))
     local info = UE.IsValid(rope) and rope.SdfRopeInfo
     -- 不满足爬绳条件时清掉绳位置，把行为树让给追击。
     if not info or not self:CanClimbSdfRope(info) then
@@ -682,16 +679,15 @@ function BP_Guardian_Base:BeginSdfRopeRise(rope, info)
     self.SdfRopeRise = {
         rope = rope, serial = info.serial,
         attackSkill = attackSkill, paused = false,
-        startZ = location.Z,
-        targetZ = targetZ,
-        started = self:GetRopeClimbTime(),
+        startZ = location.Z, targetZ = targetZ,
+        x = location.X, y = location.Y,
     }
     local Blackboard = self:GetBlackboard()
     if Blackboard ~= nil then
         Blackboard:ClearValue(BP_Guardian_Base.BlackboardRopeKey)
         Blackboard:SetValueAsBool(BP_Guardian_Base.BlackboardRisingKey, true)
     end
-    self:SyncRopeClimbData(1, location.Z, targetZ, location.X, location.Y)
+    self:SyncRopeClimbData(1, self.SdfRopeRise)
 end
 
 function BP_Guardian_Base:TrySdfRopeAttack(rise, location)
@@ -736,7 +732,7 @@ function BP_Guardian_Base:ShouldReturnAfterRopeAttack()
     return not UE.IsValid(treasures:FindMyHeldOriginalTreasure())
 end
 
--- 双端：按固定速度竖直抬升；服务端到顶后找落点传送，客户端到顶只停本地驱动。
+-- 服务端到顶后找落点传送，客户端到顶只停本地驱动。
 function BP_Guardian_Base:UpdateSdfRopeRise()
     local rise = self.SdfRopeRise
     if not rise then return end
@@ -760,11 +756,11 @@ function BP_Guardian_Base:UpdateSdfRopeRise()
         end
         if paused ~= rise.paused then
             -- 恢复时从停住的高度重新计时，避免把攻击耗时算进爬升距离。
-            rise.paused, rise.started = paused, now
+            rise.paused = paused
             if paused then
                 rise.startZ, rise.x, rise.y = location.Z, location.X, location.Y
             end
-            self:SyncRopeClimbData(paused and ropeAttackPause or 1, rise.startZ, rise.targetZ, rise.x, rise.y)
+            self:SyncRopeClimbData(paused and ropeAttackPause or 1, rise)
             RopeLog(string.format("%s上升 z=%.1f", paused and "暂停" or "恢复", rise.startZ))
         end
     end
@@ -772,7 +768,7 @@ function BP_Guardian_Base:UpdateSdfRopeRise()
         self:K2_SetActorLocation(Vector.New(rise.x, rise.y, rise.startZ), false, nil, false)
         return
     end
-    local z = math.min(rise.startZ + BP_Guardian_Base.ropeRiseSpeed * (now - rise.started), rise.targetZ)
+    local z = math.min(rise.startZ + rise.speed * math.max(now - rise.started, 0), rise.targetZ)
     self:K2_SetActorLocation(Vector.New(location.X, location.Y, z), false, nil, false)
     if z < rise.targetZ then return end
     self:ClearSdfRopeRise()
@@ -787,7 +783,7 @@ function BP_Guardian_Base:CheckSdfRopeRise(rise)
         return
     end
     self:ClearSdfRopeRise()
-    self:SyncRopeClimbData(0, 0, 0, 0, 0)
+    self:SyncRopeClimbData(0)
     self:ResetSdfRopeBlackboard()
     RopeLog("上升中止 result=interrupted")
 end
@@ -795,7 +791,7 @@ end
 -- 仅服务端：到顶后找可行走落点并传送，绳索保留到区域刷新。
 function BP_Guardian_Base:CompleteSdfRopeRise(rise)
     if not UGCGameSystem.IsServer() then return end
-    self:SyncRopeClimbData(0, 0, 0, 0, 0)
+    self:SyncRopeClimbData(0)
     RopeLog(string.format("上升到顶 最近距离=%s 技能有效=%s",
         rise.closest and string.format("%.1f", rise.closest) or "无目标", tostring(UE.IsValid(rise.attackSkill))))
     local landing, reason = Landing.FindLanding(rise.rope, self)
@@ -823,6 +819,10 @@ function BP_Guardian_Base:IsSdfRopeDead()
 end
 
 function BP_Guardian_Base:ReceiveEndPlay()
+    if self.RopeClimbChanged then
+        self.RopeClimbChanged:Remove(self.ApplyRopeClimbData, self)
+        self.RopeClimbChanged = nil
+    end
     if self.GuardianSpeedDelegate then
         UGCAttributeSystem.RemoveGameAttributeChangedDelegate(self, SpeedAttribute, self.GuardianSpeedDelegate)
         self.GuardianSpeedDelegate = nil
@@ -863,23 +863,44 @@ function BP_Guardian_Base:GetRopeClimbTime()
     return game:GetServerWorldTimeSeconds()
 end
 
--- 仅服务端：把爬升参数写进复制串，客户端据此在本地重建状态并由 Tick 驱动。
-function BP_Guardian_Base:SyncRopeClimbData(dir, startZ, targetZ, x, y)
+function BP_Guardian_Base:RefreshRopeSpeed()
+    if not UGCGameSystem.IsServer() then return end
+    local climb = self.SdfRopeRise or self.SdfRopeFall
+    if not climb or climb.paused then return end
+    -- 换速时从当前高度重新计时，暂停中的门卫在恢复时取新速度。
+    climb.startZ = self:K2_GetActorLocation().Z
+    self:SyncRopeClimbData(self.SdfRopeRise and 1 or -1, climb)
+end
+
+function BP_Guardian_Base:SyncRopeClimbData(dir, climb)
+    if not UGCGameSystem.IsServer() then return end
+    local now = self:GetRopeClimbTime()
+    if climb then
+        local board = self:GetBlackboard()
+        local base = board and board:GetValueAsFloat(BP_Guardian_Base.BlackboardSpeedKey) or 0
+        local scale = UGCAttributeSystem.GetGameAttributeValue(self, SpeedAttribute) or 1
+        climb.speed = base * scale
+        climb.started = now
+    end
     self.RopeClimbToken = (self.RopeClimbToken or 0) + 1
-    self.RopeClimbData = string.format("%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f",
-        self.RopeClimbToken, dir, startZ, targetZ, self:GetRopeClimbTime(), x, y)
+    self.RopeClimbData = string.format("%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.6f",
+        self.RopeClimbToken, dir, climb and climb.startZ or 0, climb and climb.targetZ or 0,
+        now, climb and climb.x or 0, climb and climb.y or 0, climb and climb.speed or 0)
     self:ForceNetUpdate()
 end
 
--- 客户端：按复制串重建本地爬升状态，位置与时间都取服务端口径。
 function BP_Guardian_Base:OnRep_RopeClimbData()
     if UGCGameSystem.IsServer() then return end
-    local data = self.RopeClimbData
+    if self.RopeClimbChanged then self.RopeClimbChanged:Broadcast(self.RopeClimbData) end
+end
+
+function BP_Guardian_Base:ApplyRopeClimbData(data)
+    if UGCGameSystem.IsServer() then return end
     if not data or data == "" then return end
     local parsed = {}
     for value in data:gmatch("[^,]+") do parsed[#parsed+1] = tonumber(value) end
-    local _, dir, startZ, targetZ, started, x, y = table.unpack(parsed)
-    if not started or not dir then return end
+    local _, dir, startZ, targetZ, started, x, y, speed = table.unpack(parsed)
+    if not started or not dir or not speed then return end
     self:ClearSdfRopeRise()
     self:ClearSdfRopeFall()
     if dir == 0 then
@@ -888,13 +909,12 @@ function BP_Guardian_Base:OnRep_RopeClimbData()
     end
     local z = dir == ropeAttackPause and startZ or self:K2_GetActorLocation().Z
     self:K2_SetActorLocation(Vector.New(x, y, z), false, nil, false)
-    local climb = { startZ = startZ, targetZ = targetZ, started = started, x = x, y = y }
+    local climb = { startZ = startZ, targetZ = targetZ, started = started, x = x, y = y, speed = speed }
     if dir > 0 then
         climb.paused = dir == ropeAttackPause
         self.SdfRopeRise = climb
         return
     end
-    climb.lastTime = self:GetRopeClimbTime()
     self.SdfRopeFall = climb
     self:EnterSdfRopeFallMove()
 end

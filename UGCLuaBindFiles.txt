@@ -36,10 +36,8 @@ Script/Blueprint/Prefabs/MeleeWeapons/SdfCrowbar.lua
 Script/Blueprint/Prefabs/Monsters/BP_GenericMonster_Base.lua
 Script/Blueprint/Prefabs/Monsters/BP_Guardian_Base.lua
 Script/Blueprint/Prefabs/Monsters/Guardian/Test_Guardian.lua
-Script/Blueprint/Prefabs/Regions/test11.lua
 Script/Blueprint/Prefabs/Skills/Guardian_Attack.lua
 Script/Blueprint/Prefabs/Skills/SdfShovelSwing.lua
-Script/Blueprint/Prefabs/Skills/test.lua
 Script/Blueprint/Prefabs/Weapons/aktest.lua
 Script/Blueprint/UGCGameMode.lua
 Script/Blueprint/UGCGameState.lua
@@ -94,6 +92,7 @@ Script/Common/WorldGuide/WorldGuideMarkers.lua
 Script/Common/WorldGuide/WorldGuideMonitor.lua
 Script/Common/WorldGuide/WorldGuideRouting.lua
 Script/Common/WorldGuide/WorldGuideSession.lua
+Script/Common/YX_PlayerJoinManager.lua
 Script/Common/YX_Res.lua
 Script/GameAttribute/game_attribute_type.lua
 Script/gamemode/Action_PlayerLeave.lua
