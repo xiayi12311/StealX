@@ -13,6 +13,7 @@ local InitialPanelSpeed = "10"
 
 local ShovelLevelKey = "ShovelLevel"
 local StrengthArchiveKey = "PlayerStrength"
+local DefaultPanelStrength = "100"
 local StrengthSaveInterval = 10
 local StrengthRetryInterval = 2
 local StrengthRetryLimit = 3
@@ -1018,7 +1019,14 @@ end
 -- 仅本文件使用。存档成功读回后才开放力量训练。
 function UGCPlayerState:LoadStrength()
     if not UGCGameSystem.IsServer() then return end
-    local Saved = self:GetDataByKey(StrengthArchiveKey, "0")
+    local Saved = self:GetDataByKey(StrengthArchiveKey)
+    if Saved == nil then
+        local GameState = UGCGameSystem.GetGameState()
+        if GameState and UE.IsValid(GameState) then
+            Saved = BigNumber.ParseConfig(GameState.InitialPanelStrength)
+        end
+        Saved = Saved or DefaultPanelStrength
+    end
     local Value = BigNumber.Normalize(Saved)
     if not Value then
         ugcprint("[OLA] type=error module=Strength side=server event=load reason=invalid_archive_value")
