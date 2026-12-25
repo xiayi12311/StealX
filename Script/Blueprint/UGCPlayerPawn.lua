@@ -11,6 +11,7 @@ local UGCPlayerPawn = {
     HeldTreasureCount = 0,
     HeldMutationSerial = 0,
     RunningTrackID = 0, -- 只同步外观 ID，收益由专服查表。
+    RopeTerrainId = 0, -- 专服确认进入的体素，0 表示地表。
     RopeAnimState = 0, -- 0 脱离，1 悬停，2 升降，3 绳顶腾空上升（仅姿势）
 }
 local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
@@ -414,7 +415,16 @@ function UGCPlayerPawn:RPC_RequestWorldGuideGoal(route, runId)
 end
 
 function UGCPlayerPawn:GetReplicatedProperties()
-    return "RopeAnimState", "RunningMachineYaw", "HeldTreasureCount", "RunningTrackID", "HeldMutationSerial"
+    return "RopeTerrainId", "RopeAnimState", "RunningMachineYaw", "HeldTreasureCount", "RunningTrackID", "HeldMutationSerial"
+end
+
+-- 切换地形时不沿用上一段接近轨迹，落地前的高度仍由攀爬组件维护。
+function UGCPlayerPawn:OnRep_RopeTerrainId()
+    if UGCGameSystem.IsServer() then return end
+    local climbing = self.YXRopeClimbingComponent
+    if UE.IsValid(climbing) then
+        climbing.RopeScanTime, climbing.RopePath, climbing.RopeRetry = nil, nil, nil
+    end
 end
 
 function UGCPlayerPawn:CanHoldMutationStone(State)
@@ -548,6 +558,7 @@ end
 -- 状态变化和强制死亡共用，控制器对同一次死亡只调用一次。
 function UGCPlayerPawn:CleanupOnDeath()
     if not UGCGameSystem.IsServer() then return end
+    self.RopeTerrainId = 0
     self:StowMutationStone()
     self.NativeVaultController = nil
     if self.TrapHolder then self:EndTrapHold() end

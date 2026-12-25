@@ -294,28 +294,49 @@ function Grid.MarkDirty(field, dirty, seen, x, y, z)
     end
 end
 
--- 只标记共享外表面顶点周围的区块，保持几何脏标记不变。
-function Grid.MarkWoundChunks(field, edit, x, y, z)
+-- 只刷新共享受伤格点的显示网格。未切削的区块还没有内部切面。
+function Grid.MarkWoundChunks(field, edit, x, y, z, bInterior, sampleKey)
     local floor, max, min, side = math.floor, math.max, math.min, Grid.ChunkSide
-    local counts = field.counts
+    local counts, lo, hi, exposed = field.counts, field.solidMin, field.solidMax, field.exposed
     for cz = floor(max(0, z - 1) / side), floor(min(counts[3] - 1, z) / side) do
         for cy = floor(max(0, y - 1) / side), floor(min(counts[2] - 1, y) / side) do
             for cx = floor(max(0, x - 1) / side), floor(min(counts[1] - 1, x) / side) do
                 local key = Grid.ChunkKey(field, cx, cy, cz)
-                if not edit.woundChunks[key] then
-                    edit.woundChunks[key] = {cx, cy, cz, key=key, bVisualOnly=true}
+                -- 未切开的面只归外侧那层格子。共享格点的另一侧可能只画相反的面。
+                local bVisible = field.edited[key] or not bInterior and (not field.bTrackCracks
+                    or exposed[1] and x == lo[1] and cx == 0 or exposed[2] and x == hi[1] and cx == floor(x / side)
+                    or exposed[3] and y == lo[2] and cy == 0 or exposed[4] and y == hi[2] and cy == floor(y / side)
+                    or exposed[5] and z == lo[3] and cz == 0 or exposed[6] and z == hi[3] and cz == floor(z / side))
+                if bVisible then
+                    local chunk = edit.woundChunks[key]
+                    if not chunk then
+                        chunk = {cx, cy, cz, key=key, bVisualOnly=true}
+                        if field.bTrackCracks then chunk.crackKeys = {} end
+                        edit.woundChunks[key] = chunk
+                    end
+                    if chunk.crackKeys then chunk.crackKeys[sampleKey] = true end
                 end
             end
         end
     end
 end
 
-function Grid.IsWoundedSurfaceVertex(field, point)
-    local origin, spacing, counts = field.origin, field.spacing, field.counts
+function Grid.VertexKey(field, x, y, z)
+    local counts = field.counts
+    return x + (counts[1] + 1) * (y + (counts[2] + 1) * z)
+end
+
+-- 原始平面顶点与格点重合。内部切面由 Surface 在提取时记录实心端。
+function Grid.SurfaceVertexKey(field, point)
+    local origin, spacing = field.origin, field.spacing
     local x = math.floor((point.X - origin[1]) / spacing + 0.5)
     local y = math.floor((point.Y - origin[2]) / spacing + 0.5)
     local z = math.floor((point.Z - origin[3]) / spacing + 0.5)
-    return field.vertexHealth[x + (counts[1] + 1) * (y + (counts[2] + 1) * z)] ~= nil
+    return Grid.VertexKey(field, x, y, z)
+end
+
+function Grid.IsWoundedSurfaceVertex(field, point)
+    return field.vertexHealth[Grid.SurfaceVertexKey(field, point)] ~= nil
 end
 
 function Grid.IsFiniteVector(value)
@@ -351,7 +372,7 @@ function Grid.ApplyVertexDamage(healthHit, edit, key)
     healthHit.afterHit[key] = remaining
     healthHit.remaining[key] = remaining > 0 and remaining or nil
     edit.damagedSamples = edit.damagedSamples + 1
-    return remaining == 0, previous == nil and remaining > 0
+    return remaining == 0, remaining > 0 and (previous == nil or healthHit.bTrackCracks)
 end
 
 -- 按单个笔刷形状更新受影响且未受保护的采样点。
@@ -453,10 +474,10 @@ function Grid.ApplyBrushShape(field, shape, edit, seenChunks, seenSamples, prote
                     if bWouldCut and boxes and Grid.IsProtected(boxes, x, y, z) then
                         edit.protectedWrites = edit.protectedWrites + 1
                     elseif bWouldCut then
-                        local bCut, bNewWound = true, false
-                        if healthHit then bCut, bNewWound = Grid.ApplyVertexDamage(healthHit, edit, key) end
-                        if edit.woundChunks and previous == 0 and bNewWound then
-                            Grid.MarkWoundChunks(field, edit, x, y, z)
+                        local bCut, bRefreshWound = true, false
+                        if healthHit then bCut, bRefreshWound = Grid.ApplyVertexDamage(healthHit, edit, key) end
+                        if edit.woundChunks and bRefreshWound and (previous == 0 or field.bTrackCracks) then
+                            Grid.MarkWoundChunks(field, edit, x, y, z, previous < 0, key)
                         end
                         if bCut then
                             if edit.undo then
@@ -490,7 +511,7 @@ end
 
 function Grid.SubtractBrush(field, shapes, protection, vertexDamage, vertexMaxHealth, bTrackWounds, bJournal, bTrackClasses)
     local edit = {changedSamples=0, damagedSamples=0, protectedWrites=0, chunks={}, changedRows={}, protected={}}
-    if bJournal then edit.undo = {samples={},health={}} end
+    if bJournal then edit.undo = {samples={},health={},crackMaxHealth=field.crackMaxHealth} end
     if vertexDamage and bTrackWounds then edit.woundChunks = {} end
     local seenChunks, seenSamples = {}, #shapes > 1 and {} or nil
     local healthHit
@@ -498,6 +519,11 @@ function Grid.SubtractBrush(field, shapes, protection, vertexDamage, vertexMaxHe
         -- 默认血量隐含存储，只保留尚未归零的受伤顶点。
         field.vertexHealth = field.vertexHealth or {}
         healthHit = {remaining=field.vertexHealth, afterHit={}, damage=vertexDamage, maxHealth=vertexMaxHealth}
+        if field.bTrackCracks then
+            -- 满血取自专服操作，避免客户端误用地形蓝图的区域回退值。
+            field.crackMaxHealth = vertexMaxHealth
+            healthHit.bTrackCracks = true
+        end
     end
     local classChanges = bTrackClasses and {}
     if classChanges then edit.classChangedSamples = 0 end
@@ -527,6 +553,7 @@ function Grid.UndoEdit(field, edit)
         end
     end
     for key, previous in pairs(undo.health) do field.vertexHealth[key] = previous > 0 and previous or nil end
+    if field.bTrackCracks then field.crackMaxHealth = undo.crackMaxHealth end
 end
 
 function Grid.SubtractSphere(field, center, radius)

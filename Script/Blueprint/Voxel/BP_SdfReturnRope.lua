@@ -22,6 +22,7 @@ function BP_SdfReturnRope:ReceiveBeginPlay()
     if self.SdfRopeData then self:OnRep_SdfRopeData() end
     -- 玩家会走动，描边按距离定时重判。
     self.SdfRopeOutlineTimer, self.SdfRopeOutlineDelegate = UGCGameSystem.SetTimer(self,function()
+        if not UE.IsValid(self.RopeRegistryOwner) then self:UpdateClientRegistry(true) end
         self:RefreshSdfRopeOutline()
     end,outlineRefreshInterval,true)
 end
@@ -32,10 +33,25 @@ function BP_SdfReturnRope:InitializeSdfRope(serial, terrain, contact, variant, r
     self.SdfRopeReturnPoint = contact
     local extra = math.max(0,terrain.RopeRearmExtraRadiusCm)
     local delay = math.max(0,terrain.RopeRearmDelaySeconds)
-    self.SdfRopeInfo = {serial=serial,variant=variant,radius=radius,top=top,minimum=minimum,
-        rearmExtra=extra,rearmDelay=delay}
-    self.SdfRopeData = string.format("%d,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f",
-        serial,variant,radius,top,minimum,length or 0,extra,delay)
+    local info = {
+        serial=serial,variant=variant,radius=radius,top=top,minimum=minimum,rearmExtra=extra,rearmDelay=delay,
+        zone=terrain.SdfEntryZone and terrain.SdfEntryZone.id or 0,
+        carry=math.max(1,terrain.RopeCarryRadiusMultiplier or 2),
+        bSpeed=terrain.bRopeSpeedAssist == true, factor=math.max(0,terrain.RopeSpeedRadiusFactor or 0.25),
+        maxExtra=math.max(0,terrain.RopeMaxExtraRadiusCm or 100),
+        bApproach=terrain.bRopeRequireApproach == true,
+        angle=math.max(0,math.min(90,terrain.RopeApproachAngleDeg or 45)),
+        bCheckPath=terrain.bRopeCheckPath == true,
+        nearDistance=math.max(0,terrain.RopeNearDistanceCm or 1000),
+        nearTime=math.max(0,terrain.RopeNearScanSeconds or 0.05),
+        farTime=math.max(0,terrain.RopeFarScanSeconds or 0.2)
+    }
+    self.SdfRopeInfo = info
+    -- 前八项沿用原格式。每根绳只同步静态参数，实际半径按当前玩家单独计算。
+    self.SdfRopeData = string.format("%d,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%.6f,%d,%.6f,%.6f,%d,%.6f,%d,%.6f,%.6f,%.6f",
+        serial,variant,radius,top,minimum,length or 0,extra,delay,info.zone,info.carry,info.bSpeed and 1 or 0,
+        info.factor,info.maxExtra,info.bApproach and 1 or 0,info.angle,info.bCheckPath and 1 or 0,
+        info.nearDistance,info.nearTime,info.farTime)
     UnrealNetwork.RepLazyProperty(self,"SdfRopeData")
     -- 单人 PIE 下客户端回调不一定触发，服务端也按档位与绳长设置一次外观。
     self:ApplySdfRopeVisual(variant,length)
@@ -78,9 +94,37 @@ function BP_SdfReturnRope:OnRep_SdfRopeData()
     local serial,variant,radius,top,minimum,length = table.unpack(parsed)
     if not minimum or not variant then return end
     self:ApplySdfRopeVisual(variant,length)
+    self:UpdateClientRegistry(false)
     self.SdfRopeInfo = {serial=serial,variant=variant,radius=radius,top=top,minimum=minimum,
-        rearmExtra=parsed[7] or 50,rearmDelay=parsed[8] or 3}
+        rearmExtra=parsed[7] or 50,rearmDelay=parsed[8] or 3,zone=parsed[9],carry=parsed[10],
+        bSpeed=parsed[11]==1,factor=parsed[12],maxExtra=parsed[13],bApproach=parsed[14]==1,
+        angle=parsed[15],bCheckPath=parsed[16]==1,nearDistance=parsed[17],nearTime=parsed[18],farTime=parsed[19]}
+    self:UpdateClientRegistry(true)
     self:RefreshSdfRopeOutline()
+end
+
+-- 只在本局客户端按入洞盒编号登记。复制早于 GameState 就绪时由描边定时器补登。
+function BP_SdfReturnRope:UpdateClientRegistry(bAdd)
+    if UGCGameSystem.IsServer() then return end
+    local info = self.SdfRopeInfo
+    if not info or not info.zone or info.zone <= 0 then return end
+    local game = self.RopeRegistryOwner
+    if bAdd then game = UGCGameSystem.GetGameState() end
+    if not UE.IsValid(game) then return end
+    if bAdd then
+        game.SdfClientRopes = game.SdfClientRopes or {}
+        local ropes = game.SdfClientRopes[info.zone] or {}
+        game.SdfClientRopes[info.zone] = ropes
+        ropes[info.serial] = self
+        self.RopeRegistryOwner = game
+    else
+        local ropes = game.SdfClientRopes and game.SdfClientRopes[info.zone]
+        if ropes and ropes[info.serial] == self then
+            ropes[info.serial] = nil
+            if not next(ropes) then game.SdfClientRopes[info.zone] = nil end
+        end
+        self.RopeRegistryOwner = nil
+    end
 end
 
 -- 绳索对所有玩家可见，只描边本地玩家附近的。
@@ -106,6 +150,7 @@ function BP_SdfReturnRope:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
         Rope.Unregister(self)
     else
+        self:UpdateClientRegistry(false)
         if self.SdfRopeOutlineTimer then UGCGameSystem.ClearTimer(self,self.SdfRopeOutlineTimer) end
         self.SdfRopeOutlineTimer, self.SdfRopeOutlineDelegate = nil,nil
         if self.bSdfRopeOutlined and UE.IsValid(self) then

@@ -50,6 +50,10 @@ function YXRopeClimbingComponent:ResetClimbing(controller)
     -- 控制权已移交时，旧控制器的 EndPlay 不能取消新一轮攀爬。
     if controller and self.RopeController ~= controller then return end
     local attempt = self.SdfRopeActiveAttempt
+    if self.RopeController and UGCGameSystem.IsServer() then
+        local pawn = self:GetOwner()
+        if UE.IsValid(pawn) then pawn.RopeTerrainId = 0 end
+    end
     self:ClearSdfRopeArrival()
     -- 换 Pawn 时结束旧控制器的轮次，不把旧角色的位置同步给新角色。
     if attempt and UGCGameSystem.IsServer() then
@@ -70,6 +74,42 @@ end
 function YXRopeClimbingComponent:ReportSdfRopeHold(serial,result)
     if not UGCGameSystem.IsServer() then return end
     ugcprint(string.format("[OLA] type=event module=SdfRope side=server event=hold serial=%s result=%s",tostring(serial),result))
+end
+
+-- 仅在发出请求或专服拒绝时记录，不在扫描循环中输出。request 是客户端请求号，区别于上绳轮次。
+function YXRopeClimbingComponent:LogRopeEntry(pawn,serial,request,reason,actor,checkSq,radius,base,scale)
+    if UGCGameSystem.IsDebug() ~= true then return end
+    local bServer = UGCGameSystem.IsServer()
+    local player = UGCGameSystem.GetPlayerKeyByPlayerController(self.RopeController)
+    local message = string.format("[OLA] type=event module=SdfRope side=%s event=%s player=%s serial=%s request=%s",
+        bServer and "server" or "client",bServer and "reject" or "request",tostring(player),tostring(serial),
+        type(request) == "number" and tostring(request) or "na")
+    if bServer then message = message .. " reason=" .. (reason or "unknown") end
+    if bServer and not actor and reason ~= "rope_unavailable" then actor = Rope.GetBySerial(serial) end
+    local info = actor and UE.IsValid(actor) and actor.SdfRopeInfo
+    if info and pawn and UE.IsValid(pawn) then
+        local bCarrying = pawn.bCarryingOriginalTreasure == true
+        if not radius then radius,base,scale = Rope.GetAttachRadius(info,bCarrying,pawn) end
+        local p,a,v = pawn:K2_GetActorLocation(),actor:K2_GetActorLocation(),pawn:GetVelocity()
+        local dx,dy = a.X-p.X,a.Y-p.Y
+        local distance = math.sqrt(dx*dx+dy*dy)
+        local speed = math.sqrt(v.X*v.X+v.Y*v.Y)
+        local angle = "na"
+        if speed > 0 and distance > 0 then
+            local cos = (dx*v.X+dy*v.Y)/(distance*speed)
+            angle = string.format("%.2f",math.deg(math.acos(math.max(-1,math.min(1,cos)))))
+        end
+        local movement,cap = pawn.STCharacterMovement,pawn.CapsuleComponent
+        local half = cap and UE.IsValid(cap) and cap:GetScaledCapsuleHalfHeight() or 0
+        message = message .. string.format(" carrying=%s speedScale=%s baseRadiusCm=%.2f extraRadiusCm=%.2f radiusCm=%.2f distanceCm=%.2f checkDistanceCm=%s",
+            tostring(bCarrying),scale and string.format("%.4f",scale) or "disabled",base,radius-base,radius,distance,
+            checkSq and string.format("%.2f",math.sqrt(checkSq)) or "na")
+            .. string.format(" speedCmS=%.2f angleDeg=%s limitDeg=%s zCm=%.2f minZCm=%.2f maxZCm=%.2f mode=%s groundZCm=%s zone=%s ropeZone=%s",
+                speed,angle,info.bApproach and tostring(info.angle) or "disabled",p.Z,info.minimum-half,info.top+half,
+                tostring(movement and UE.IsValid(movement) and movement.MovementMode or "na"),
+                self.RopeLastGroundZ and string.format("%.2f",self.RopeLastGroundZ) or "na",tostring(pawn.RopeTerrainId),tostring(info.zone))
+    end
+    ugcprint(message)
 end
 
 -- 仅供本组件使用。键盘和摇杆共用屏幕方向，幅度只用于判定回中。
@@ -142,7 +182,7 @@ function YXRopeClimbingComponent:UpdateRopeRearm(position,now)
             else
                 local p = actor:K2_GetActorLocation()
                 local pawn = self:GetOwner()
-                local radius = Rope.GetAttachRadius(actor.SdfRopeInfo,pawn.bCarryingOriginalTreasure)
+                local radius = Rope.GetAttachRadius(actor.SdfRopeInfo,pawn.bCarryingOriginalTreasure,pawn)
                 if now < entry.rearmAt then radius = radius + entry.extra end
                 if (position.X-p.X)^2 + (position.Y-p.Y)^2 > radius^2 then
                     if UGCGameSystem.IsServer() then
@@ -217,7 +257,9 @@ function YXRopeClimbingComponent:FindRopeToAttach(pawn,bAirborne,groundZ)
     local exited
     for serial,entry in pairs(excluded) do
         if not entry.rearmAt or entry.bExited then
-            local distanceSq = Rope.DistanceIfReachable(entry.actor,pawn,pawn.bCarryingOriginalTreasure)
+            local info = UE.IsValid(entry.actor) and entry.actor.SdfRopeInfo
+            local radius = info and Rope.GetAttachRadius(info,pawn.bCarryingOriginalTreasure,pawn)
+            local distanceSq = radius and Rope.DistanceIfReachable(entry.actor,pawn,pawn.bCarryingOriginalTreasure,nil,radius)
             if not distanceSq then
                 exited = exited or {}
                 exited[serial] = true
@@ -236,6 +278,11 @@ function YXRopeClimbingComponent:CheckRopeEntry(dt)
     if self.RopeController ~= UGCGameSystem.GetLocalPlayerController() or self:IsUsingRope() then return end
     local pawn = self:GetOwner()
     if not UE.IsValid(pawn) or UGCGameSystem.GetLocalPlayerPawn() ~= pawn then return end
+    if not pawn.RopeTerrainId or pawn.RopeTerrainId <= 0 then
+        self.RopePath = nil
+        self:UpdateRopeRearm(pawn:K2_GetActorLocation(),KismetSystemLibrary.GetGameTimeInSeconds(self.RopeController))
+        return
+    end
     local game = UGCGameSystem.GetGameState()
     local net = UE.IsValid(game) and game.YX_RPCComponent
     local training = pawn.YXDumbbellTrainingComponent
@@ -256,8 +303,8 @@ function YXRopeClimbingComponent:CheckRopeEntry(dt)
     -- 落地帧补查，避免最后一段下落短于扫描间隔。
     self.RopeScanTime = (self.RopeScanTime or 0) - dt
     if not bLanded and self.RopeScanTime > 0 then return end
-    self.RopeScanTime = arrivalCheckInterval
-    local actor = self:FindRopeToAttach(pawn,not bGrounded or bLanded,groundZ)
+    local actor,interval,checkSq = self:FindRopeToAttach(pawn,not bGrounded or bLanded,groundZ)
+    self.RopeScanTime = interval or arrivalCheckInterval
     self.RopePath = {self.RopePath[#self.RopePath]}
     local retry = self.RopeRetry
     self.RopeRetry = nil
@@ -269,6 +316,7 @@ function YXRopeClimbingComponent:CheckRopeEntry(dt)
     self.RopeEntryRequest = (self.RopeEntryRequest or 0) + 1
     self.RopeExcluded[serial] = {actor=actor,axis=axis,request=self.RopeEntryRequest,bRetried=retry==actor}
     net:SendToServerWithKey("C2S_RopeInput","begin",serial,self.RopeEntryRequest,input,0)
+    self:LogRopeEntry(pawn,serial,self.RopeEntryRequest,nil,actor,checkSq)
 end
 
 -- 仅撤销被拒绝的请求，保留主动松手和重新进圈后产生的排除项。
@@ -327,47 +375,72 @@ function YXRopeClimbingComponent:HandleRopeInput(action,serial,attempt,input,tur
         end
         return
     end
-    if arrival or self:IsUsingRope() or action ~= "begin" then return end
+    if action ~= "begin" then return end
     local pawn = self:GetOwner()
     if not UE.IsValid(pawn) then return end
+    if arrival or self:IsUsingRope() then
+        self:LogRopeEntry(pawn,serial,attempt,"already_using")
+        return
+    end
     if self.RopeExcluded and self.RopeExcluded[serial] then
         self:UpdateRopeRearm(pawn:K2_GetActorLocation(),KismetSystemLibrary.GetGameTimeInSeconds(self.RopeController))
     end
-    if pawn:IsActionRestricted() or (self.RopeExcluded and self.RopeExcluded[serial]) then
+    local bRestricted = pawn:IsActionRestricted()
+    if bRestricted or (self.RopeExcluded and self.RopeExcluded[serial]) then
+        self:LogRopeEntry(pawn,serial,attempt,bRestricted and "restricted" or "rearm")
         self:RejectRopeEntry(pawn,serial,attempt)
         return
     end
     local training = pawn.YXDumbbellTrainingComponent
-    if UE.IsValid(training) and training:IsTraining() then return end
+    if UE.IsValid(training) and training:IsTraining() then
+        self:LogRopeEntry(pawn,serial,attempt,"training")
+        return
+    end
     local actor = Rope.GetBySerial(serial)
     if not actor then
-        self:ReportSdfRopeHold(serial,"rope_unavailable")
+        self:LogRopeEntry(pawn,serial,attempt,"rope_unavailable")
         return
     end
-    if not Rope.DistanceIfReachable(actor,pawn,pawn.bCarryingOriginalTreasure,self.RopePath) then
-        self:ReportSdfRopeHold(serial,"out_of_range")
+    local distanceSq,radius,base,scale,reason,nearestSq = Rope.PlayerDistance(actor,pawn,self.RopePath)
+    if distanceSq then
+        local movement = pawn.STCharacterMovement
+        if not UE.IsValid(movement) then
+            reason = "no_movement"
+        elseif not movement:IsMovingOnGround() then
+            if not movement:IsFalling() then reason = "movement_mode"
+            elseif not Rope.CanAttachFromAir(actor,self.RopeLastGroundZ) then reason = "air_entry" end
+        end
+    end
+    if not distanceSq or reason then
+        self:LogRopeEntry(pawn,serial,attempt,reason,actor,distanceSq or nearestSq,radius,base,scale)
         self:RejectRopeEntry(pawn,serial,attempt)
         return
     end
-    local movement = pawn.STCharacterMovement
-    if not UE.IsValid(movement) or (not movement:IsMovingOnGround()
-        and not (movement:IsFalling() and Rope.CanAttachFromAir(actor,self.RopeLastGroundZ))) then
-        self:ReportSdfRopeHold(serial,"out_of_range")
-        self:RejectRopeEntry(pawn,serial,attempt)
-        return
-    end
-    local landing, reason = self:FindPlayerLanding(actor,pawn)
+    local landing,landingReason = self:FindPlayerLanding(actor,pawn)
     if not landing then
-        self:ReportSdfRopeHold(serial,reason)
+        self:LogRopeEntry(pawn,serial,attempt,landingReason,actor,distanceSq,radius,base,scale)
         local widgetManager = self.RopeController.YXWidgetMangerComponent
         if UE.IsValid(widgetManager) then
-            local message = reason == "collision_pending" and "地形正在更新，请稍后再试"
+            local message = landingReason == "collision_pending" and "地形正在更新，请稍后再试"
                 or "返程范围内没有安全落点"
             widgetManager:ShowTipsUI_Server(message)
         end
         return
     end
-    self:BeginSdfRopeArrival(serial,pawn,landing,actor.SdfRopeTerrain,actor:K2_GetActorLocation(),input)
+    local ropePosition = actor:K2_GetActorLocation()
+    self:BeginSdfRopeArrival(serial,pawn,landing,actor.SdfRopeTerrain,ropePosition,input)
+    if UGCGameSystem.IsDebug() ~= true then return end
+    if not self.SdfRopeArrival or not self:IsClimbing() then
+        self:LogRopeEntry(pawn,serial,attempt,"start_failed",actor,distanceSq,radius,base,scale)
+        return
+    end
+    -- 高速穿圈时，判定采用轨迹上的最近距离，角色对齐前可能已经跑出圈。
+    local current = self.SdfRopeArrival
+    local dx,dy = current.start.X-ropePosition.X,current.start.Y-ropePosition.Y
+    local player = UGCGameSystem.GetPlayerKeyByPlayerController(self.RopeController)
+    ugcprint(string.format("[OLA] type=event module=SdfRope side=server event=attach player=%s serial=%s operation=%s carrying=%s speedScale=%s baseRadiusCm=%.2f extraRadiusCm=%.2f radiusCm=%.2f distanceCm=%.2f checkDistanceCm=%.2f request=%s",
+        tostring(player),tostring(serial),tostring(current.attempt),tostring(pawn.bCarryingOriginalTreasure == true),
+        scale and string.format("%.4f",scale) or "disabled",base,radius-base,radius,math.sqrt(dx*dx+dy*dy),math.sqrt(distanceSq),type(attempt) == "number" and tostring(attempt) or "na"))
 end
 
 -- 仅供本组件使用。服务端只取视角的水平朝向，未指定时由落点模块按大厅方向处理。
@@ -625,6 +698,7 @@ end
 function YXRopeClimbingComponent:FinishRopeReturn(arrival,actor,position,result)
     if not UGCGameSystem.IsServer() then return end
     if self.SdfRopeArrival ~= arrival then return end
+    if UE.IsValid(arrival.pawn) then arrival.pawn.RopeTerrainId = 0 end
     self:ClearSdfRopeArrival()
     self:NotifySdfRopeRiseEnd(arrival.attempt,position)
     self:ReportSdfRopeHold(arrival.serial,result)

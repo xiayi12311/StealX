@@ -2,10 +2,6 @@ local Query = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainQuery")
 local Delegate = require("common.Delegate")
 local Rope = {}
 
--- 持有原始宝物的玩家的吸附半径倍率，基础半径取场景配置。
-Rope.CarryOriginalTreasureRadiusMultiplier = 2
-
-
 local legacyLengths = {200,400,500,600,700,800,900,1000}
 local voxelPath = "Asset/Blueprint/Voxel/"
 local ropeClassPath = voxelPath .. "BP_SdfReturnRope.BP_SdfReturnRope_C"
@@ -274,37 +270,142 @@ function Rope.SegmentDistanceSq(start,finish,anchor,low,high)
     return (x+t*dx)^2 + (y+t*dy)^2
 end
 
--- 进入和下绳后的重触发检查共用实际半径，持宝只放大内圈。
-function Rope.GetAttachRadius(info, bCarryingOriginalTreasure)
-    return bCarryingOriginalTreasure and info.radius*Rope.CarryOriginalTreasureRadiusMultiplier or info.radius
+-- 持宝只放大基础圈。速度取已经应用宝物修正的移动属性，不读面板大数或瞬时跑速。
+function Rope.GetAttachRadius(info,bCarryingOriginalTreasure,pawn)
+    local base = info.radius * (bCarryingOriginalTreasure and (info.carry or 2) or 1)
+    if not info.bSpeed or not pawn then return base,base end
+    local scale = tonumber(UGCAttributeSystem.GetGameAttributeValue(pawn,"UGCGeneralMoveSpeedScale")) or 1
+    if scale <= 1 or scale ~= scale then return base,base,scale end
+    local extra = info.radius * info.factor * math.log(scale) / math.log(2)
+    return base+math.min(info.maxExtra,extra),base,scale
+end
+
+-- 仅供本模块使用。点积限制接近角，叉积检查沿当前方向能否穿过原始吸附圈。
+function Rope.IsApproaching(dx,dy,vx,vy,base,cosLimit)
+    local dot = dx*vx+dy*vy
+    if dot <= 0 then return false,"moving_away" end
+    local speedSq = vx*vx+vy*vy
+    if not (dot*dot >= speedSq*(dx*dx+dy*dy)*cosLimit*cosLimit*(1-1e-6)) then return false,"angle" end
+    if not ((dx*vy-dy*vx)^2 <= speedSq*base*base) then return false,"miss_base" end
+    return true
+end
+
+-- 移动方向优先用实际速度。客户端再核对最新操纵，避免折返时惯性仍指向绳子。
+function Rope.HasApproach(pawn,info,p,a,base,radius,path)
+    local velocity = pawn:GetVelocity()
+    local vx,vy = velocity.X,velocity.Y
+    if vx*vx+vy*vy < 1 then return false,"stationary" end
+    local cosLimit = math.cos(math.rad(info.angle))
+    local input
+    if not UGCGameSystem.IsServer() then
+        input = pawn:GetLastMovementInputVector()
+        if input and input.X*input.X+input.Y*input.Y <= 0.15^2 then input = nil end
+        if input and input.X*vx+input.Y*vy <= 0 then return false end
+    end
+    local dx,dy = a.X-p.X,a.Y-p.Y
+    local bApproaching,reason = Rope.IsApproaching(dx,dy,vx,vy,base,cosLimit)
+    if bApproaching then
+        return not input or Rope.IsApproaching(dx,dy,input.X,input.Y,base,cosLimit)
+    end
+    -- 一帧跨过绳心时只能沿刚才的直行段补判。转身离开、绕行或已跑远均不回吸。
+    if not path or dx*vx+dy*vy > 0 or dx*dx+dy*dy > (radius*2)^2 then return false,reason end
+    local finish = p
+    for i=#path,1,-1 do
+        local prev = path[i]
+        local sx,sy = finish.X-prev.X,finish.Y-prev.Y
+        if sx*sx+sy*sy > 0.01 then
+            if sx*vx+sy*vy <= 0 or (input and sx*input.X+sy*input.Y <= 0) then return false,"reversed" end
+            local x,y = a.X-prev.X,a.Y-prev.Y
+            if x*sx+y*sy > 0 then
+                local bSegment,segmentReason = Rope.IsApproaching(x,y,sx,sy,base,cosLimit)
+                if not bSegment then return false,"segment_"..segmentReason end
+                local bVelocity,velocityReason = Rope.IsApproaching(x,y,vx,vy,base,cosLimit)
+                if not bVelocity then return false,"sweep_"..velocityReason end
+                return not input or Rope.IsApproaching(x,y,input.X,input.Y,base,cosLimit)
+            end
+        end
+        finish = prev
+    end
+    return false,reason
+end
+
+-- 只在即将吸附时扫掠到实际对齐点。移动忽略列表不会自动传给独立查询。
+function Rope.HasClearPath(actor,pawn,p,a)
+    local capsule = pawn.CapsuleComponent
+    if not UE.IsValid(capsule) then return false,"no_capsule" end
+    local radius = math.max(1,capsule:GetScaledCapsuleRadius()-1)
+    local half = math.max(radius,capsule:GetScaledCapsuleHalfHeight()-1)
+    local terrain = actor.SdfRopeTerrain
+    if UGCGameSystem.IsServer() and not Query.IsCollisionReady(terrain,p,half+math.sqrt((a.X-p.X)^2+(a.Y-p.Y)^2)) then
+        return false,"collision_pending"
+    end
+    local ignored = {pawn,actor}
+    for _,other in ipairs(capsule:CopyArrayOfMoveIgnoreActors() or {}) do
+        if UE.IsValid(other) and other ~= terrain then ignored[#ignored+1] = other end
+    end
+    for _,other in pairs(UGCGameSystem.GetAllPlayerPawn() or {}) do
+        if UE.IsValid(other) and other ~= pawn then ignored[#ignored+1] = other end
+    end
+    -- OE 的 Teleport 封装使用第一个查询通道、简单碰撞，省略调试参数会触发绑定警告。
+    local color = UGCObjectUtility.NewStruct("LinearColor")
+    local bHit,hit = KismetSystemLibrary.CapsuleTraceSingle(pawn,p,Vector.New(a.X,a.Y,p.Z),
+        radius,half,ETraceTypeQuery.TraceTypeQuery1,false,ignored,EDrawDebugTrace.None,nil,true,color,color,0)
+    if bHit then return false,hit and hit.bStartPenetrating and "path_penetrating" or "path_blocked" end
+    return true
+end
+
+-- 前四个返回值沿用吸附判定结果。拒绝时另返回原因和可用的判定距离平方。
+function Rope.PlayerDistance(actor,pawn,path)
+    local info = actor.SdfRopeInfo
+    if not info or not info.zone or info.zone <= 0 or info.zone ~= pawn.RopeTerrainId then
+        return nil,nil,nil,nil,"zone_mismatch"
+    end
+    local radius,base,scale = Rope.GetAttachRadius(info,pawn.bCarryingOriginalTreasure,pawn)
+    local distance,reason,nearest = Rope.DistanceIfReachable(actor,pawn,pawn.bCarryingOriginalTreasure,path,radius)
+    if not distance then return nil,radius,base,scale,reason,nearest end
+    local p,a = pawn:K2_GetActorLocation(),actor:K2_GetActorLocation()
+    if info.bApproach then
+        local bApproaching,why = Rope.HasApproach(pawn,info,p,a,base,radius,path)
+        if not bApproaching then return nil,radius,base,scale,why,distance end
+    end
+    if info.bCheckPath then
+        local bClear,why = Rope.HasClearPath(actor,pawn,p,a)
+        if not bClear then return nil,radius,base,scale,why,distance end
+    end
+    -- 复用本次判定的距离平方和半径参数，避免上绳切换移动模式后重读属性。
+    return distance,radius,base,scale
 end
 
 -- 交互范围用一段连续圆柱计算，绳子网格不参与重叠或阻挡。
-function Rope.DistanceIfReachable(actor,pawn,bCarryingOriginalTreasure,path)
+function Rope.DistanceIfReachable(actor,pawn,bCarryingOriginalTreasure,path,overrideRadius)
     local info = UE.IsValid(actor) and actor.SdfRopeInfo
-    if not info or not UE.IsValid(pawn) then return end
+    if not info or not UE.IsValid(pawn) then return nil,"invalid_target" end
     local game = UGCGameSystem.GetGameState()
-    if not UE.IsValid(game) then return end
+    if not UE.IsValid(game) then return nil,"no_game_state" end
     if not game.SdfRopeDeadTag then game.SdfRopeDeadTag = UGCGameplayTagSystem.RequestGameplayTag("PawnState.Dead") end
     if UGCGameplayTagSystem.IsValidTag(game.SdfRopeDeadTag)
-        and UGCPersistEffectSystem.HasDynamicState(pawn,game.SdfRopeDeadTag) then return end
+        and UGCPersistEffectSystem.HasDynamicState(pawn,game.SdfRopeDeadTag) then return nil,"dead" end
     local p, a = pawn:K2_GetActorLocation(), actor:K2_GetActorLocation()
     local distance = (p.X-a.X)^2 + (p.Y-a.Y)^2
     local capsule = pawn.CapsuleComponent
     local half = UE.IsValid(capsule) and capsule:GetScaledCapsuleHalfHeight() or 0
-    local radius = Rope.GetAttachRadius(info,bCarryingOriginalTreasure)
-    if p.Z+half >= info.minimum and p.Z-half <= info.top and distance <= radius^2 then return distance end
-    if not path or #path == 0 then return end
+    local radius = overrideRadius or Rope.GetAttachRadius(info,bCarryingOriginalTreasure)
+    local best = p.Z+half >= info.minimum and p.Z-half <= info.top and distance or nil
+    if best and best <= radius^2 then return best end
     local movement = pawn.STCharacterMovement
-    if not UE.IsValid(movement) or movement.bJustTeleported == true or movement.bJustTeleported == 1 then return end
-    local best
-    for i=1,#path do
-        local finish = path[i+1]
-        if not finish or not finish.bAirborne or Rope.CanAttachFromAir(actor,finish.groundZ) then
-            local d = Rope.SegmentDistanceSq(path[i],finish or p,a,info.minimum-half,info.top+half)
-            if d and d <= radius^2 and (not best or d < best) then best = d end
+    if path and #path > 0 and UE.IsValid(movement)
+        and movement.bJustTeleported ~= true and movement.bJustTeleported ~= 1 then
+        for i=1,#path do
+            local finish = path[i+1]
+            if not finish or not finish.bAirborne or Rope.CanAttachFromAir(actor,finish.groundZ) then
+                local d = Rope.SegmentDistanceSq(path[i],finish or p,a,info.minimum-half,info.top+half)
+                if d and (not best or d < best) then best = d end
+            end
         end
     end
+    -- 距离不通过时也保留合法高度内的最近值，供专服记录偏差。
+    if not best then return nil,"height" end
+    if not (best <= radius^2) then return nil,"distance",best end
     return best
 end
 
@@ -337,27 +438,52 @@ function Rope.CanAttachFromAir(actor,groundZ)
     return groundZ ~= nil and info ~= nil and groundZ < info.top
 end
 
-function Rope.GetReachable(pawn, excluded, bAirborne, groundZ, path, exited)
-    if not UE.IsValid(pawn) then return end
-    local class = Rope.GetRopeClass()
-    if not UE.IsValid(class) then return end
-    local nearest, nearestDistance
-    for _, actor in ipairs(UGCActorComponentUtility.GetAllActorsOfClass(pawn,class) or {}) do
+-- 客户端只看当前进洞盒的绳索。远处只比距离平方，提前留出一个远扫周期的移动量。
+function Rope.GetReachable(pawn,excluded,bAirborne,groundZ,path,exited)
+    if UGCGameSystem.IsServer() then return end
+    local game = UGCGameSystem.GetGameState()
+    local ropes = UE.IsValid(game) and game.SdfClientRopes and game.SdfClientRopes[pawn.RopeTerrainId]
+    if not ropes then return end
+    local p = pawn:K2_GetActorLocation()
+    local v = pawn:GetVelocity()
+    local speed = math.sqrt(v.X*v.X+v.Y*v.Y)
+    local travel = 0
+    for i=2,#path do
+        local prev,nextPoint = path[i-1],path[i]
+        travel = travel+math.abs(nextPoint.X-prev.X)+math.abs(nextPoint.Y-prev.Y)
+    end
+    local nearest,nearestDistance,interval
+    for serial,actor in pairs(ropes) do
         local info = UE.IsValid(actor) and actor.SdfRopeInfo
-        -- 离开排除区的轨迹不能反过来触发上绳。
-        local distance = info and not (exited and exited[info.serial])
-            and Rope.DistanceIfReachable(actor,pawn,pawn.bCarryingOriginalTreasure,path)
-        if distance and not (excluded and excluded[actor.SdfRopeInfo.serial]) then
-            if bAirborne and not Rope.CanAttachFromAir(actor,groundZ) then
-                excluded[actor.SdfRopeInfo.serial] = {actor=actor}
-            elseif not nearest or distance < nearestDistance then
-                nearest, nearestDistance = actor, distance
+        if info and info.zone == pawn.RopeTerrainId then
+            local a = actor:K2_GetActorLocation()
+            local distanceSq = (p.X-a.X)^2+(p.Y-a.Y)^2
+            local base = info.radius*(pawn.bCarryingOriginalTreasure and info.carry or 1)
+            local limit = base+(info.bSpeed and info.maxExtra or 0)
+            local due = info.farTime
+            local near = math.max(info.nearDistance,limit+math.max(speed*due,travel))
+            if distanceSq <= near*near then
+                due = math.min(due,info.nearTime,base/math.max(1,speed))
+                if not excluded[serial] and not (exited and exited[serial]) then
+                    if bAirborne and not Rope.CanAttachFromAir(actor,groundZ) then
+                        -- 地表掉入洞内时不靠方向过滤，否则静止落地会漏掉排除圈。
+                        local radius = Rope.GetAttachRadius(info,pawn.bCarryingOriginalTreasure,pawn)
+                        if Rope.DistanceIfReachable(actor,pawn,pawn.bCarryingOriginalTreasure,path,radius) then
+                            excluded[serial] = {actor=actor}
+                        end
+                    else
+                        local distance = Rope.PlayerDistance(actor,pawn,path)
+                        if distance and (not nearest or distance < nearestDistance) then
+                            nearest,nearestDistance = actor,distance
+                        end
+                    end
+                end
             end
+            interval = math.min(interval or due,due)
         end
     end
-    return nearest
+    return nearest,interval,nearestDistance
 end
-
 
 -- 同一局的订阅方使用同一个委托，模块自身不保存跨局状态。
 function Rope.GetEvents()
@@ -411,7 +537,8 @@ function Rope.RegisterEntryBox(terrain, box)
     local game = UGCGameSystem.GetGameState()
     if not UE.IsValid(game) then return end
     local transform, extent = box:K2_GetComponentToWorld(), box:GetUnscaledBoxExtent()
-    local zone = {terrain=terrain, transform=transform, extent=extent,
+    game.SdfRopeZoneSerial = (game.SdfRopeZoneSerial or 0)+1
+    local zone = {terrain=terrain, id=game.SdfRopeZoneSerial, transform=transform, extent=extent,
         minX=math.huge, minY=math.huge, minZ=math.huge, maxX=-math.huge, maxY=-math.huge, maxZ=-math.huge}
     for x=-1,1,2 do
         for y=-1,1,2 do
@@ -571,6 +698,8 @@ function Rope.OnTerrainEntry(terrain,entry,box,bFromSweep,hit,fallback)
         if feet < top-math.max(10,math.abs(velocity.Z)*0.12) or feet > top+10 then return end
         entry.contact = Vector.New(contact.X,contact.Y,top)
     end
+    -- 只有确认向下穿盒后才允许扫描该地形。等待锚点期间也能使用同地形已有的绳索。
+    if terrain.SdfEntryZone then entry.pawn.RopeTerrainId = terrain.SdfEntryZone.id end
     entry.transform,entry.extent = transform,extent
     Rope.TryEntry(terrain,entry)
 end

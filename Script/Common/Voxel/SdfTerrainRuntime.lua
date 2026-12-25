@@ -8,6 +8,8 @@ local terrainPath = "Asset/Blueprint/Voxel/BP_SdfTerrain.BP_SdfTerrain_C"
 local terrainClass
 local brushPath = "Asset/Blueprint/Voxel/BP_SdfBrush.BP_SdfBrush_C"
 local chunksPerTick = 12
+local crackBatchTriangles = 24
+local maxReusableCrackTriangles = 256
 local defaultMaterialPath = "/Engine/EngineMaterials/WorldGridMaterial.WorldGridMaterial"
 local texturedMaterialPath = "/Engine/EngineMaterials/EmissiveTexturedMaterial.EmissiveTexturedMaterial"
 local defaultTextureTileCells = 10
@@ -88,8 +90,32 @@ function Runtime.Create(actor)
     local bIsServer = UGCGameSystem.IsServer()
     local bRenderMeshes = not bIsServer
     local bVertexHealthEnabled = actor.bEnableVertexHealth == true
+    local cracks
+    local crackClass
+    if bRenderMeshes and bVertexHealthEnabled and actor.bEnableCrackOverlay == true
+        and UE.IsValid(actor.CrackOverlayMaterial) then
+        crackClass = UGCObjectUtility.FindClass("RuntimeMeshComponent")
+    end
+    if crackClass and UE.IsValid(crackClass) then
+        local parameter = actor.CrackProgressParameter
+        local offset = actor.CrackOverlayOffsetCm
+        local interior = actor.InteriorCrackOverlayMaterial
+        local budget = actor.SdfCrackBudgetMs
+        if not Grid.IsFinite(budget) or budget <= 0 then budget = 2 end
+        cracks = {
+            first=1, last=0, jobs={}, budgetSeconds=budget/1000,
+            componentClass=crackClass, material=actor.CrackOverlayMaterial, materials={},
+            interior=UE.IsValid(interior) and interior ~= actor.CrackOverlayMaterial and interior or nil,
+            stages=Grid.Clamp(Grid.PositiveInt(actor.CrackStageCount) or 10, 1, 32),
+            parameter=parameter and parameter ~= "" and parameter or "Dissolve",
+            startValue=Grid.IsFinite(actor.CrackProgressStart) and actor.CrackProgressStart or 0,
+            endValue=Grid.IsFinite(actor.CrackProgressEnd) and actor.CrackProgressEnd or 1,
+            offset=Grid.Clamp(Grid.IsFinite(offset) and offset or 0.15, 0, 1) / scale.X,
+        }
+        grid.bTrackCracks = true
+    end
     local bDrawWounds = bRenderMeshes and bVertexHealthEnabled
-        and (UE.IsValid(actor.WoundedMaterial) or UE.IsValid(actor.WoundedTexture))
+        and (cracks ~= nil or UE.IsValid(actor.WoundedMaterial) or UE.IsValid(actor.WoundedTexture))
     local vertexMaxHealth = bIsServer and bVertexHealthEnabled
         and (Grid.PositiveInt(actor.VertexMaxHealth) or 1) or nil
     local brushRadiusMultiplier = actor.BrushRadiusMultiplier
@@ -109,7 +135,7 @@ function Runtime.Create(actor)
         scale=scale.X, edits={}, applied=0, fieldApplied=0, pendingGeometry={}, pendingChunks={}, surfaceCache={},
         pendingHits={}, acceptedHitCount=0, cutCount=0, confirmedHitCount=0, predictions={},
         confirmedRecords={}, authorityInbox={}, authorityHead=0,
-        vertexMaxHealth=vertexMaxHealth, bDrawWounds=bDrawWounds, pendingInitialWounds=bDrawWounds and {},
+        vertexMaxHealth=vertexMaxHealth, bDrawWounds=bDrawWounds, pendingInitialWounds=bDrawWounds and {}, cracks=cracks,
         digFaces=bRenderMeshes and Runtime.GetDigFaces(actor, grid),
         materials={}, bRenderMeshes=bRenderMeshes, textureTile=textureTile, schedule=Runtime.CreateSchedule(actor),
         brushRadiusMultiplier=brushRadiusMultiplier}
@@ -121,11 +147,13 @@ function Runtime.Create(actor)
         bZeroFallback=actor.bMonitorSdfZeroFallback == true,
         bFixed=actor.bMonitorSdfFixed == true,
         bSubmission=actor.bMonitorSdfSubmission ~= false,
+        bCracks=cracks ~= nil and actor.bMonitorSdfCracks == true,
+        bCrackDetails=actor.bMonitorSdfCrackDetails == true,
         bSync=actor.bMonitorSdfSync ~= false,
     }
     local options = state.timingOptions
     Runtime.SetTimingEnabled(state, options.bHit or options.bSchedule or options.bSurface or options.bZeroFallback
-        or options.bFixed or options.bSubmission or options.bSync)
+        or options.bFixed or options.bSubmission or options.bSync or options.bCracks)
     return state
 end
 
@@ -246,11 +274,446 @@ function Runtime.ProjectTangent(normal, axis)
     return {TangentX={X=tx*scale,Y=ty*scale,Z=tz*scale}, bFlipTangentY=bFlip}
 end
 
--- 仅供本模块按材质段提交显示网格。
-function Runtime.SubmitRenderedSections(state, target, geometry)
+-- 仅供底面组装。投影轴、UV 和已计算的切线也供裂纹组装使用。
+function Runtime.AppendRenderTriangle(state, section, geometry, i, face)
+    local cache = geometry.crackAttributes
+    local axis = geometry.projectionAxes and geometry.projectionAxes[i]
+    if not axis then
+        axis = Runtime.ProjectionAxis(geometry, i, face)
+        if cache and geometry.projectionAxes then geometry.projectionAxes[i] = axis end
+    end
+    local vertexMap = section.vertexMaps[axis]
+    if not vertexMap then
+        vertexMap = {}
+        section.vertexMaps[axis] = vertexMap
+    end
+    for j = i, i + 2 do
+        local vertex = geometry.indices[j] + 1
+        local index = vertexMap[vertex]
+        if index == nil then
+            index = #section.vertices
+            vertexMap[vertex] = index
+            local point = geometry.vertices[vertex]
+            local normal = geometry.normals[vertex]
+            -- 同一几何的各档位共享偏移点。UV 和切线还区分投影轴，可直接沿用底面计算结果。
+            local key = cache and (vertex * 3 + axis)
+            section.vertices[index+1] = point
+            section.normals[index+1] = normal
+            if section.tangents then
+                local byNormal = cache and cache.tangents[axis]
+                local tangent = byNormal and byNormal[normal]
+                if not tangent then
+                    tangent = Runtime.ProjectTangent(normal, axis)
+                    if byNormal then byNormal[normal] = tangent end
+                end
+                section.tangents[index+1] = tangent
+            end
+            local uv = cache and cache.uv[key]
+            if not uv then
+                uv = Runtime.ProjectTexture(state.textureTile, point, axis)
+                if cache then cache.uv[key] = uv end
+            end
+            section.uv[index+1] = uv
+        end
+        section.indices[#section.indices + 1] = index
+    end
+end
+
+-- 仅扣血且三角形归档未变时不重新提交。切面重建后即使索引相同也要更新位置。
+function Runtime.SameCrackGroup(before, after)
+    if not before or #before ~= #after then return false end
+    for i, index in ipairs(after) do
+        if before[i] ~= index then return false end
+    end
+    return true
+end
+
+-- 同一地形内共享动态实例，只在首次使用该档或实例失效时创建。
+function Runtime.CreateCrackMaterial(state, stage)
+    local cracks = state.cracks
+    local parent = stage > cracks.stages and cracks.interior or cracks.material
+    local material = KismetMaterialLibrary.CreateDynamicMaterialInstance(state.actor, parent)
+    if UE.IsValid(material) then
+        -- 首档和末档分别落在配置的两端。仅一档时沿用末档。
+        local progress = cracks.stages == 1 and 1 or ((stage-1) % cracks.stages) / (cracks.stages-1)
+        -- 有些材质的溶解值越高，裂纹反而越少。只映射材质参数，档位仍随受伤程度递增。
+        local value = cracks.startValue + (cracks.endValue - cracks.startValue) * progress
+        material:SetScalarParameterValue(cracks.parameter, value)
+        cracks.materials[stage] = material
+    end
+    return material
+end
+
+-- 裂纹只占用客户端显示预算。队列保留每个区块的一个位置，新命中覆盖旧进度。
+function Runtime.HasCrackWork(state)
+    local cracks = state.cracks
+    return cracks ~= nil and cracks.first <= cracks.last
+end
+
+function Runtime.ReleaseCrackJob(job)
+    if job.target.crackJob == job then job.target.crackJob = nil end
+    local ops = job.ops
+    if not ops.monitor then return end
+    if job.compareBatch then
+        -- 被覆盖的任务也消耗了已执行的分档工作。未提交的半成品不计入下方三类。
+        ops.monitor:AddCount("crack_evaluated", job.evaluated)
+        ops.monitor:AddCount("crack_added", job.added)
+        ops.monitor:AddCount("crack_regraded", job.regraded)
+        ops.monitor:AddCount("crack_resubmitted", job.submitted - job.added - job.regraded)
+    end
+    ops.monitor:AddCount("crack_triangles", job.submitted)
+    ops.pending = ops.pending - 1
+    if ops.bClosed and ops.pending == 0 then ops.monitor:Destroy() end
+end
+
+function Runtime.CancelCracks(state)
+    local cracks = state.cracks
+    if not cracks then return end
+    for i = cracks.first, cracks.last do Runtime.ReleaseCrackJob(cracks.jobs[i]) end
+    cracks.first, cracks.last, cracks.jobs = 1, 0, {}
+    cracks.spareSection = nil
+end
+
+-- 格点可能先于网格提交发生变化，旧任务下一次唤醒时不能继续读新血量或提交旧面。
+function Runtime.InvalidateCracks(state, chunk)
+    local target = state.targets[chunk.key]
+    local render = target and target.render
+    if render and render.crackJob then render.crackVersion = render.crackVersion + 1 end
+end
+
+function Runtime.ClearCrackGroups(target)
+    if target.crackGroups and UE.IsValid(target.crackComponent) then
+        for stage in pairs(target.crackGroups) do Mesh.ClearSection(target.crackComponent, stage-1) end
+    end
+    target.crackGroups = nil
+end
+
+-- 仅专项监控使用。各段按顺序清除或替换，先保留本次刷新前的覆盖集合。
+function Runtime.PreviousCrackCoverage(target, old)
+    if not target.crackGroups then return old and old.before end
+    local before = {}
+    for stage, group in pairs(target.crackGroups) do
+        before[stage] = group.coverage
+    end
+    return before
+end
+
+function Runtime.QueueCracks(state, target, geometry, ops, wound)
+    local cracks = state.cracks
+    local health, maximum = state.grid.vertexHealth, state.grid.crackMaxHealth
+    local bDamaged = cracks and maximum and health and next(health) and #geometry.indices > 0
+    local old = target.crackJob
+    local compareBatch = ops and ops.CompareCrackBatch
+    local before = compareBatch and bDamaged and Runtime.PreviousCrackCoverage(target, old)
+    -- 换面时马上清段。单纯扣血时保留显示，直到对应材质段可以完整替换。
+    if not wound or not bDamaged then Runtime.ClearCrackGroups(target) end
+    if not bDamaged and not old then return end
+    target.crackVersion = (target.crackVersion or 0) + 1
+    if not bDamaged then return end
+    local changed = wound and wound.crackKeys
+    if target.bCrackRescan or (geometry.crackMaximum and geometry.crackMaximum ~= maximum)
+        or (target.crackGroups and not UE.IsValid(target.crackComponent)) then
+        changed = nil
+    end
+    target.bCrackRescan = nil
+    -- 细分只生成坐标和格点键。同一平面连续扣血时沿用进度，换面后丢弃旧任务。
+    local subdivision
+    if target.bNeedsGrid and wound then
+        subdivision = old and old.geometry == geometry and old.subdivision or {chunk=wound}
+    end
+    local index = cracks.last + 1
+    if old then
+        index = old.index
+        if changed and old.changed and old.geometry == geometry and old.maximum == maximum then
+            for key in pairs(old.changed) do changed[key] = true end
+        else
+            changed = nil
+        end
+        Runtime.ReleaseCrackJob(old)
+    else
+        cracks.last = index
+    end
+    if ops then ops.pending = ops.pending + 1 end
+    local job = {
+        index=index, version=target.crackVersion, target=target, geometry=geometry,
+        ops=ops or Runtime, health=health, maximum=maximum, changed=changed,
+        stages=cracks.stages, bSeparateInterior=cracks.interior ~= nil,
+        stageCount=cracks.interior and 2*cracks.stages or cracks.stages,
+        previous=target.crackGroups, groups={}, stage=1, subdivision=subdivision,
+    }
+    if ops then job.submitted = 0 end
+    if compareBatch then
+        job.compareBatch, job.before = compareBatch, before
+        job.evaluated, job.added, job.regraded = 0, 0, 0
+    end
+    cracks.jobs[index], target.crackJob = job, job
+end
+
+-- 切开后索引会重排，格点键也可能由多个交点共用。用偏移前的局部坐标识别同一片三角形。
+-- 诊断键按几何缓存，仅开启裂纹三角形详细统计且该三角确实参与构网时生成。
+function Runtime.CrackPointKey(geometry, vertex)
+    local keys = geometry.crackPointKeys
+    local key = keys[vertex]
+    if not key then
+        local p = geometry.vertices[vertex]
+        key = string.format("%.17g,%.17g,%.17g", p.X+0, p.Y+0, p.Z+0)
+        keys[vertex] = key
+    end
+    return key
+end
+
+function Runtime.CrackTriangleKey(geometry, i)
+    local keys = geometry.crackTriangleKeys
+    local key = keys[i]
+    if key then return key end
+    local indices = geometry.indices
+    local a = Runtime.CrackPointKey(geometry, indices[i]+1)
+    local b = Runtime.CrackPointKey(geometry, indices[i+1]+1)
+    local c = Runtime.CrackPointKey(geometry, indices[i+2]+1)
+    if a > b then a, b = b, a end
+    if b > c then b, c = c, b end
+    if a > b then a, b = b, a end
+    key = a .. "|" .. b .. "|" .. c
+    keys[i] = key
+    return key
+end
+
+-- 仅比较本批要提交的三角，不扫描整个旧网格。旧段集合随对应分组释放。
+function Runtime.CompareCrackBatch(job, group, first, last)
+    local geometry, section = job.geometry, job.section
+    if not geometry.crackTriangleKeys then
+        geometry.crackTriangleKeys, geometry.crackPointKeys = {}, {}
+    end
+    if first == 1 then
+        group.coverage = {}
+        section.added, section.regraded = 0, 0
+    end
+    local before, stage = job.before, job.stage
+    local same = before and before[stage]
+    for j = first, last do
+        local key = Runtime.CrackTriangleKey(geometry, group[j])
+        group.coverage[key] = true
+        if not (same and same[key]) then
+            local prior
+            if before then
+                for oldStage, coverage in pairs(before) do
+                    if coverage[key] then prior = oldStage; break end
+                end
+            end
+            if not prior then
+                section.added = section.added+1
+            elseif (prior-1) % job.stages ~= (stage-1) % job.stages then
+                section.regraded = section.regraded+1
+            end
+        end
+    end
+end
+
+-- 仅供裂纹队列使用。每块地形最多保留一套已提交的数组，取出后由当前任务独占。
+function Runtime.TakeCrackSection(cracks)
+    local section = cracks.spareSection
+    if section then
+        cracks.spareSection = nil
+        local vertices, normals = section.vertices, section.normals
+        local tangents, uv, indices = section.tangents, section.uv, section.indices
+        for i = #vertices, 1, -1 do
+            vertices[i], normals[i], tangents[i], uv[i] = nil, nil, nil, nil
+        end
+        for i = #indices, 1, -1 do indices[i] = nil end
+    else
+        section = Mesh.NewGeometry()
+        section.tangents = {}
+    end
+    section.vertexMaps = {}
+    return section
+end
+
+-- 仅段内复用索引，不同档位共享几何属性。完成组装后再单独调度引擎提交。
+function Runtime.BuildCrackMesh(state, job, group)
+    local geometry, section = job.geometry, job.section
+    if not section then
+        geometry.crackAttributes = geometry.crackAttributes or {positions={}, uv={}, tangents={{},{},{}}}
+        section = Runtime.TakeCrackSection(state.cracks)
+        job.section = section
+    end
+    local cache, offset = geometry.crackAttributes, state.cracks.offset
+    local positions, records = cache.positions, geometry.crackRecords
+    local uvCache, tangentCache = cache.uv, cache.tangents
+    local src, points, normals = geometry.indices, geometry.vertices, geometry.normals
+    local axes, maps = geometry.projectionAxes, section.vertexMaps
+    local vertices, indices, outNormals = section.vertices, section.indices, section.normals
+    local tangents, uv = section.tangents, section.uv
+    local count, cursor = #vertices, #indices
+    local first = job.nextTriangle or 1
+    local last = math.min(#group, first + crackBatchTriangles - 1)
+    for j = first, last do
+        local i = group[j]
+        local axis = axes[i]
+        if not axis then
+            axis = Runtime.ProjectionAxis(geometry, i, geometry.faces[src[i]+1])
+            axes[i] = axis
+        end
+        local map = maps[axis]
+        if not map then map = {}; maps[axis] = map end
+        local byNormal = tangentCache[axis]
+        for k = i, i+2 do
+            local v = src[k]+1
+            local index = map[v]
+            if index == nil then
+                index = count
+                map[v] = index
+                count = count+1
+                local normal = normals[v]
+                local shifted = positions[v]
+                if not shifted then
+                    -- 增量更新只沿用位置和法线未变的记录。整块重建或首次细分时没有记录。
+                    local record = records and records[v]
+                    if record and record.crackOffset == offset then
+                        shifted = record.crackPosition
+                    else
+                        local p = points[v]
+                        shifted = {X=p.X+normal.X*offset, Y=p.Y+normal.Y*offset, Z=p.Z+normal.Z*offset}
+                        if record then record.crackOffset, record.crackPosition = offset, shifted end
+                    end
+                    positions[v] = shifted
+                end
+                local tangent = byNormal[normal]
+                if not tangent then
+                    tangent = Runtime.ProjectTangent(normal, axis)
+                    byNormal[normal] = tangent
+                end
+                local key = v*3+axis
+                local coord = uvCache[key]
+                if not coord then
+                    coord = Runtime.ProjectTexture(state.textureTile, points[v], axis)
+                    uvCache[key] = coord
+                end
+                vertices[count], outNormals[count] = shifted, normal
+                tangents[count], uv[count] = tangent, coord
+            end
+            cursor = cursor+1
+            indices[cursor] = index
+        end
+    end
+    job.nextTriangle = last+1
+    job.bReady = last == #group
+end
+
+function Runtime.SubmitCrackMesh(state, job, group)
+    local target, stage, section = job.target, job.stage, job.section
+    local component = target.crackComponent
+    if not UE.IsValid(component) then
+        component = Runtime.CreateChunkComponent(state, "Cracks_" .. target.chunkKey, true, state.cracks.componentClass)
+        target.crackComponent, target.crackGroups = component, nil
+    end
+    local material = state.cracks.materials[stage]
+    if not UE.IsValid(material) then material = job.ops.CreateCrackMaterial(state, stage) end
+    local live = target.crackGroups or {}
+    -- OE 移动端原地更新双 UV 段会触发 RuntimeMeshCore.h:362。先清段再建，段号与档位一一对应。
+    if live[stage] then Mesh.ClearSection(component, stage-1) end
+    live[stage] = nil
+    if UE.IsValid(material) then
+        component:CreateMeshSection_Blueprint(stage-1, section.vertices, section.indices, section.normals,
+            section.tangents, section.uv, section.uv, {}, false, false, false, 0)
+        component:SetMaterial(stage-1, material)
+        live[stage], target.crackGroups = group, live
+        if job.ops.monitor then job.submitted = job.submitted + #group end
+        if job.compareBatch then
+            job.added = job.added + section.added
+            job.regraded = job.regraded + section.regraded
+        end
+    end
+    -- 只复用数组容器，段内映射和统计不随它传给下一段。限制下一次清空的工作量。
+    if #group <= maxReusableCrackTriangles then
+        section.vertexMaps, section.added, section.regraded = nil, nil, nil
+        state.cracks.spareSection = section
+    end
+    job.section, job.nextTriangle, job.bReady = nil, nil, nil
+end
+
+function Runtime.StepCracks(state, job)
+    local target = job.target
+    if job.subdivision then
+        local subdivide = job.ops.SubdivideCrackChunk or Surface.StepCrackSubdivision
+        local geometry = subdivide(state.grid, job.subdivision)
+        if geometry then
+            job.geometry, target.geometry = geometry, geometry
+            target.bNeedsGrid, job.subdivision = false, nil
+            if job.ops.monitor then job.ops.monitor:AddCount("crack_subdivided_chunks", 1) end
+        end
+        return
+    end
+    if not job.bGrouped then
+        local step = job.ops.StepCrackGroups or Surface.StepCrackGroups
+        job.bGrouped = step(job)
+        return
+    end
+    while job.stage <= job.stageCount do
+        local stage = job.stage
+        local group = job.groups[stage]
+        local old = target.crackGroups and target.crackGroups[stage]
+        if job.bReady then
+            job.ops.SubmitCrackMesh(state, job, group)
+            job.stage = stage+1
+            return
+        elseif group and (job.section or not Runtime.SameCrackGroup(old, group)
+            or not UE.IsValid(target.crackComponent)) then
+            local first = job.nextTriangle or 1
+            job.ops.BuildCrackMesh(state, job, group)
+            if job.compareBatch then job.compareBatch(job, group, first, job.nextTriangle-1) end
+            return
+        elseif old and not group then
+            if UE.IsValid(target.crackComponent) then Mesh.ClearSection(target.crackComponent, stage-1) end
+            target.crackGroups[stage] = nil
+            job.stage = stage+1
+            return
+        end
+        job.stage = stage+1
+    end
+    job.geometry.crackMaximum = job.maximum
+    if target.crackGroups and not next(target.crackGroups) then target.crackGroups = nil end
+    return true
+end
+
+-- 与地形分帧互不等待。只统计实际执行片段，不将排队和跨帧等待算入裂纹耗时。
+function Runtime.AdvanceCracks(state)
+    if not Runtime.HasCrackWork(state) then return end
+    local cracks = state.cracks
+    local start = Runtime.WorkClock(state)
+    local deadline = start + cracks.budgetSeconds
+    repeat
+        local job = cracks.jobs[cracks.first]
+        local target, monitor = job.target, job.ops.monitor
+        local bDone, now
+        if target.crackVersion ~= job.version then
+            target.bCrackRescan = true
+            bDone = true
+        else
+            repeat
+                bDone = Runtime.StepCracks(state, job)
+                now = Runtime.WorkClock(state)
+            until bDone or now >= deadline
+            if monitor then monitor:Record("crack_overlay", now-start) end
+        end
+        if not bDone then return end
+        cracks.jobs[cracks.first] = nil
+        cracks.first = cracks.first + 1
+        Runtime.ReleaseCrackJob(job)
+        if cracks.first > cracks.last then
+            cracks.first, cracks.last = 1, 0
+            return
+        end
+        start = Runtime.WorkClock(state)
+    until start >= deadline
+end
+
+function Runtime.SubmitRenderedSections(state, target, geometry, crackOps, initialWound)
+    if state.cracks and target.bDisableCollision and not target.bNeedsGrid then
+        geometry.crackAttributes = {positions={}, uv={}, tangents={{},{},{}}}
+    end
     local sections = {}
     local faces, indices = geometry.faces, geometry.indices
-    local health = state.bDrawWounds and target.bDisableCollision and state.grid.vertexHealth
+    local health = state.bDrawWounds and not state.cracks and target.bDisableCollision and state.grid.vertexHealth
     local wounded = health and next(health) and {}
     for i = 1, #indices, 3 do
         local face = faces[indices[i] + 1]
@@ -286,29 +749,7 @@ function Runtime.SubmitRenderedSections(state, target, geometry)
             section.vertexMaps = {}
             sections[sectionIndex] = section
         end
-        local axis = geometry.projectionAxes and geometry.projectionAxes[i] or Runtime.ProjectionAxis(geometry, i, face)
-        local vertexMap = section.vertexMaps[axis]
-        if not vertexMap then
-            vertexMap = {}
-            section.vertexMaps[axis] = vertexMap
-        end
-        for j = i, i + 2 do
-            local vertex = geometry.indices[j] + 1
-            local index = vertexMap[vertex]
-            if index == nil then
-                index = #section.vertices
-                vertexMap[vertex] = index
-                local point = geometry.vertices[vertex]
-                section.vertices[index + 1] = point
-                local normal = geometry.normals[vertex]
-                section.normals[index + 1] = normal
-                if section.tangents then
-                    section.tangents[index + 1] = Runtime.ProjectTangent(normal, axis)
-                end
-                section.uv[index + 1] = Runtime.ProjectTexture(state.textureTile, point, axis)
-            end
-            section.indices[#section.indices + 1] = index
-        end
+        Runtime.AppendRenderTriangle(state, section, geometry, i, face)
     end
 
     local active = target.sections
@@ -326,17 +767,30 @@ function Runtime.SubmitRenderedSections(state, target, geometry)
             active[face] = nil
         end
     end
+    if target.bDisableCollision and (state.cracks or target.crackGroups) then
+        Runtime.QueueCracks(state, target, geometry, crackOps, initialWound)
+    end
 end
 
 -- 只细分首次受伤的平面显示网格，碰撞仍用原几何。
-function Runtime.SubmitWoundGeometry(state, chunk, render)
+function Runtime.SubmitWoundGeometry(state, chunk, render, crackOps)
     state.changedChunks[chunk.key] = chunk
+    if state.cracks then
+        if state.pendingInitialWounds[chunk.key] then
+            -- 初始区块已经受伤时先提交原底面，再分帧细分并按完整血量重算。
+            render.bCrackRescan = true
+            Runtime.SubmitRenderedSections(state, render, render.geometry, crackOps, chunk)
+        else
+            Runtime.QueueCracks(state, render, render.geometry, crackOps, chunk)
+        end
+        return
+    end
     if render.bNeedsGrid then
         local base, last = Grid.ChunkBounds(state.grid, chunk)
         render.geometry = Surface.BuildInitialChunk(state.grid, base, last, true)
         render.bNeedsGrid = false
     end
-    Runtime.SubmitRenderedSections(state, render, render.geometry)
+    Runtime.SubmitRenderedSections(state, render, render.geometry, crackOps)
 end
 
 -- 仅供本模块将完整边界提交成一个碰撞网格，按位置合并材质或法线分开的顶点。
@@ -361,10 +815,10 @@ function Runtime.SubmitCollision(target, geometry)
 end
 
 -- 仅供本模块使用。翻越校验需要双端共用同一个命中 Actor，区块网格仍由各端独立生成。
-function Runtime.CreateChunkComponent(state, key, bRenderOnly)
+function Runtime.CreateChunkComponent(state, key, bRenderOnly, componentClass)
     local name = (bRenderOnly and "SdfRender_" or "SdfChunk_") .. key
     local component = STExtraBlueprintFunctionLibrary.FindOrCreateComponent(
-        state.actor, state.componentClass, name, not bRenderOnly, true)
+        state.actor, componentClass or state.componentClass, name, not bRenderOnly, true)
     assert(UE.IsValid(component), "SDF mesh component unavailable: " .. name)
     local snap = EAttachmentRule.SnapToTarget
     local bAttached = component:K2_AttachToComponent(UGCActorComponentUtility.GetRootComponent(state.actor),
@@ -383,7 +837,7 @@ function Runtime.CreateChunkComponent(state, key, bRenderOnly)
     return component
 end
 
-function Runtime.Submit(state, chunk, geometry)
+function Runtime.Submit(state, chunk, geometry, crackOps)
     if state.grid.edited[chunk.key] then state.changedChunks[chunk.key] = chunk end
     local target = state.targets[chunk.key]
     if not target then
@@ -405,13 +859,15 @@ function Runtime.Submit(state, chunk, geometry)
             Mesh.Submit(target, geometry, nil)
         end
         if state.bDrawWounds then
+            target.render.chunkKey = chunk.key
             target.render.geometry = display
             target.render.bNeedsGrid = not state.grid.edited[chunk.key]
         end
-        if state.pendingInitialWounds and state.pendingInitialWounds[chunk.key] then
-            Runtime.SubmitWoundGeometry(state, chunk, target.render)
+        -- 若初始化前已经切开该区块，仍要先提交完整底面，不能只更新裂纹。
+        if target.render.bNeedsGrid and state.pendingInitialWounds and state.pendingInitialWounds[chunk.key] then
+            Runtime.SubmitWoundGeometry(state, chunk, target.render, crackOps)
         else
-            Runtime.SubmitRenderedSections(state, target.render, display)
+            Runtime.SubmitRenderedSections(state, target.render, display, crackOps)
         end
     elseif state.bRenderMeshes then
         Runtime.SubmitRenderedSections(state, target, display)
@@ -426,17 +882,17 @@ end
 
 -- 仅供本模块使用
 function Runtime.SubmitPendingChunk(state, chunk, profile)
-    profile = profile and profile.bSubmission and profile
+    local crackOps = profile and profile.crackOps
     local key = chunk.key
     if chunk.bVisualOnly then
         local target = state.targets[key]
         local render = target and target.render
-        if render then Runtime.SubmitWoundGeometry(state, chunk, render) end
+        if render then Runtime.SubmitWoundGeometry(state, chunk, render, crackOps) end
     else
-        Runtime.Submit(state, chunk, state.pendingGeometry[key])
+        Runtime.Submit(state, chunk, state.pendingGeometry[key], crackOps)
     end
     state.pendingChunks[key], state.pendingGeometry[key], state.collisionDirty[key] = nil, nil, nil
-    if profile then profile.chunks = profile.chunks+1 end
+    if profile and profile.bSubmission then profile.chunks = profile.chunks+1 end
 end
 
 function Runtime.FlushGeometry(state, profile)
@@ -519,16 +975,26 @@ function Runtime.IsOuterSurfaceHit(state, hitPoint, hitNormal)
     return false
 end
 
+-- 仅供本模块使用。合并同一批或同一帧的扣血格点。没有键的回滚要求全量刷新。
+function Runtime.MergeCrackKeys(pending, chunk)
+    if not pending.bVisualOnly or not pending.crackKeys then return end
+    if not chunk.crackKeys then
+        pending.crackKeys = nil
+        return
+    end
+    for key in pairs(chunk.crackKeys) do pending.crackKeys[key] = true end
+end
+
 -- 仅供本模块使用。构建待提交的区块几何或残血表面。
 function Runtime.BuildPendingChunk(state, chunk, changedRows, profile, job)
     profile = profile and profile.bSurface and profile
     if chunk.bVisualOnly then
-        if not state.pendingChunks[chunk.key] then
-            if state.targets[chunk.key] then
-                state.pendingChunks[chunk.key] = chunk
-            elseif state.pendingInitialWounds then
-                state.pendingInitialWounds[chunk.key] = true
-            end
+        if state.pendingChunks[chunk.key] then
+            Runtime.MergeCrackKeys(state.pendingChunks[chunk.key], chunk)
+        elseif state.targets[chunk.key] then
+            state.pendingChunks[chunk.key] = chunk
+        elseif state.pendingInitialWounds then
+            state.pendingInitialWounds[chunk.key] = true
         end
         return 0
     end
@@ -686,6 +1152,12 @@ function Runtime.ApplyGridEdit(state, operation, profile)
     local edit = Grid.SubtractBrush(state.grid, operation.shapes, operation.protection,
         operation.vertexDamage, operation.vertexMaxHealth, state.bDrawWounds, prediction and not prediction.bConfirmed,
         profile and profile.bSurface)
+    if Runtime.HasCrackWork(state) then
+        for _, chunk in ipairs(edit.chunks) do Runtime.InvalidateCracks(state, chunk) end
+        if edit.woundChunks then
+            for _, chunk in pairs(edit.woundChunks) do Runtime.InvalidateCracks(state, chunk) end
+        end
+    end
     if prediction and not prediction.bConfirmed then prediction.edit = edit end
     if not state.bIsServer and operation.hitId then
         state.fieldApplied = operation.hitId
@@ -742,7 +1214,9 @@ function Runtime.AppendDirty(edit, dirty, seen, changedRows)
     end
     if edit.woundChunks then
         for key, chunk in pairs(edit.woundChunks) do
-            if not seen[key] then
+            if seen[key] then
+                Runtime.MergeCrackKeys(seen[key], chunk)
+            else
                 seen[key] = chunk
                 dirty[#dirty + 1] = chunk
             end
@@ -863,6 +1337,8 @@ function Runtime.NewTiming(actor, source, options, existing)
         samples=0, damaged=0, protected=0, chunks=0, triangles=0, work=0, peak=0}
     -- 装备挥击开始时还不知道会命中哪块地形。
     if not options then return profile end
+    -- 地形重置会从头编号。绑定时记下代数，跨帧完成的裂纹沿用本次切削的轮次。
+    profile.generation = actor.SdfGeneration or 0
     profile.bHit = options.bHit
     profile.bSchedule = options.bSchedule
     profile.bSurface = options.bSurface or options.bZeroFallback or options.bFixed
@@ -885,6 +1361,26 @@ function Runtime.NewTiming(actor, source, options, existing)
         BuildPendingChunk=PerformanceMonitor.Bind(monitor,"extract",Runtime.BuildPendingChunk),
         SubmitPendingChunk=PerformanceMonitor.Bind(monitor,"submission",Runtime.SubmitPendingChunk)
     }
+    if options.bCracks then
+        -- 地形上报后裂纹仍可能跨帧，最后一个引用释放时才输出独立统计。
+        local overlay = PerformanceMonitor.New(actor,{
+            bEnabled=true,module="SdfCut",target=UGCObjectUtility.GetObjectName(actor),
+            metrics={crack_overlay=true,crack_subdivide=true,crack_group=true,crack_material=true,
+                crack_build=true,crack_submit=true,crack_match=options.bCrackDetails}
+        })
+        if overlay then
+            profile.crackOps = {
+                monitor=overlay, pending=0,
+                SubdivideCrackChunk=PerformanceMonitor.Bind(overlay,"crack_subdivide",Surface.StepCrackSubdivision),
+                StepCrackGroups=PerformanceMonitor.Bind(overlay,"crack_group",Surface.StepCrackGroups),
+                CreateCrackMaterial=PerformanceMonitor.Bind(overlay,"crack_material",Runtime.CreateCrackMaterial),
+                BuildCrackMesh=PerformanceMonitor.Bind(overlay,"crack_build",Runtime.BuildCrackMesh),
+                SubmitCrackMesh=PerformanceMonitor.Bind(overlay,"crack_submit",Runtime.SubmitCrackMesh),
+                -- Bind 在计时项禁用时会返回原函数，详细统计关闭时必须跳过整个比对。
+                CompareCrackBatch=options.bCrackDetails and PerformanceMonitor.Bind(overlay,"crack_match",Runtime.CompareCrackBatch),
+            }
+        end
+    end
     return profile
 end
 
@@ -908,8 +1404,9 @@ end
 function Runtime.ReportTiming(state, profile, frames)
     local finishedAt = profile.lastWorkAt or profile.clock()
     local values,monitor = profile.values,profile.monitor
+    local run = (profile.source or "unknown") .. "_g" .. profile.generation
     if monitor then
-        monitor.run,monitor.operation = profile.source,profile.lastSeq
+        monitor.run,monitor.operation = run,profile.lastSeq
         for _,name in ipairs({"sdf","extract","submission"}) do
             local stat = monitor.metrics[name]
             if stat and stat.count>0 then values[name] = stat.total/1000 end
@@ -920,6 +1417,12 @@ function Runtime.ReportTiming(state, profile, frames)
         end
         monitor:Destroy()
         profile.monitor,profile.operations = nil,nil
+    end
+    local ops = profile.crackOps
+    if ops then
+        ops.monitor.run, ops.monitor.operation = run, profile.lastSeq
+        ops.bClosed, profile.crackOps = true, nil
+        if ops.pending == 0 then ops.monitor:Destroy() end
     end
     if profile.bSurface then Runtime.ReportSurfaceTiming(state, profile) end
     if not profile.bOverall then return end
@@ -1392,10 +1895,17 @@ end
 
 -- 撤回与权威结果不一致的预测，再重建已经受其影响或尚未提交的区块。
 function Runtime.RestorePredictions(state, first)
-    local dirty, seen = {}, {}
+    local dirty, seen, wounds = {}, {}, {}
     local function remember(chunk)
+        if state.cracks then Runtime.InvalidateCracks(state, chunk) end
         local key = chunk.key
         if seen[key] then return end
+        -- 只回滚血量时保留已细分的表面，否则区域大面会丢失中间格点上的旧裂纹。
+        if chunk.bVisualOnly then
+            wounds[key] = {chunk[1],chunk[2],chunk[3],key=key,bVisualOnly=true}
+            return
+        end
+        wounds[key] = nil
         seen[key] = true
         dirty[#dirty + 1] = {chunk[1],chunk[2],chunk[3],key=key,bWasEdited=true}
         state.surfaceCache[key] = nil
@@ -1428,7 +1938,9 @@ function Runtime.RestorePredictions(state, first)
         if index > fieldApplied then state.predictions[index] = nil end
     end
     state.receivedPendingEdit = nil
-    if #dirty > 0 then return {chunks=dirty,changedRows={}} end
+    if #dirty > 0 or next(wounds) then
+        return {chunks=dirty,changedRows={},woundChunks=wounds}
+    end
 end
 
 -- 只缓存页内容，地形回放由常规更新处理。
@@ -1607,6 +2119,7 @@ end
 
 -- 保留原组件和保护区域，丢弃旧命中、预测和调度队列，只重交已改变的网格与碰撞。
 function Runtime.Reset(old)
+    Runtime.CancelCracks(old)
     Runtime.SetTimingEnabled(old, false)
     local state = Runtime.Create(old.actor)
     state.targets, state.collisionComponents = old.targets, old.collisionComponents
@@ -1628,8 +2141,13 @@ end
 
 function Runtime.Destroy(state)
     if not state then return end
+    Runtime.CancelCracks(state)
     Runtime.SetTimingEnabled(state, false)
     for _, target in pairs(state.targets) do
+        if target.render and UE.IsValid(target.render.crackComponent) then
+            target.render.crackComponent:K2_DestroyComponent(target.render.crackComponent)
+            target.render.crackComponent = nil
+        end
         if target.render and UE.IsValid(target.render.component) then
             target.render.component:K2_DestroyComponent(target.render.component)
             target.render.component = nil

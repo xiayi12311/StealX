@@ -193,6 +193,8 @@ end
 local function ClearSdfWork(self)
     if self.SdfHitTimer then UGCGameSystem.ClearTimer(self, self.SdfHitTimer) end
     if self.SdfWorkTimer then UGCGameSystem.ClearTimer(self, self.SdfWorkTimer) end
+    if self.SdfCrackTimer then UGCGameSystem.ClearTimer(self, self.SdfCrackTimer) end
+    self.SdfCrackTimer, self.SdfCrackTimerDelegate = nil, nil
     self.SdfHitTimer, self.SdfHitTimerDelegate, self.SdfHitQueue = nil, nil, nil
     self.SdfWorkTimer, self.SdfWorkTimerDelegate = nil, nil
 end
@@ -352,10 +354,22 @@ function BP_SdfTerrain:UpdateSdfTerrain()
             Runtime.LogSync(self, "client_rebuild_complete", previousApplied + 1, state.applied)
         end
     end
+    if state.cracks then self:WakeSdfCracks(state) end
     if bIsServer then
         self:PublishSdfChanges(state)
         if self.SdfRopeEntries then Rope.UpdateEntries(self) end
     end
+end
+
+-- 独立单次定时器，不在卡帧后补跑多份预算。队列排空时不再读钟或轮询。
+function BP_SdfTerrain:WakeSdfCracks(state)
+    if self.SdfCrackTimer or not Runtime.HasCrackWork(state) then return end
+    self.SdfCrackTimer, self.SdfCrackTimerDelegate = UGCGameSystem.SetTimer(self, function()
+        if self.SdfRuntime ~= state then return end
+        self.SdfCrackTimer, self.SdfCrackTimerDelegate = nil, nil
+        Runtime.AdvanceCracks(state)
+        self:WakeSdfCracks(state)
+    end, workFrameInterval, false)
 end
 
 function BP_SdfTerrain:WakeSdfWork(state)
@@ -369,6 +383,7 @@ function BP_SdfTerrain:WakeSdfWork(state)
         Runtime.AdvanceScheduledWork(state)
         self:PublishSdfChanges(state)
         self:WakeSdfWork(state)
+        if state.cracks then self:WakeSdfCracks(state) end
     end, workFrameInterval, false)
     if profile and profile.bSchedule then
         local counts = profile.counts
@@ -531,7 +546,12 @@ function BP_SdfTerrain:ResolveSdfSoil(state)
     -- 首次有效命中前仍可重查，区域外仅播放特效的命中不锁定回退值。
     if not row then return end
     if state.vertexMaxHealth then
-        state.vertexMaxHealth = Grid.PositiveInt(row.SoilHealth) or state.vertexMaxHealth
+        -- 仅 PIE 测试地块可指定实例血量，范围仍取区域表。
+        local bUseInstanceHealth = UGCGameSystem.IsDebug() and UGCGameSystem.GetPlatformInfo() == "PIE"
+            and self:ActorHasTag("SdfUseInstanceHealthPIE")
+        if not bUseInstanceHealth then
+            state.vertexMaxHealth = Grid.PositiveInt(row.SoilHealth) or state.vertexMaxHealth
+        end
     end
     local brush = row.SoilBrushMultiplier
     if Grid.IsFinite(brush) and brush > 0 then state.brushRadiusMultiplier = brush end

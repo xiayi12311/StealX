@@ -99,7 +99,12 @@ function Surface.PlaneVertex(field, geometry, face, i, j)
     local p = {}
     p[axis], p[u], p[v] = face % 2 == 0 and field.solidMax[axis] or field.solidMin[axis], i, j
     local x, y, z = Grid.Position(field, p[1], p[2], p[3])
-    return Surface.AppendVertex(field, geometry, x, y, z, faceNormals[face], face)
+    local vertex = Surface.AppendVertex(field, geometry, x, y, z, faceNormals[face], face)
+    if field.bTrackCracks then
+        geometry.healthKeys = geometry.healthKeys or {}
+        geometry.healthKeys[vertex] = Grid.VertexKey(field, p[1], p[2], p[3])
+    end
+    return vertex
 end
 
 -- 仅供本模块使用。原始大平面只在可挖区域边界切段，受伤后仍按格细分。
@@ -112,14 +117,58 @@ function Surface.NextPlaneEdge(i, last, axis, region, bSubdivide)
     return last
 end
 
+-- 仅供本模块使用。常规底面和裂纹分帧细分共用面边界、顶点顺序和绕序。
+function Surface.PlaneBounds(field, face, base, last)
+    local axis = math.ceil(face / 2)
+    local u, v = axis % 3 + 1, (axis + 1) % 3 + 1
+    local u0, v0 = math.max(base[u], field.solidMin[u]), math.max(base[v], field.solidMin[v])
+    local u1, v1 = math.min(last[u], field.solidMax[u]), math.min(last[v], field.solidMax[v])
+    return u0, v0, u1, v1, u, v
+end
+
+function Surface.AppendPlaneQuad(field, geometry, face, i, j, nextU, nextV)
+    local a = Surface.PlaneVertex(field, geometry, face, i, j)
+    local b = Surface.PlaneVertex(field, geometry, face, nextU, j)
+    local c = Surface.PlaneVertex(field, geometry, face, nextU, nextV)
+    local d = Surface.PlaneVertex(field, geometry, face, i, nextV)
+    if face % 2 ~= 0 then b, d = d, b end
+    Surface.AppendTriangle(geometry, a, b, c)
+    Surface.AppendTriangle(geometry, a, c, d)
+end
+
+-- 仅供本模块使用。跨面时重新计算行边界，避免重复扫描已完成的面。
+function Surface.NextCrackFace(field, work)
+    for face = (work.face or 0) + 1, 6 do
+        if Grid.FaceInChunk(field, face, work.base, work.last) then
+            work.face = face
+            work.u0, work.row, work.u1, work.v1 = Surface.PlaneBounds(field, face, work.base, work.last)
+            return true
+        end
+    end
+    return false
+end
+
+-- 每步只处理一个外露面的一行。中间结果归任务所有，全部完成才返回几何。
+function Surface.StepCrackSubdivision(field, work)
+    if not work.geometry then
+        work.geometry = Surface.NewGeometry()
+        work.base, work.last = Grid.ChunkBounds(field, work.chunk)
+        work.chunk = nil
+        if not Surface.NextCrackFace(field, work) then return work.geometry end
+    end
+    local j = work.row
+    for i = work.u0, work.u1 - 1 do
+        Surface.AppendPlaneQuad(field, work.geometry, work.face, i, j, i + 1, j + 1)
+    end
+    work.row = j + 1
+    if work.row >= work.v1 and not Surface.NextCrackFace(field, work) then return work.geometry end
+end
+
 function Surface.BuildInitialChunk(field, base, last, bSubdivide, digFaces)
     local geometry = Surface.NewGeometry()
     for face = 1, 6 do
         if Grid.FaceInChunk(field, face, base, last) then
-            local axis = math.ceil(face / 2)
-            local u, v = axis % 3 + 1, (axis + 1) % 3 + 1
-            local u0, v0 = math.max(base[u], field.solidMin[u]), math.max(base[v], field.solidMin[v])
-            local u1, v1 = math.min(last[u], field.solidMax[u]), math.min(last[v], field.solidMax[v])
+            local u0, v0, u1, v1, u, v = Surface.PlaneBounds(field, face, base, last)
             local region = digFaces and digFaces[face] and field.digRegion
             local j = v0
             while j < v1 do
@@ -127,13 +176,7 @@ function Surface.BuildInitialChunk(field, base, last, bSubdivide, digFaces)
                 local i = u0
                 while i < u1 do
                     local nextU = Surface.NextPlaneEdge(i, u1, u, region, bSubdivide)
-                    local a = Surface.PlaneVertex(field, geometry, face, i, j)
-                    local b = Surface.PlaneVertex(field, geometry, face, nextU, j)
-                    local c = Surface.PlaneVertex(field, geometry, face, nextU, nextV)
-                    local d = Surface.PlaneVertex(field, geometry, face, i, nextV)
-                    if face % 2 ~= 0 then b, d = d, b end
-                    Surface.AppendTriangle(geometry, a, b, c)
-                    Surface.AppendTriangle(geometry, a, c, d)
+                    Surface.AppendPlaneQuad(field, geometry, face, i, j, nextU, nextV)
                     i = nextU
                 end
                 j = nextV
@@ -265,6 +308,16 @@ function Surface.ResolveEdge(state, a, b, prepared)
         local invLength = 1 / math.sqrt(squared)
         vertex = Surface.AppendVertex(field, state.geometry, x, y, z,
             {X=nx * invLength, Y=ny * invLength, Z=nz * invLength})
+        if field.bTrackCracks then
+            -- 即使开启插值、交点更靠近空气端，也只引用仍存在的实心端格点。
+            local keys = state.geometry.healthKeys or {}
+            state.geometry.healthKeys = keys
+            if (prepared and prepared.sign > 0) or (not prepared and da <= 0) then
+                keys[vertex] = Grid.VertexKey(field, ax, ay, az)
+            else
+                keys[vertex] = Grid.VertexKey(field, bx, by, bz)
+            end
+        end
         if endpoint then
             state.endpoints[endpoint] = vertex
             local counts = state.counts
@@ -285,6 +338,8 @@ function Surface.FlatVertex(state, face, index)
         local p = state.geometry.vertices[index]
         vertex = Surface.AppendVertex(state.field, state.geometry, p.X, p.Y, p.Z, faceNormals[face], face)
         cache[index] = vertex
+        local healthKeys = state.geometry.healthKeys
+        if healthKeys then healthKeys[vertex] = healthKeys[index] end
         local keys = state.geometry.keys
         if keys then keys[vertex] = keys[index] + vertexKeyStride * face end
     end
@@ -397,13 +452,15 @@ end
 function Surface.BuildFixedCase(case, normalIds)
     local template = {bTemplate=true, edges={}, triangles={}}
     local function resolveEdge(state, a, b)
+        -- EmitTet 总是先给实心端，排序后再用边键无法区分实心与空气。
+        local solid = corners[a]
         if a > b then a, b = b, a end
         local key = (a - 1) * 8 + b
         local vertex = state.edges[key]
         if not vertex then
             local p, q = corners[a], corners[b]
             vertex = {X=(p[1]+q[1])*0.5, Y=(p[2]+q[2])*0.5, Z=(p[3]+q[3])*0.5,
-                a=cornerOffsets[a], b=cornerOffsets[b]}
+                a=cornerOffsets[a], b=cornerOffsets[b], solid=solid}
             state.edges[key] = vertex
         end
         return vertex
@@ -503,6 +560,13 @@ function Surface.FixedVertex(state, point, triangle)
         local x, y, z = Grid.Position(state.field, base[1] + cell[1] + point.X,
             base[2] + cell[2] + point.Y, base[3] + cell[3] + point.Z)
         vertex = Surface.AppendVertex(state.field, state.geometry, x, y, z, triangle.normal)
+        if state.field.bTrackCracks then
+            local solid = point.solid
+            local keys = state.geometry.healthKeys or {}
+            state.geometry.healthKeys = keys
+            keys[vertex] = Grid.VertexKey(state.field, base[1]+cell[1]+solid[1],
+                base[2]+cell[2]+solid[2], base[3]+cell[3]+solid[3])
+        end
         state.edges[key] = vertex
         if state.geometry.keys then state.geometry.keys[vertex] = key end
     end
@@ -740,6 +804,9 @@ function Surface.PlaneCellVertex(state, face, x, y, z)
         local normal = faceNormals[face]
         record = {key=edgeKeyCount + node + vertexKeyStride * face, position={X=wx,Y=wy,Z=wz},
             normal=normal, uv={X=wx/100,Y=wy/100}, face=face}
+        if field.bTrackCracks then
+            record.healthKey = Grid.VertexKey(field, base[1] + x, base[2] + y, base[3] + z)
+        end
         state.planeVertices[node] = record
     end
     return record
@@ -838,6 +905,7 @@ function Surface.RebuildCell(state, node, x, y, z, records, previous)
         if not record then
             record = {key=geometry.keys[vertex], position=geometry.vertices[vertex],
                 normal=geometry.normals[vertex], uv=geometry.uv[vertex], face=geometry.faces[vertex]}
+            if geometry.healthKeys then record.healthKey = geometry.healthKeys[vertex] end
             records[vertex] = record
         end
         cell[#cell + 1] = record
@@ -866,6 +934,13 @@ function Surface.AssembleChunkBatch(update)
                 geometry.normals[index + 1] = vertex.normal
                 geometry.uv[index + 1] = vertex.uv
                 geometry.faces[index + 1] = vertex.face or 0
+                if vertex.healthKey then
+                    geometry.healthKeys = geometry.healthKeys or {}
+                    geometry.healthKeys[index + 1] = vertex.healthKey
+                    -- 切面会重排顶点序号。只有沿用原格子的记录，才能复用其偏移位置。
+                    geometry.crackRecords = geometry.crackRecords or {}
+                    geometry.crackRecords[index + 1] = vertex
+                end
             end
             geometry.indices[#geometry.indices + 1] = index
         end
@@ -984,6 +1059,121 @@ function Surface.UpdateChunk(field, chunk, changedRows, cache, profile)
     local geometry
     repeat geometry = Surface.StepChunkUpdate(update) until geometry
     return geometry
+end
+
+-- 仅在客户端只扣血时按需建立反查表。整张表建完才发布，取消任务不会留下半张索引。
+local crackBatchSize = 64
+
+function Surface.IndexCrackBatch(job)
+    local geometry = job.geometry
+    local indices, keys = geometry.indices, geometry.healthKeys
+    local links = job.links or {}
+    local first = job.cursor or 1
+    local last = math.min(first + 3 * crackBatchSize - 1, #indices)
+    for i = first, last, 3 do
+        for j = i, i+2 do
+            local key = keys[indices[j]+1]
+            local list = links[key]
+            if not list then list = {}; links[key] = list end
+            if list[#list] ~= i then list[#list+1] = i end
+        end
+    end
+    if last == #indices then
+        geometry.crackLinks = links
+        job.cursor, job.links = nil, nil
+    else
+        job.cursor, job.links = last+1, links
+    end
+end
+
+function Surface.CollectCrackBatch(job)
+    local links, affected = job.geometry.crackLinks, job.affected
+    for _ = 1, crackBatchSize do
+        local key = next(job.changed, job.cursor)
+        job.cursor = key
+        if not key then
+            job.bCollected = true
+            return
+        end
+        local list = links[key]
+        if list then
+            for _, i in ipairs(list) do affected[i] = true end
+        end
+    end
+end
+
+-- 换面和回滚全量分组，普通扣血只计算受影响三角。游标是三角在索引数组中的首位。
+function Surface.ClassifyCrackBatch(job)
+    local geometry, health, maximum = job.geometry, job.health, job.maximum
+    local indices, faces, keys = geometry.indices, geometry.faces, geometry.healthKeys
+    local affected, groups, stages = job.affected, job.groups, job.stages
+    local i = job.cursor
+    for n = 1, crackBatchSize do
+        if affected then i = next(affected, i) else i = i and i+3 or 1 end
+        if not i or i > #indices then
+            job.bClassified, job.cursor = true, nil
+            return n-1
+        end
+        local a, b, c = indices[i]+1, indices[i+1]+1, indices[i+2]+1
+        local damage = 3 * maximum - (health[keys[a]] or maximum)
+            - (health[keys[b]] or maximum) - (health[keys[c]] or maximum)
+        if damage > 0 then
+            local stage = math.min(stages, math.ceil(damage * stages / (3 * maximum)))
+            if job.bSeparateInterior and faces[a] == 0 then stage = stage + stages end
+            local group = groups[stage]
+            if not group then group = {}; groups[stage] = group end
+            group[#group+1] = i
+        end
+    end
+    job.cursor = i
+    return crackBatchSize
+end
+
+-- 保留未命中部分，每次最多整理一档。按索引恢复顺序，以便跳过不变的材质段。
+function Surface.StepCrackGroups(job)
+    if job.changed and not job.bCollected then
+        if not job.geometry.crackLinks then
+            Surface.IndexCrackBatch(job)
+            return
+        end
+        job.affected = job.affected or {}
+        Surface.CollectCrackBatch(job)
+        if not job.bCollected then return end
+    end
+    if not job.bClassified then
+        local count = Surface.ClassifyCrackBatch(job)
+        -- 只记录实际读取三点血量的次数，合并旧档和建立索引不计入。
+        if job.evaluated then job.evaluated = job.evaluated + count end
+        if not job.bClassified then return end
+        if not job.affected then return true end
+    end
+    local stage = job.mergeStage or 1
+    while stage <= job.stageCount do
+        local old = job.previous and job.previous[stage]
+        local group = job.groups[stage]
+        if old then
+            local first = job.cursor or 1
+            local last = math.min(#old, first+crackBatchSize-1)
+            for i = first, last do
+                local index = old[i]
+                if not job.affected[index] then
+                    if not group then group = {}; job.groups[stage] = group end
+                    group[#group+1] = index
+                end
+            end
+            if last < #old then
+                job.cursor, job.mergeStage = last+1, stage
+                return
+            end
+        end
+        job.mergeStage, job.cursor = stage+1, nil
+        if group then
+            table.sort(group)
+            return stage == job.stageCount
+        end
+        stage = stage + 1
+    end
+    return true
 end
 
 return Surface
