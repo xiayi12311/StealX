@@ -18,9 +18,8 @@ BP_Area_Field.OriginalTreasureHoldCheckInterval = 0.2
 BP_Area_Field.LoseTargetGraceTime = StealXConfig.OriginalTreasure.LoseTargetGraceTime
 
 -- ⭐ 生命周期 ⭐
-function BP_Area_Field:ReceiveBeginPlay()
-    BP_Area_Field.SuperClass.ReceiveBeginPlay(self)
-
+-- 走基类钩子，不重写引擎生命周期：子类查父类导出索引会触发 class_export_index 缓存冲突
+function BP_Area_Field:OnAreaBeginPlay()
     if not UGCGameSystem.IsServer() then
         return
     end
@@ -41,7 +40,7 @@ function BP_Area_Field:ReceiveBeginPlay()
     self:StartOriginalTreasureHoldCheck()
 end
 
-function BP_Area_Field:ReceiveEndPlay()
+function BP_Area_Field:OnAreaEndPlay()
     self:StopOriginalTreasureHoldCheck()
 
     if UGCGameSystem.IsServer() then
@@ -55,8 +54,6 @@ function BP_Area_Field:ReceiveEndPlay()
         end
         self.GuardianArrowPlayers = nil
     end
-
-    BP_Area_Field.SuperClass.ReceiveEndPlay(self)
 end
 
 -- ⭐ 门卫 ⭐

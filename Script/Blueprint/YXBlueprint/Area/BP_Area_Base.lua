@@ -43,7 +43,7 @@ function BP_Area_Base:LogArea(Text)
 end
 
 -- ⭐ 生命周期 ⭐
--- 守卫：子类会显式调基类实现，框架也可能沿蓝图父链调一次，只跑一遍
+-- 守卫：框架沿蓝图父链可能调多次，只跑一遍；子类初始化走钩子，不重写引擎生命周期
 function BP_Area_Base:ReceiveBeginPlay()
     if self.bAreaBeginPlayDone then
         return
@@ -52,6 +52,7 @@ function BP_Area_Base:ReceiveBeginPlay()
 
     BP_Area_Base.SuperClass.ReceiveBeginPlay(self)
     self:InitAreaShared()
+    self:OnAreaBeginPlay()
 end
 
 function BP_Area_Base:ReceiveEndPlay()
@@ -60,8 +61,16 @@ function BP_Area_Base:ReceiveEndPlay()
     end
     self.bAreaEndPlayDone = true
 
+    self:OnAreaEndPlay()
     self:UnregisterArea()
     BP_Area_Base.SuperClass.ReceiveEndPlay(self)
+end
+
+-- 子类初始化钩子：子类不重写引擎生命周期，避免查父类导出索引触发缓存冲突
+function BP_Area_Base:OnAreaBeginPlay()
+end
+
+function BP_Area_Base:OnAreaEndPlay()
 end
 
 -- 共用初始化：注册表 + Box 重叠事件 + 启动自检

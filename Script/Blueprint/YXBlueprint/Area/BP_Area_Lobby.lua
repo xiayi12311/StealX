@@ -6,14 +6,6 @@ local Base = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
 BP_Area_Lobby = setmetatable({}, { __index = Base })
 BP_Area_Lobby.__index = Base
 
-function BP_Area_Lobby:ReceiveBeginPlay()
-    BP_Area_Lobby.SuperClass.ReceiveBeginPlay(self)
-end
-
-function BP_Area_Lobby:ReceiveEndPlay()
-    BP_Area_Lobby.SuperClass.ReceiveEndPlay(self)
-end
-
 -- 基类从重叠的玩家 Pawn 解析 PlayerKey，客户端不参与结算。
 function BP_Area_Lobby:OnPlayerEnter(PlayerKey)
     if not UGCGameSystem.IsServer() then return end

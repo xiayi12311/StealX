@@ -18,9 +18,11 @@ function BP_AreaGate:ReceiveBeginPlay()
     -- 组件可能晚于本 Actor 就绪，先按当前阶段初始化，等下一次广播纠正
     local Component = self:GetDayNightComponent()
     self:ApplyPhase(Component and Component:GetPhase() or "Day")
-    self.RefreshTimer = UGCTimerUtility.CreateLuaTimer(0.5, function()
-        if UE.IsValid(self) then self:RefreshCountdown() end
-    end, true)
+    if not UGCGameSystem.IsServer() then
+        self.RefreshTimer = UGCTimerUtility.CreateLuaTimer(0.5, function()
+            if UE.IsValid(self) then self:RefreshCountdown() end
+        end, true)
+    end
 end
 
 function BP_AreaGate:ReceiveEndPlay()
@@ -64,6 +66,7 @@ end
 
 -- 彻底天黑（夜晚前 2 秒混入结束）后才出现，从 10 数到 1；混入期间与白天隐藏
 function BP_AreaGate:RefreshCountdown()
+    if UGCGameSystem.IsServer() then return end
     local Text = ""
     local bShow = false
     if self.bNight then

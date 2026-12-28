@@ -289,10 +289,15 @@ function YX_DayNightComponent:SyncWeather()
     if not UE.IsValid(PC) then return end
     local Sequence = YX_Res.Get("Weather", "DayNight")
     if not UGCObjectUtility.IsObjectValid(Sequence) then return end
-    if not UGCObjectUtility.IsObjectValid(UGCWeatherSystem.GetCurrentWeatherSequence(PC)) then
-        UGCWeatherSystem.LoadWeatherSequence(PC, Sequence, 0)
+    -- 序列由服务端加载，客户端尚未收到时不重复加载，等下一次同步
+    if not UGCObjectUtility.IsObjectValid(UGCWeatherSystem.GetCurrentWeatherSequence(PC)) then return end
+    local Time = self:GetSequenceTime()
+    -- 公开包装只传三个参数，底层第四个 bReplicate 取不到默认值会报错；显式传 false 走本地校时
+    if UAEClosure_PlayerStaticFunction ~= nil then
+        UAEClosure_PlayerStaticFunction.SeekWeatherSequence(PC, Sequence, Time, false)
+    else
+        UGCWeatherSystem.SeekWeatherSequence(PC, Sequence, Time)
     end
-    UGCWeatherSystem.SeekWeatherSequence(PC, Sequence, self:GetSequenceTime())
 end
 
 function YX_DayNightComponent:OnClientTick()

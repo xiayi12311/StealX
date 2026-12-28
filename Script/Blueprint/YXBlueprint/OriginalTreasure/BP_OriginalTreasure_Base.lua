@@ -127,6 +127,7 @@ function BP_OriginalTreasure_Base:ReceiveBeginPlay()
             self:LoadConfig()
         end
         self:SetState(self.STATE_FREE)
+        UGCActorComponentUtility.SetActorTickEnabled(self, false)
     else
         -- 客户端：初始复制不一定会触发 OnRep，这里补一次网格与缩放（关卡里手摆的原始宝物靠这个）
         self:ApplyOriginalTreasureMesh()
@@ -138,7 +139,6 @@ function BP_OriginalTreasure_Base:ReceiveBeginPlay()
     end
 
     self.bProgressWidgetVisible = nil
-    UGCActorComponentUtility.SetActorTickEnabled(self, false)
     self:RefreshStatePresentation()
     self:TryRegisterTreasure()
 end
@@ -549,11 +549,15 @@ function BP_OriginalTreasure_Base:OnRep_AppraisalLocation()
     self:ApplyAppraisalLocation()
 end
 
+local IncubateOwnerMessage
+
 --- 客户端交互组件按同步的归属筛选可鉴定、可收取的宝物。
 --- 执行端：仅客户端
 function BP_OriginalTreasure_Base:OnRep_IncubateOwnerKey()
     if UGCGameSystem.IsServer() then return end
-    UGCGenericMessageSystem.BroadcastUserDefinedGlobalMessage("YX.OriginalTreasure.IncubateOwnerKeyChanged", self.IncubateOwnerKey, self)
+    IncubateOwnerMessage = IncubateOwnerMessage or UGCGenericMessageSystem.RegisterUserDefinedMessage("YX.OriginalTreasure.IncubateOwnerKeyChanged")
+    if not IncubateOwnerMessage then return end
+    UGCGenericMessageSystem.BroadcastUserDefinedGlobalMessage(IncubateOwnerMessage, self.IncubateOwnerKey, self)
 end
 
 --- 收到新计时数据后允许标牌立即复查距离。
@@ -1459,11 +1463,15 @@ BP_OriginalTreasure_Base.ShakeSeq = 0
 -- 完成鉴定进行中（仅服务端）：演出期间挡住重复点击，避免连点生成两个宝物
 BP_OriginalTreasure_Base.bShowcaseActive = false
 
+local ShowcaseMessage
+
 --- 根据展演标志更新本机交互状态。
 --- 执行端：仅客户端
 function BP_OriginalTreasure_Base:OnRep_bShowcaseActive()
     if UGCGameSystem.IsServer() then return end
-    UGCGenericMessageSystem.BroadcastUserDefinedGlobalMessage("YX.OriginalTreasure.ShowcaseChanged", self.bShowcaseActive, self)
+    ShowcaseMessage = ShowcaseMessage or UGCGenericMessageSystem.RegisterUserDefinedMessage("YX.OriginalTreasure.ShowcaseChanged")
+    if not ShowcaseMessage then return end
+    UGCGenericMessageSystem.BroadcastUserDefinedGlobalMessage(ShowcaseMessage, self.bShowcaseActive, self)
 end
 
 -- 展演相机：把鉴定者视角切到原始宝物上自带的 Camera 组件（原始宝物 Actor 作为 ViewTarget），线性切换时长（秒）
