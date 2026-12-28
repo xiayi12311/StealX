@@ -1,8 +1,17 @@
 UGCGameData = {}
 local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
+
+UGCGameData.TreasurePageTimeout = 3  -- 连续多久没有收到新分页后允许重新请求（秒），背包和商店共用。
+
+UGCGameData.TreasureRegistryRetry = 0.2  -- 原始宝物、成品和展台等待对局管理对象就绪的重试间隔（秒）。
+
 local RunningMachinesByLevel = {}
 
 -- ID 是行编号，训练收益和外观统一按 Level 取同一行。
+--- 按等级查找跑步机配置。
+--- 执行端：双端可用
+---@param Level number|nil 跑步机等级，省略时使用初始等级
+---@return table|nil 对应等级的配置行
 function UGCGameData.GetRunningMachineConfig(Level)
     if not next(RunningMachinesByLevel) then
         local Path = "Asset/Data/Table/YX_RunningMachineTable.YX_RunningMachineTable"
@@ -24,18 +33,32 @@ local TreasureIndexes = {}
 -- 鉴定进度按常速秒计。只折算当前夜晚剩余的时间，天亮后自动按常速推进。
 local NightAppraisalRate = StealXConfig.OriginalTreasure.NightAppraisalRate
 
+--- 换算含夜间加速的实际鉴定时长。
+--- 执行端：双端可用
+---@param Work number 按常速计算的鉴定工作量（秒）
+---@param NightSeconds number 可享受夜间加速的时间（秒）
+---@return number 实际耗时（秒）
 function UGCGameData.AppraisalDuration(Work, NightSeconds)
     local FastSeconds = math.min(Work / NightAppraisalRate, NightSeconds)
     return Work - FastSeconds * (NightAppraisalRate - 1)
 end
 
 -- 用实际截止时间反推剩余常速秒数，供读档和标牌共用。
+--- 将剩余时间折算为常速鉴定工作量。
+--- 执行端：双端可用
+---@param FinishAt number 预计完成时间戳（秒）
+---@param NightEnd number 夜间结束时间戳（秒）
+---@param Now number 当前时间（秒）
+---@return number 按常速计算的剩余秒数
 function UGCGameData.AppraisalWork(FinishAt, NightEnd, Now)
     local Seconds = math.max(0, FinishAt - Now)
     local FastSeconds = math.min(Seconds, math.max(0, (NightEnd or 0) - Now))
     return Seconds + FastSeconds * (NightAppraisalRate - 1)
 end
 
+--- 查询当前夜间剩余时间。
+--- 执行端：仅服务端
+---@return number 剩余秒数，白天为 0
 function UGCGameData.AppraisalNightSeconds()
     if not UGCGameSystem.IsServer() then return 0 end
     local State = UGCGameSystem.GetGameState()
@@ -55,6 +78,9 @@ local TraitLimit = StealXConfig.Treasure.TraitLimit
 local TraitSets = { [0] = { Prefix = "", Ratio = 1, Rows = {} } }
 
 -- MaterialID 用于配表和 GM，Key 写入存档，不能随表的行顺序变化。
+--- 加载并缓存天然词条。
+--- 执行端：双端可用
+---@return table|nil 词条配置集合
 function UGCGameData.LoadTreasureTraits()
     if Traits then return Traits end
     local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(UGCGameData.MaterialTransitionTablePath))
@@ -80,6 +106,10 @@ function UGCGameData.LoadTreasureTraits()
     return Traits
 end
 
+--- 按编号查找天然词条。
+--- 执行端：双端可用
+---@param ID number 天然词条编号
+---@return table|nil 词条配置行
 function UGCGameData.GetTreasureTrait(ID)
     if not ID or ID == 0 then return end
     local ByID = UGCGameData.LoadTreasureTraits()
@@ -87,6 +117,12 @@ function UGCGameData.GetTreasureTrait(ID)
 end
 
 -- TableDataStruct 可能省略字段末尾的 _1。仅基础色必填，其他贴图留空时沿用材质模板。
+--- 读取词条材质贴图。
+--- 执行端：仅客户端
+---@param Row table 对应的数据表配置行
+---@return UTexture|nil 基础颜色贴图
+---@return UTexture|nil 法线贴图
+---@return UTexture|nil RMA 贴图
 function UGCGameData.GetTraitTextures(Row)
     if UGCGameSystem.IsServer() then return end
     if not Row then return end
@@ -98,6 +134,10 @@ function UGCGameData.GetTraitTextures(Row)
 end
 
 -- 使用随表加载的材质对象。未加载的软引用在 TableDataStruct 中会读成 nil。
+--- 获取词条指定的材质。
+--- 执行端：仅客户端
+---@param Row table 对应的数据表配置行
+---@return UMaterialInterface|nil 直接引用的材质
 function UGCGameData.GetDirectMaterial(Row)
     if UGCGameSystem.IsServer() then return end
     local Material = Row and Row.Material
@@ -105,6 +145,11 @@ function UGCGameData.GetDirectMaterial(Row)
 end
 
 -- 直接材质与溶解共用天然词条的优先级，MaterialID 大者优先。
+--- 解析词条使用的材质。
+--- 执行端：仅客户端
+---@param Mask number 天然词条位掩码
+---@return number|nil 材质编号，0 表示默认
+---@return UMaterialInterface|nil 直接使用的材质
 function UGCGameData.GetTraitMaterial(Mask)
     if UGCGameSystem.IsServer() then return end
     if not Mask or Mask == 0 or not UGCGameData.LoadTreasureTraits() then return 0 end
@@ -120,6 +165,9 @@ function UGCGameData.GetTraitMaterial(Mask)
 end
 
 -- 只在新生成原始宝物时抽取。超额时随机淘汰，避免表中排在前面的词条优先。
+--- 随机生成天然词条组合。
+--- 执行端：仅服务端
+---@return number|nil 天然词条位掩码
 function UGCGameData.RollTreasureTraits()
     if not UGCGameSystem.IsServer() then return end
     if not UGCGameData.LoadTreasureTraits() then return 0 end
@@ -140,6 +188,10 @@ function UGCGameData.RollTreasureTraits()
 end
 
 -- 同一组合共用名称和收益。旋转和彩虹独立于溶解叠加层。
+--- 读取或合并天然词条效果。
+--- 执行端：双端可用
+---@param Mask number 天然词条位掩码
+---@return table|nil 组合后的词条数据
 function UGCGameData.GetTreasureTraits(Mask)
     Mask = Mask or 0
     if TraitSets[Mask] then return TraitSets[Mask] end
@@ -173,6 +225,9 @@ local MutationIndex
 local MutationSets = { [0] = { Rows = {}, Prefix = "", Ratio = 1 } }
 local MutationLimit = StealXConfig.Treasure.MutationLimit
 
+--- 建立后天变异索引。
+--- 执行端：双端可用
+---@return table|nil 变异配置索引
 function UGCGameData.GetMutationIndex()
     if MutationIndex then return MutationIndex end
     local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(MutationTablePath))
@@ -201,6 +256,10 @@ function UGCGameData.GetMutationIndex()
     return Index
 end
 
+--- 合并后天变异效果。
+--- 执行端：双端可用
+---@param Mask number 后天变异位掩码
+---@return table|nil 组合后的变异数据
 function UGCGameData.GetMutations(Mask)
     Mask = Mask or 0
     if MutationSets[Mask] then return MutationSets[Mask] end
@@ -223,6 +282,12 @@ function UGCGameData.GetMutations(Mask)
     return Result
 end
 
+--- 计算新增变异后的组合。
+--- 执行端：双端可用
+---@param Mask number 后天变异位掩码
+---@param Row table 对应的数据表配置行
+---@return number|nil 更新后的位掩码
+---@return string|nil 拒绝变异的原因
 function UGCGameData.NextMutationMask(Mask, Row)
     local Current = UGCGameData.GetMutations(Mask)
     if not Current or not Row then return nil, "变异数据无效" end
@@ -231,12 +296,24 @@ function UGCGameData.NextMutationMask(Mask, Row)
     return Mask + Row.Key
 end
 
+--- 拼接宝物展示名称。
+--- 执行端：双端可用
+---@param Config table 宝物配置行
+---@param Data table 宝物数据条目
+---@return string 含词条和变异前缀的名称
 function UGCGameData.TreasureDisplayName(Config, Data)
     local Set = UGCGameData.GetTreasureTraits(Data.TraitMask)
     local Mutations = UGCGameData.GetMutations(Data.MutationMask)
     return (Mutations and Mutations.Prefix or "") .. (Set and Set.Prefix or "") .. tostring(Config.Name)
 end
 
+--- 计算宝物每秒收益。
+--- 执行端：双端可用
+---@param Config table 宝物配置行
+---@param Scale number 宝物尺寸倍率
+---@param Mask number 天然词条位掩码
+---@param MutationMask number 后天变异位掩码
+---@return string 向上取整的收益（金币/秒）
 function UGCGameData.TreasureIncome(Config, Scale, Mask, MutationMask)
     local Set = UGCGameData.GetTreasureTraits(Mask)
     local Mutations = UGCGameData.GetMutations(MutationMask)
@@ -260,10 +337,19 @@ end
 
 UGCGameData.FormatTreasureIncome = UGCGameData.FormatCoins
 
+--- 编码隐藏款和天然词条。
+--- 执行端：双端可用
+---@param Item table 宝物数据条目
+---@return number 宝物变体编码
 function UGCGameData.TreasureVariant(Item)
     return Item.Hidden + (Item.TraitMask or 0)
 end
 
+--- 拆解宝物变体编码。
+--- 执行端：双端可用
+---@param Value number 宝物变体编码
+---@return number|nil 隐藏款标志
+---@return number|nil 天然词条位掩码
 function UGCGameData.DecodeTreasureVariant(Value)
     Value = tonumber(Value)
     if not Value or Value < 0 or Value % 1 ~= 0 then return end
@@ -281,6 +367,10 @@ UGCGameData.TreasureBagCapacity = StealXConfig.Treasure.TreasureBagCapacity
 UGCGameData.OriginalTreasureBagCapacity = StealXConfig.Treasure.OriginalTreasureBagCapacity
 
 -- 兼容编辑器复制引用、完整路径及工程相对路径。
+--- 整理宝物资源路径。
+--- 执行端：双端可用
+---@param Path string|userdata 资源路径或资源引用
+---@return string|nil 有效的资源路径
 function UGCGameData.TreasureAssetPath(Path)
     if Path == nil then
         return nil
@@ -307,6 +397,11 @@ function UGCGameData.TreasureAssetPath(Path)
 end
 
 -- 兼容数据表返回的 Lua 数组和引擎 TArray，读取可选项时不越界。
+--- 按下标读取资源数组。
+--- 执行端：双端可用
+---@param Values table|userdata 资源数组
+---@param Index number 数组下标，从 1 开始
+---@return any 指定位置的元素，无效时为 nil
 function UGCGameData.TreasureArrayItem(Values, Index)
     if not Values then return nil end
     if Values.Num and Values.Get then
@@ -316,18 +411,32 @@ function UGCGameData.TreasureArrayItem(Values, Index)
     return Values[Index]
 end
 
+--- 判断是否配置隐藏款资源。
+--- 执行端：双端可用
+---@param Config table 宝物配置行
+---@return boolean 是否配置隐藏款资源
 function UGCGameData.HasHiddenTreasure(Config)
     local Paths = Config and Config.TexturePath
     return UGCGameData.TreasureAssetPath(UGCGameData.TreasureArrayItem(Paths, 3)) ~= nil
 end
 
 -- 材质与图标共用同一套下标。
+--- 确定宝物外观下标。
+--- 执行端：双端可用
+---@param Config table 宝物配置行
+---@param bOriginalTreasure boolean 是否为原始宝物
+---@param Hidden number 隐藏款标志，1 表示隐藏款
+---@return number 原始、成品或隐藏款的资源序号
 function UGCGameData.TreasureAppearanceIndex(Config, bOriginalTreasure, Hidden)
     if bOriginalTreasure then return 1 end
     if tonumber(Hidden) == 1 and UGCGameData.HasHiddenTreasure(Config) then return 3 end
     return 2
 end
 
+--- 加载宝物资源。
+--- 执行端：双端可用
+---@param Path string|userdata 资源路径或资源引用
+---@return UObject|nil 加载到的资源
 function UGCGameData.LoadTreasureAsset(Path)
     if not Path then return end
     local Asset = TreasureAssets[Path]
@@ -343,6 +452,11 @@ function UGCGameData.LoadTreasureAsset(Path)
 end
 
 -- 原始宝物用第 1 个模型。鉴定后普通款和隐藏款共用第 2 个模型，未配置则沿用第 1 个。
+--- 查找宝物模型路径。
+--- 执行端：双端可用
+---@param Config table 宝物配置行
+---@param bOriginalTreasure boolean 是否为原始宝物
+---@return string|nil 模型资源路径
 function UGCGameData.GetTreasureMeshPath(Config, bOriginalTreasure)
     local Paths = Config.MeshPath
     if not bOriginalTreasure then
@@ -352,6 +466,13 @@ function UGCGameData.GetTreasureMeshPath(Config, bOriginalTreasure)
     return UGCGameData.TreasureAssetPath(UGCGameData.TreasureArrayItem(Paths, 1))
 end
 
+--- 应用宝物模型和外观。
+--- 执行端：双端可用
+---@param Component UStaticMeshComponent 应用外观的网格组件
+---@param Config table 宝物配置行
+---@param bOriginalTreasure boolean 是否为原始宝物
+---@param Hidden number 隐藏款标志，1 表示隐藏款
+---@return UStaticMesh|nil 应用的模型资源
 function UGCGameData.ApplyTreasureAppearance(Component, Config, bOriginalTreasure, Hidden)
     if not Component or not Config then return end
     local Path = UGCGameData.GetTreasureMeshPath(Config, bOriginalTreasure)
@@ -370,6 +491,10 @@ function UGCGameData.ApplyTreasureAppearance(Component, Config, bOriginalTreasur
 end
 
 -- 展台蓝图的 TableID 为 int32。0 留给未陈列或未编号的宝物。
+--- 读取展台编号。
+--- 执行端：双端可用
+---@param Stand AActor 领地展台实例
+---@return number 展台编号，无效时为 0
 function UGCGameData.GetDisplayTableID(Stand)
     local ID = tonumber(Stand.TableID)
     if ID and ID > 0 and ID % 1 == 0 then return ID end
@@ -377,6 +502,10 @@ function UGCGameData.GetDisplayTableID(Stand)
 end
 
 -- 未编号展台没有可存档的 ID，本局以宝物实际摆放状态为准。
+--- 判断成品是否占用背包槽位。
+--- 执行端：仅服务端
+---@param Item table 宝物数据条目
+---@return boolean 成品是否占用背包槽位
 function UGCGameData.OccupiesTreasureBagSlot(Item)
     if not UGCGameSystem.IsServer() then return false end
     if not Item or Item.TableID ~= 0 then return false end
@@ -394,6 +523,8 @@ local BendProgress, SlowExponent = LoadCurve.BendProgress, LoadCurve.SlowExponen
 local LogSpan = math.log(MaxSize / BendSize)
 
 -- 区域显示和宝物负重共用区域 ID 索引。旧表尚无减速列，缺列、空值和越界值均用默认上限。
+--- 获取区域配置索引。
+---@return table|nil 区域索引
 function UGCGameData.GetAreaIndex()
     if AreaIndex then return AreaIndex end
     local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(UGCGameData.AreaTablePath))
@@ -423,6 +554,9 @@ local GuardianDefaults = {
     GuardianCarrySpeedRatio = 0.75, GuardianReturnSpeedRatio = 0.75,
 }
 
+--- 查询区域门卫配置。
+---@param AreaID number 宝物生成区域编号
+---@return table 区域配置或默认配置
 function UGCGameData.GetGuardianConfig(AreaID)
     local Index = UGCGameData.GetAreaIndex()
     if not Index or not Index.ByID[AreaID] then return GuardianDefaults end
@@ -441,6 +575,10 @@ function UGCGameData.GetGuardianConfig(AreaID)
     return Config
 end
 
+--- 按表路径获取宝物索引。
+--- 执行端：双端可用
+---@param Path string 资源路径
+---@return table|nil 宝物配置索引
 function UGCGameData.GetTreasureIndex(Path)
     if TreasureIndexes[Path] then return TreasureIndexes[Path] end
 
@@ -471,15 +609,22 @@ function UGCGameData.GetTreasureIndex(Path)
     return Index
 end
 
+--- 查找宝物品质对应的访客配置。
+---@param TypeID number 宝物类型编号
+---@return table|nil 访客配置行
 function UGCGameData.GetVisitorConfig(TypeID)
     TypeID = tonumber(TypeID)
     if not TypeID or TypeID <= 0 then return end
     local Index = UGCGameData.GetTreasureIndex(UGCGameData.TreasureTablePath)
     local Row = Index and Index.ByType[TypeID]
-    return Row and YX_StealXConfig.VisitorByQuality[tonumber(Row.Quality)]
+    return Row and StealXConfig.VisitorByQuality[tonumber(Row.Quality)]
 end
 
 -- 体型表只决定掉落时的随机缩放，不参与持宝减速。
+--- 获取宝物尺寸抽取池。
+--- 执行端：仅服务端
+---@param Path string 资源路径
+---@return table|nil 尺寸权重池
 function UGCGameData.GetTreasureSizePool(Path)
     if not UGCGameSystem.IsServer() then return end
     if SizePools[Path] then return SizePools[Path] end
@@ -503,6 +648,10 @@ function UGCGameData.GetTreasureSizePool(Path)
 end
 
 -- 只在持有或换抱时计算。按宝物来源区域取上限，跨区不改变已持有宝物的负重。
+--- 计算抱持宝物的移动倍率。
+---@param AreaID number 宝物生成区域编号
+---@param Scale number 宝物尺寸倍率
+---@return number|nil 相对正常移速的倍率
 function UGCGameData.GetTreasureSpeedMultiplier(AreaID, Scale)
     if not UGCGameSystem.IsServer() then return end
     local Size = tonumber(Scale) or SmallSize
@@ -523,6 +672,9 @@ function UGCGameData.GetTreasureSpeedMultiplier(AreaID, Scale)
 end
 
 --- 按累计权重查找第一个上限大于随机值的档位，随机值取到上界时选最后一档。
+--- 执行端：仅服务端
+---@param Pool table 宝物加权抽取池
+---@return table|nil 抽中的配置条目
 function UGCGameData.PickTreasureEntry(Pool)
     if not UGCGameSystem.IsServer() then return end
     if not Pool or #Pool == 0 then return end
@@ -540,6 +692,12 @@ function UGCGameData.PickTreasureEntry(Pool)
 end
 
 -- 野外生成与 GM 发放共用同一次款式、尺寸档和档内缩放抽取。
+--- 随机生成宝物尺寸和款式。
+--- 执行端：仅服务端
+---@param Config table 宝物配置行
+---@param SizePath string|nil 尺寸配置表路径，省略时使用默认表
+---@return number|nil 模型缩放倍数
+---@return number|nil 隐藏款标志
 function UGCGameData.RollTreasureAttributes(Config, SizePath)
     if not UGCGameSystem.IsServer() then return end
     local Hidden = UGCGameData.HasHiddenTreasure(Config) and UGCMathUtility.RandomFloat() < StealXConfig.Treasure.HiddenChance and 1 or 0
@@ -552,6 +710,11 @@ function UGCGameData.RollTreasureAttributes(Config, SizePath)
     return Range.Min + (Range.Max - Range.Min) * UGCMathUtility.RandomFloat(), Hidden
 end
 
+--- 计算宝物售价。
+--- 执行端：双端可用
+---@param Config table 宝物配置行
+---@param bOriginal boolean 是否为原始宝物
+---@return string|nil 出售所得金币数
 function UGCGameData.GetTreasureSalePrice(Config, bOriginal)
     local Income = Config and BigNumber.ParseConfig(Config.CoinsPerSecond)
     local Rates = StealXConfig.Treasure

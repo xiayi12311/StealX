@@ -1,8 +1,7 @@
 ---@class YXFloatTextComponent_C:ActorComponent
 --Edit Below--
 local YXFloatTextComponent = {}
-local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
-local FloatTextZOrder = StealXConfig.FloatText.ZOrder
+local FloatTextZOrder = 1000  -- 飘字加入视口的层级（整数，无单位），数值越大越靠前。
 
 -- 飘字 Widget 资源路径
 YXFloatTextComponent.WidgetClassPath = 'Asset/UI/BPWidget_FloatText.BPWidget_FloatText_C'
@@ -15,15 +14,16 @@ YXFloatTextComponent.WidgetClassPath = 'Asset/UI/BPWidget_FloatText.BPWidget_Flo
 --      │  AboveHeadOffset
 --      ▼
 --   飘字锚点（V 形的顶点）
-YXFloatTextComponent.HeadHeight = StealXConfig.FloatText.HeadHeight
-YXFloatTextComponent.AboveHeadOffset = StealXConfig.FloatText.AboveHeadOffset
+YXFloatTextComponent.HeadHeight = 50
+YXFloatTextComponent.AboveHeadOffset = 0  -- 在基础高度上追加的偏移（厘米），正值向上。
 
 -- V 形扩散的横向展开量（屏幕像素）：每条飘字终点相对角色的横向偏移
-YXFloatTextComponent.SpreadSpacing = StealXConfig.FloatText.SpreadSpacing
+YXFloatTextComponent.SpreadSpacing = 45
 -- 同屏最大飘字数量（超出时强制结束最早的一条）
-YXFloatTextComponent.MaxVisibleCount = math.max(1, math.min(StealXConfig.FloatText.MaxVisibleCount, #StealXConfig.FloatText.SlotOffsetRanks))
+local MaxVisibleCount = 6
 -- 扩散槽位序列（乘 SpreadSpacing；正数向右、负数向左、0 为垂直向上），长度需 >= MaxVisibleCount
-YXFloatTextComponent.SlotOffsetRanks = StealXConfig.FloatText.SlotOffsetRanks
+YXFloatTextComponent.SlotOffsetRanks = { 0, 1, -1, 2, -2, 3 }
+YXFloatTextComponent.MaxVisibleCount = math.max(1, math.min(MaxVisibleCount, #YXFloatTextComponent.SlotOffsetRanks))
 
 --- 引擎回调：初始化飘字列表与槽位表，并把自身登记到 Owner 上（PC.YXFloatTextComponent）
 --- 执行端：双端可用（DS 上不创建 Widget，仅客户端真正有表现）
@@ -57,6 +57,13 @@ function YXFloatTextComponent:ReceiveEndPlay()
 end
 
 -- 独立锚点不占用玩家速度飘字的扩散槽位，关闭后丢弃迟到的异步回调。
+--- 在目标上方显示飘字。
+---@param Actor AActor 飘字跟随目标
+---@param Height number 相对目标的高度（厘米）
+---@param Text string 飘字内容
+---@param Color FLinearColor|nil 飘字颜色
+---@param TextScale number|nil 飘字缩放倍数
+---@return table|nil 飘字控制句柄，可调用 Close 关闭或 Replay 重播
 function YXFloatTextComponent:ShowFloatTextAt(Actor, Height, Text, Color, TextScale)
     if UGCGameSystem.IsServer() then return end
     local Labels = self.AnchorLabels
@@ -64,6 +71,7 @@ function YXFloatTextComponent:ShowFloatTextAt(Actor, Height, Text, Color, TextSc
 
     local Label = { bLoading = true }
     Labels[Label] = true
+    --- 关闭当前飘字。
     function Label.Close()
         if UGCGameSystem.IsServer() or not Labels[Label] then return end
         Labels[Label] = nil
@@ -72,10 +80,14 @@ function YXFloatTextComponent:ShowFloatTextAt(Actor, Height, Text, Color, TextSc
         end
         Label.Widget = nil
     end
+    --- 隐藏指定控件。
+    ---@param Widget UUserWidget 飘字控件实例
     function Label.Hide(Widget)
         if UGCGameSystem.IsServer() or not UE.IsValid(Widget) then return end
         Widget:SetVisibility(ESlateVisibility.Collapsed)
     end
+    --- 重新播放飘字。
+    ---@return boolean 是否成功重播
     function Label.Replay()
         if UGCGameSystem.IsServer() or not Labels[Label] then return false end
         if Label.bLoading then return true end
@@ -157,7 +169,7 @@ end
 
 --- 获取锚点 Actor：Owner 是 PlayerController 时返回其 Pawn，否则返回 Owner 本身
 --- 执行端：仅客户端（飘字链路内部调用）
----@return AActor|nil 锚点 Actor，取不到返回 nil
+---@return AActor|nil 角色或组件所属对象
 function YXFloatTextComponent:GetAnchorActor()
     local Owner = self:GetOwner()
     if Owner == nil then
@@ -169,7 +181,7 @@ end
 
 --- 找一个未被占用的横向错开槽位（1 ~ MaxVisibleCount）
 --- 执行端：仅客户端
----@return number 槽位序号
+---@return number 可用的位置序号
 function YXFloatTextComponent:GetFreeSlotIndex()
     if self.WidgetSlots == nil then
         return 1

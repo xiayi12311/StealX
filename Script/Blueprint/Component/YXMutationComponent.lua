@@ -1,14 +1,34 @@
 ---@class YXMutationComponent_C:ActorComponent
 --Edit Below--
 local YXMutationComponent = {}
-local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 -- 雷劫的闪电束从挂点向下发射，单独抬高源点，环身光效仍用表内偏移。
 local LightningPath = "/Game/Arts_Effect/ParticleSystems/Share/P_lightning_01.P_lightning_01"
-local Motion = StealXConfig.Mutation
+local Motion = {
+    RainbowCenter = 1,                 -- 变异彩虹的颜色通道中心强度（无单位），与天然彩虹独立。
+    RainbowAmplitude = 1,              -- 变异彩虹的通道摆幅（无单位），0 表示固定颜色。
+    LightningSourceLift = 2048,         -- 雷劫闪电束发射源额外抬高的距离（厘米）。环身特效仍按变异表的偏移摆放。
+    -- 环绕龙形挂件的材质染色（RGBA，无单位）。RGB 可超过 1 增强亮度。
+    DecorationTint = { R = 2.5, G = 1.25, B = 0.18, A = 1 },
+    MotionInterval = 0.05,              -- 悬浮、环绕和动态变色的刷新间隔（秒）。越小越平滑，刷新开销越高。
+    ExtraEmitterThreshold = 3,          -- 追加次要粒子特效时的数量阈值（个，非负整数）。达到后停止追加，不裁剪主特效。
+    MotionSpeed = 2,                    -- 变异动画的基础相位速度（弧度/秒）。影响悬浮、环绕和动态颜色，正值越大变化越快。
+    FloatHeight = 8,                    -- 悬浮中心相对模型初始高度的偏移（厘米），正值抬高。
+    FloatAmplitude = 7,                 -- 模型向上或向下偏离悬浮中心的最大距离（厘米），全程高差为此值的两倍。
+    OrbitRadius = 28,                   -- 环绕挂件或粒子与中心的水平距离（厘米）。调大可扩大环绕圈。
+    OrbitAmplitude = 8,                 -- 环绕时相对变异表设定高度的上下摆幅（厘米），0 表示保持固定高度。
+    OrbitFrequency = 2,                 -- 环绕时上下摆动的频率倍率（倍）。2 表示绕一圈上下摆动两次。
+    PulseRed = 1.6,                     -- 脉冲材质红色通道的中心强度（无单位），可大于 1。
+    PulseAmplitude = 0.4,               -- 红色通道偏离中心强度的最大幅度（无单位）。0 表示亮度恒定。
+    PulseFrequency = 2,                 -- 脉冲相对基础相位速度的频率倍率（倍）。调大可加快明暗交替。
+    PulseGreen = 0.06,                  -- 脉冲材质绿色通道的固定强度（无单位）。调大会增加绿色。
+    PulseBlue = 0.06,                   -- 脉冲材质蓝色通道的固定强度（无单位）。调大会增加蓝色。
+}
 local LightningSourceLift = Motion.LightningSourceLift
 
 -- 仅客户端创建表现，不移动宝物 Actor、展台或交互根节点。
+--- 清除已有变异表现。
+--- 执行端：仅客户端
 function YXMutationComponent:ClearEffects()
     if UGCGameSystem.IsServer() then return end
     if self.MotionTimer then
@@ -34,6 +54,9 @@ function YXMutationComponent:ClearEffects()
     self.bRainbow, self.bPulse = false, false
 end
 
+--- 挂接变异装饰物。
+--- 执行端：仅客户端
+---@param Row table 对应的数据表配置行
 function YXMutationComponent:AttachDecoration(Row)
     if UGCGameSystem.IsServer() then return end
     local Path = GameData.TreasureAssetPath(Row.AttachmentClass)
@@ -69,6 +92,11 @@ function YXMutationComponent:AttachDecoration(Row)
     end
 end
 
+--- 按资源路径生成粒子效果。
+--- 执行端：仅客户端
+---@param Row table 对应的数据表配置行
+---@param Path string 资源路径
+---@param bPrimary boolean 是否为主粒子效果
 function YXMutationComponent:SpawnEffect(Row, Path, bPrimary)
     if UGCGameSystem.IsServer() then return end
     local AssetPath = GameData.TreasureAssetPath(Path)
@@ -77,6 +105,12 @@ function YXMutationComponent:SpawnEffect(Row, Path, bPrimary)
     self:AttachEmitter(Row, Template, bPrimary, Lift)
 end
 
+--- 将粒子发射器挂接到宝物。
+--- 执行端：仅客户端
+---@param Row table 对应的数据表配置行
+---@param Template UParticleSystem 粒子系统模板
+---@param bPrimary boolean 是否为主粒子效果
+---@param Lift number|nil 粒子额外抬升高度（厘米）
 function YXMutationComponent:AttachEmitter(Row, Template, bPrimary, Lift)
     if UGCGameSystem.IsServer() then return end
     if not UE.IsValid(Template) then return end
@@ -84,6 +118,8 @@ function YXMutationComponent:AttachEmitter(Row, Template, bPrimary, Lift)
     local Height = (Row.EffectOffset or 0) + (Lift or 0)
     local Emitters = self.Emitters
     local Slot = #Emitters + 1
+    --- 播放变异表现。
+    --- 执行端：仅客户端
     local function Play()
         if not UE.IsValid(self) or self.Emitters ~= Emitters or not UE.IsValid(self.Mesh)
             or not UE.IsValid(Template) or UE.IsValid(Emitters[Slot]) then return end
@@ -102,6 +138,9 @@ function YXMutationComponent:AttachEmitter(Row, Template, bPrimary, Lift)
 end
 
 -- 天然粒子在后天变异处理完后追加，共用挂载与清理逻辑，不参与后天变异的槽位分配。
+--- 应用天然词条粒子。
+--- 执行端：仅客户端
+---@param Set table 合并后的天然词条数据
 function YXMutationComponent:ApplyTraitParticles(Set)
     if UGCGameSystem.IsServer() then return end
     local Owner = self:GetOwner()
@@ -119,6 +158,8 @@ function YXMutationComponent:ApplyTraitParticles(Set)
     end
 end
 
+--- 更新变异模型运动。
+--- 执行端：仅客户端
 function YXMutationComponent:UpdateMotion()
     if UGCGameSystem.IsServer() then return end
     if not UE.IsValid(self.Mesh) then self:ClearEffects() return end
@@ -150,6 +191,10 @@ function YXMutationComponent:UpdateMotion()
     self.MotionMaterial:SetVectorParameterValue("Tint1", KismetMathLibrary.MakeColor(R, G, B, 1))
 end
 
+--- 应用变异材质。
+--- 执行端：仅客户端
+---@param Row table 对应的数据表配置行
+---@return boolean 是否成功应用材质
 function YXMutationComponent:ApplyMaterial(Row)
     if UGCGameSystem.IsServer() then return false end
     local Transition = self:GetOwner().YXMaterialTransitionComponent
@@ -163,6 +208,10 @@ function YXMutationComponent:ApplyMaterial(Row)
     return true
 end
 
+--- 按位掩码应用变异效果。
+--- 执行端：仅客户端
+---@param Mask number 后天变异位掩码
+---@return boolean 是否包含已应用的材质效果
 function YXMutationComponent:ApplyEffects(Mask)
     if UGCGameSystem.IsServer() then return false end
     self:ClearEffects()
@@ -211,6 +260,8 @@ function YXMutationComponent:ApplyEffects(Mask)
     return bHasMaterial
 end
 
+--- 清理变异组件资源。
+--- 执行端：双端可用
 function YXMutationComponent:ReceiveEndPlay()
     if not UGCGameSystem.IsServer() then self:ClearEffects() end
     YXMutationComponent.SuperClass.ReceiveEndPlay(self)

@@ -2,6 +2,7 @@
 --Edit Below--
 local YXRunningMachineComponent = {}
 local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
+local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 -- 跑步机组件（挂在 PlayerController 上，每个玩家一份）
 -- 作用：永久增加玩家的面板速度，再由面板速度按分段对数公式推算出实际移动速度倍率。
 -- 规则：
@@ -19,14 +20,13 @@ local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local StrengthStepSeconds = StealXConfig.RunningMachine.StrengthStepSeconds
 local StrengthStepAmount = StealXConfig.RunningMachine.StrengthStepAmount
 
-local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local TrackTablePath = "Asset/Data/Table/YX_TrackTable.YX_TrackTable"
 
 -- 复活后检测新 Pawn 的轮询间隔（秒）
-YXRunningMachineComponent.NewPawnCheckInterval = StealXConfig.RunningMachine.NewPawnCheckInterval
+YXRunningMachineComponent.NewPawnCheckInterval = 0.5
 
 -- 倍率监听的 Pawn 轮询间隔（秒）：Pawn 可能晚于组件生成，复活还会换新 Pawn
-YXRunningMachineComponent.SpeedWatchInterval = StealXConfig.RunningMachine.SpeedWatchInterval
+YXRunningMachineComponent.SpeedWatchInterval = 0.5
 
 -- 基础步间隔（秒）：速度倍率为 1 时走一步的时长。由角色冲刺动画折算而来：
 -- StandSprint 一个循环约 0.5s、含 2 步 → 单步 0.25s
@@ -36,21 +36,21 @@ YXRunningMachineComponent.BaseStepInterval = StealXConfig.RunningMachine.BaseSte
 YXRunningMachineComponent.MinStepInterval = StealXConfig.RunningMachine.MinStepInterval
 
 -- 停止时把玩家移出 Box 范围的安全余量（单位：世界坐标），在 Box 边缘外再多推一点
-YXRunningMachineComponent.ExitExtraMargin = StealXConfig.RunningMachine.ExitExtraMargin
+YXRunningMachineComponent.ExitExtraMargin = 150
 
 -- 传送后屏蔽 overlap 抖动的时长（秒）：传送会让 Pawn 位置突变，引擎可能把 EndOverlap
 -- 排到下一帧甚至更晚，用一段时间窗口才能可靠罩住抖动，不会被误判为「玩家离开」
-YXRunningMachineComponent.SnapGuardDuration = StealXConfig.RunningMachine.SnapGuardDuration
+YXRunningMachineComponent.SnapGuardDuration = 0.3
 
 -- 吸附后纠偏窗口（秒）：锁输入的 RPC 有一个往返延迟，这期间客户端仍在跑，
 -- 清速度解决不了这段位移，靠吸附后短时间内反复对齐中心把它压回来
-YXRunningMachineComponent.SnapPinDuration = StealXConfig.RunningMachine.SnapPinDuration
+YXRunningMachineComponent.SnapPinDuration = 0.3
 
 -- 纠偏轮询间隔（秒）
-YXRunningMachineComponent.SnapPinInterval = StealXConfig.RunningMachine.SnapPinInterval
+YXRunningMachineComponent.SnapPinInterval = 0.05
 
 -- 纠偏阈值：水平偏差超过这个距离（单位：世界坐标）才回拉，避免无意义的传送抖动
-YXRunningMachineComponent.SnapPinTolerance = StealXConfig.RunningMachine.SnapPinTolerance
+YXRunningMachineComponent.SnapPinTolerance = 20
 
 -- 控制锁定时禁用的动作状态（GameplayTag 名）：跳跃、下蹲、开火、近战
 -- 用 SetDynamicStateDisabled 做禁用计数（+1 / -1 配对），不会干扰其他系统对同一状态的禁用；
@@ -88,7 +88,7 @@ YXRunningMachineComponent.DeadTag = nil
 
 --- 当前服务器世界时间（秒）：取不到 GameState 时返回 nil，调用方按「不屏蔽」降级
 --- 执行端：双端可用（仅服务端调用）
----@return number|nil 服务器世界时间（秒），取不到返回 nil
+---@return number|nil 服务器世界时间（秒），尚未就绪时为空
 function YXRunningMachineComponent:GetServerTimeSeconds()
     local GameState = UGCGameSystem.GetGameState()
     if GameState == nil then
@@ -99,7 +99,7 @@ end
 
 --- 取需要禁用的动作状态 Tag（全部取到才缓存；取不到的只警告一次，下次调用重试）
 --- 执行端：双端可用（仅服务端调用）
----@return table GameplayTag 数组（可能不足 4 个）
+---@return FGameplayTag[] 已解析的动作标签，未就绪时可能不完整
 function YXRunningMachineComponent:GetBlockedStateTags()
     if self.BlockedStateTags ~= nil then
         return self.BlockedStateTags
@@ -124,7 +124,7 @@ end
 
 --- 取分段系数表（首次调用时按锚点表算好并缓存）
 --- 执行端：双端可用（纯计算）
----@return table 分段数组，每项 = { S1, S2, A, B }
+---@return table[] 每段包含 S1、S2、A、B
 function YXRunningMachineComponent:GetSpeedSegments()
     if self.SpeedSegments == nil then
         self.SpeedSegments = {}
@@ -190,12 +190,12 @@ end
 -- 玩家在跑步机上被锁了移动、实际速度是 0，动画蓝图只会播 Idle；这里把身体 Mesh 切到单节点循环播放奔跑序列，
 -- 停止时切回动画蓝图。带着原始宝物时 Mesh 归搬运动画管（UGCPlayerPawn），这里不播也不还原。
 -- 播放速率区间：倍率低于下限不放慢，高于上限不再加速（上限越高腿摆越快，过高会鬼畜）
-YXRunningMachineComponent.RunAnimRateMin = StealXConfig.RunningMachine.RunAnimRateMin
-YXRunningMachineComponent.RunAnimRateMax = StealXConfig.RunningMachine.RunAnimRateMax
+YXRunningMachineComponent.RunAnimRateMin = 1.0
+YXRunningMachineComponent.RunAnimRateMax = 4.0  -- 跑步动画播放速率上限（倍），须不小于播放速率下限。
 -- 播放速率跟随倍率的刷新间隔（秒）：倍率每步都在涨，每步刷会一顿一顿
-YXRunningMachineComponent.RunAnimRefreshInterval = StealXConfig.RunningMachine.RunAnimRefreshInterval
+YXRunningMachineComponent.RunAnimRefreshInterval = 5.0
 -- 服务端「正在跑的玩家列表」快照的广播间隔（秒）：给中途加入或漏收即时广播的客户端补播
-YXRunningMachineComponent.RunningSnapshotInterval = StealXConfig.RunningMachine.RunningSnapshotInterval
+YXRunningMachineComponent.RunningSnapshotInterval = 5.0
 -- 本端正在播原地跑的角色：Pawn -> { Timer = 速率刷新定时器 }
 YXRunningMachineComponent.RunAnimStates = {}
 -- 本端正在跑步机上的角色：Pawn -> true（带原始宝物时 Mesh 归搬运动画管，这个标记仍要留着）
@@ -207,7 +207,7 @@ YXRunningMachineComponent.LiveInstanceCount = 0
 --- 取角色身体骨骼网格组件：原地跑动画挂在它上面
 --- 执行端：双端可用
 ---@param Pawn UGCPlayerPawn 目标角色
----@return USkeletalMeshComponent|nil 身体 Mesh，角色无效或取不到返回 nil
+---@return USkeletalMeshComponent|nil 可播放跑步动画的身体网格
 local function GetPawnBodyMesh(Pawn)
     if Pawn == nil or not UGCObjectUtility.IsObjectValid(Pawn) then
         return nil
@@ -223,7 +223,7 @@ end
 --- 按速度倍率换算动画播放速率：倍率越高腿摆越快，越界按上下限兜底
 --- 执行端：仅客户端
 ---@param Pawn UGCPlayerPawn 目标角色
----@return number 播放速率（YXRunningMachineComponent.RunAnimRateMin ~ YXRunningMachineComponent.RunAnimRateMax）
+---@return number 限制在动画速率上下限内的播放倍数
 local function CalcRunAnimRate(Pawn)
     local Scale = 1.0
     if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
@@ -239,6 +239,9 @@ local function CalcRunAnimRate(Pawn)
 end
 
 --- 角色是否正带着原始宝物：搬运表现由 UGCPlayerPawn 用单节点混合空间接管 Mesh，跑步机不能再动它
+--- 执行端：双端可用
+---@param Pawn UGCPlayerPawn_C 目标玩家角色
+---@return boolean 角色是否正在搬运原始宝物
 function YXRunningMachineComponent.IsCarryingOriginalTreasure(Pawn)
     return Pawn ~= nil and Pawn.bCarryingOriginalTreasure == true
 end
@@ -246,7 +249,7 @@ end
 --- 角色当前是否在跑步机上（带原始宝物时跑步机不播动画，但这个标记仍在，Pawn 靠它决定跑不跑）
 --- 执行端：双端可用
 ---@param Pawn UGCPlayerPawn 目标角色
----@return boolean 在跑步机上为 true
+---@return boolean 角色是否已登记为跑步中
 function YXRunningMachineComponent:IsPawnRunning(Pawn)
     return Pawn ~= nil and YXRunningMachineComponent.RunningPawns[Pawn] == true
 end
@@ -254,12 +257,16 @@ end
 --- 按速度倍率换算的原地跑播放速率（与跑步机原地跑动画共用同一套换算）
 --- 执行端：仅客户端
 ---@param Pawn UGCPlayerPawn 目标角色
----@return number 播放速率（1 ~ 4）
+---@return number 搬运动画可复用的播放速率
 function YXRunningMachineComponent:GetRunAnimRate(Pawn)
     return CalcRunAnimRate(Pawn)
 end
 
 -- 仅供本组件使用。用每个角色的记录识别过期回调，避免换装或下机后又生成拖尾。
+--- 将拖尾粒子挂到指定角色的骨骼插槽。
+---@param Pawn UGCPlayerPawn_C 目标玩家角色
+---@param Entry table 当前角色的拖尾加载记录
+---@param Asset UObject 拖尾粒子资源
 function YXRunningMachineComponent:AttachRunningTrail(Pawn, Entry, Asset)
     if UGCGameSystem.IsServer() then return end
     if not self.RunningTrails or self.RunningTrails[Pawn] ~= Entry then return end
@@ -279,6 +286,9 @@ function YXRunningMachineComponent:AttachRunningTrail(Pawn, Entry, Asset)
 end
 
 -- 先读装备行的 EffectKey。未配置或资源加载失败时保留蓝图占位特效。
+--- 按跑步状态和已装备轨迹刷新拖尾。
+---@param Pawn UGCPlayerPawn_C 目标玩家角色
+---@param bRunning boolean 是否正在跑步
 function YXRunningMachineComponent:UpdateRunningTrail(Pawn, bRunning)
     if UGCGameSystem.IsServer() then return end
     local Mesh = bRunning and GetPawnBodyMesh(Pawn) or nil
@@ -437,7 +447,7 @@ end
 
 --- 服务端：收集当前正在跑步机上跑的玩家 Key（逗号分隔文本）
 --- 执行端：仅服务端
----@return string Key 列表文本，没有玩家在跑时返回空串
+---@return string 逗号分隔的玩家 Key，空串表示无人跑步
 local function CollectRunningPlayerKeys()
     local Keys = {}
     for _, PC in pairs(UGCGameSystem.GetAllPlayerController(false) or {}) do
@@ -600,6 +610,9 @@ function YXRunningMachineComponent:ReceiveEndPlay()
 end
 
 -- ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐ 面板速度同步（仅服务端） ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
+--- 读取所属玩家的面板速度。
+--- 执行端：仅服务端
+---@return string|nil 十进制速度值，玩家状态未就绪时为空
 function YXRunningMachineComponent:GetPanelSpeed()
     if not UGCGameSystem.IsServer() then return end
     local State = UGCGameSystem.GetPlayerStateByPlayerController(self:GetOwner())
@@ -607,6 +620,8 @@ function YXRunningMachineComponent:GetPanelSpeed()
 end
 
 -- 首次获得 Pawn、换 Pawn 或读档完成时重新应用倍率。
+--- 检查角色变化并将面板速度应用到当前角色。
+--- 执行端：仅服务端
 function YXRunningMachineComponent:RefreshPawnSpeed()
     if not UGCGameSystem.IsServer() then return end
     local Pawn = self:GetOwnerPawn()
@@ -628,11 +643,18 @@ end
 
 -- ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐ 配置加载与表数据访问相关 ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
 -- 仅供本组件使用。每步基础收益 AddPanelSpeed 使用十进制或科学计数法字符串，兼容旧表的数值。
+--- 检查跑步机配置是否包含可解析的每步速度增量。
+--- 执行端：双端可用
+---@param Cfg table 跑步机配置行
+---@return boolean 跑步机配置是否包含可解析的每步速度增量
 function YXRunningMachineComponent:IsValidConfig(Cfg)
     return Cfg ~= nil and BigNumber.ParseDecimal(Cfg.AddPanelSpeed) ~= nil
 end
 
 -- 仅供本组件使用。双端按同一个 ID 读取收益和外观，空表不缓存。
+--- 按轨迹编号查找拖尾配置。
+---@param ID number 已装备的轨迹编号
+---@return table|nil 对应的轨迹表行，编号无效时为空
 function YXRunningMachineComponent:GetTrackConfig(ID)
     if not ID or ID <= 0 then return end
     if not self.TracksByID then
@@ -651,6 +673,9 @@ function YXRunningMachineComponent:GetTrackConfig(ID)
 end
 
 -- 仅供本组件使用。拖尾列为完整倍率，例如灰色 1.5 倍。未装备、缺行和无效倍率沿用配置的基础倍率。
+--- 读取装备轨迹提供的收益倍率。
+---@param State UGCPlayerState_C 所属玩家状态
+---@return number 轨迹倍率，未装备时取配置默认值
 function YXRunningMachineComponent:GetTrackScale(State)
     local Config = State and self:GetTrackConfig(State.TrackID)
     local Rate = Config and Config.Multiplier
@@ -658,21 +683,33 @@ function YXRunningMachineComponent:GetTrackScale(State)
 end
 
 -- 仅供本组件使用。训练、活动和好友加成暂用全员统一值。
+--- 获取训练的额外收益倍率。
+--- 执行端：双端可用
+---@return number 与轨迹倍率相加的训练加成
 function YXRunningMachineComponent:GetTrainScale()
     return StealXConfig.RunningMachine.TrainScale
 end
 
 -- 仅供本组件使用。活动加成与拖尾倍率相加。
+--- 获取活动提供的额外倍率。
+--- 执行端：双端可用
+---@return number 与轨迹倍率相加的活动加成
 function YXRunningMachineComponent:GetActivityScale()
     return StealXConfig.RunningMachine.ActivityScale
 end
 
 -- 仅供本组件使用。0.1 表示好友额外加成 10%。
+--- 获取最后乘算的好友加成。
+---@return number 额外比例，0.1 表示增加 10%
 function YXRunningMachineComponent:GetFriendBonus()
     return StealXConfig.RunningMachine.FriendBonus
 end
 
 -- 仅供本组件使用。只有小倍率转成万分点，基础收益和每步结果始终用十进制字符串。
+--- 计算一次训练增加的面板速度。
+---@param Cfg table 跑步机配置行
+---@param State UGCPlayerState_C 所属玩家状态
+---@return string|nil 叠加各项加成后的十进制增量，配置异常时为空
 function YXRunningMachineComponent:GetStepPanelSpeed(Cfg, State)
     local Base = Cfg and BigNumber.ParseDecimal(Cfg.AddPanelSpeed)
     if not Base then return end
@@ -689,7 +726,7 @@ end
 --- 倍率由当前面板速度推算（不再读 Pawn 属性），非正时按基础间隔
 --- 执行端：仅服务端
 ---@param Cfg table 跑步机配置行
----@return number 下一步间隔（秒），配置无效返回 0
+---@return number 步间隔（秒），无法计算时可能为 0
 function YXRunningMachineComponent:GetStepInterval(Cfg)
     if not UGCGameSystem.IsServer() then return 0 end
     if Cfg == nil then
@@ -712,7 +749,7 @@ end
 --- 指定跑步机是否仍与玩家 Pawn 重叠（按组件重叠计数判断）
 --- 执行端：双端可用（仅服务端调用）
 ---@param Machine BP_RunningMachine_Base 跑步机 Actor
----@return boolean 仍在重叠为 true
+---@return boolean 当前角色是否仍与指定机器重叠
 function YXRunningMachineComponent:IsMachineInRange(Machine)
     if Machine == nil then
         return false
@@ -722,6 +759,10 @@ function YXRunningMachineComponent:IsMachineInRange(Machine)
 end
 
 -- 只允许使用服务端已认领领地直接绑定的实例。
+--- 核对机器是否属于本玩家已认领的领地。
+--- 执行端：仅服务端
+---@param Machine BP_RunningMachine_Base_C 训练设备实例
+---@return boolean 机器是否属于本玩家已认领的领地
 function YXRunningMachineComponent:IsMachineOwnedByMe(Machine)
     if not UGCGameSystem.IsServer() or not UE.IsValid(Machine) then return false end
     local PC = self:GetOwner()
@@ -731,7 +772,7 @@ end
 
 --- 找出范围内、且属于本玩家的跑步机
 --- 执行端：仅服务端
----@return BP_RunningMachine_Base|nil 找到的跑步机，没有返回 nil
+---@return BP_RunningMachine_Base_C|nil 可以使用的跑步机
 function YXRunningMachineComponent:FindMyMachineInRange()
     for Machine, Count in pairs(self.OverlapCount) do
         if Count ~= nil and Count > 0 and UGCObjectUtility.IsObjectValid(Machine) then
@@ -747,7 +788,7 @@ end
 --- 请求停止跑步（服务端入口，由 C2S_StopRunning / GM 调用）：停止、解锁并把玩家移出 Box
 --- 客户端 UI 按钮接入时走 C2S_StopRunning 即可，这里是唯一的服务端停止入口
 --- 执行端：仅服务端
----@return boolean 确实停止了为 true（当前没在跑步返回 false）
+---@return boolean 是否成功停止跑步
 function YXRunningMachineComponent:TryStopRunning()
     if not UGCGameSystem.IsServer() then
         return false
@@ -764,7 +805,7 @@ end
 
 --- 交互请求开始跑步：服务端三重校验（在范围内 / 机器在自己领地内 / Pawn 存活）通过后才开始
 --- 执行端：仅服务端
----@return boolean 开始成功为 true
+---@return boolean 是否成功开始跑步
 function YXRunningMachineComponent:TryStartRunning()
     if not UGCGameSystem.IsServer() then
         return false
@@ -851,7 +892,7 @@ end
 
 --- 当前是否仍在传送屏蔽期内（屏蔽期内的 EndOverlap 一律忽略）
 --- 执行端：仅服务端
----@return boolean 在屏蔽期内为 true
+---@return boolean 当前是否仍在吸附保护期内
 function YXRunningMachineComponent:IsSnapGuarded()
     if self.SnapGuardUntil == nil then
         return false
@@ -936,7 +977,7 @@ function YXRunningMachineComponent:OnSnapPinTick()
     local DirY = (PawnLoc.Y or 0) - (MachineLoc.Y or 0)
     local Dist = math.sqrt(DirX * DirX + DirY * DirY)
     local TargetZ = self.ActiveMachine:GetRunningCenterZ(self.ActivePawn, PawnLoc.Z)
-    if Dist <= self.SnapPinTolerance and PawnLoc.Z >= TargetZ - StealXConfig.RunningMachine.BeltClearance then
+    if Dist <= self.SnapPinTolerance and PawnLoc.Z >= TargetZ - self.ActiveMachine.BeltClearance then
         return
     end
 
@@ -1108,7 +1149,7 @@ end
 ---@param Machine BP_RunningMachine_Base 跑步机 Actor
 ---@param DirX number 方向 X 分量（已归一化）
 ---@param DirY number 方向 Y 分量（已归一化）
----@return number 该方向上的 Box 半径
+---@return number 从盒中心到边缘的距离（厘米）
 function YXRunningMachineComponent:GetBoxRadiusAlong(Machine, DirX, DirY)
     local Box = Machine.Box
     if Box == nil then
@@ -1230,6 +1271,9 @@ function YXRunningMachineComponent:ScheduleNextStep()
 end
 
 -- 切级只更新配置，保留当前计步定时器，避免重复发放或推迟下一步。
+--- 更新训练期间使用的跑步机等级。
+--- 执行端：仅服务端
+---@param Level number 跑步机等级
 function YXRunningMachineComponent:RefreshActiveLevel(Level)
     if not UGCGameSystem.IsServer() or not UE.IsValid(self.ActiveMachine) then return end
     self.ActiveCfg = GameData.GetRunningMachineConfig(Level)
@@ -1387,11 +1431,10 @@ function YXRunningMachineComponent:NotifyRunningState(bRunning)
 end
 
 -- ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐ 范围重叠（仅服务端） ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
---- 玩家碰到跑步机范围：按组件计数维护重叠，首次进入时补回永久速度并自动开始跑步
---- 执行端：仅服务端
----@param Machine BP_RunningMachine_Base 跑步机 Actor
----@param PlayerPawn UGCPlayerPawn 踏上的玩家 Pawn
 -- 仅本模块使用。从服务端收到的重叠记录里选当前 Pawn 的训练点。
+--- 查找角色当前接触的公共力量训练点。
+---@param Pawn UGCPlayerPawn_C 目标玩家角色
+---@return BP_RunningMachine_Base_C|nil 可用的力量训练点
 function YXRunningMachineComponent:FindStrengthMachine(Pawn)
     if not UGCGameSystem.IsServer() then return end
     for Machine, Entry in pairs(self.StrengthOverlaps or {}) do
@@ -1400,6 +1443,7 @@ function YXRunningMachineComponent:FindStrengthMachine(Pawn)
 end
 
 -- 仅本模块使用。客户端只拿到能否开始以及是否正在训练。
+--- 按重叠情况刷新力量训练按钮状态。
 function YXRunningMachineComponent:RefreshStrengthTrainingState()
     if not UGCGameSystem.IsServer() then return end
     local State = UGCGameSystem.GetPlayerStateByPlayerController(self:GetOwner())
@@ -1416,6 +1460,10 @@ function YXRunningMachineComponent:RefreshStrengthTrainingState()
 end
 
 -- 仅本模块使用。分开统计力量训练点，避免进入速度跑步机的自动启动流程。
+--- 累计或扣减角色与力量训练点的重叠次数。
+---@param Machine BP_RunningMachine_Base_C 训练设备实例
+---@param Pawn UGCPlayerPawn_C 目标玩家角色
+---@param Delta number 计数变化量
 function YXRunningMachineComponent:UpdateStrengthOverlap(Machine, Pawn, Delta)
     if not UGCGameSystem.IsServer() then return end
     local Overlaps = self.StrengthOverlaps
@@ -1444,6 +1492,8 @@ function YXRunningMachineComponent:UpdateStrengthOverlap(Machine, Pawn, Delta)
     self:RefreshStrengthTrainingState()
 end
 
+--- 尝试开始公共力量训练。
+---@return boolean 是否已启动力量训练
 function YXRunningMachineComponent:StartStrengthTraining()
     if not UGCGameSystem.IsServer() then return false end
     if self.StrengthMachine then return true end
@@ -1477,6 +1527,7 @@ function YXRunningMachineComponent:StartStrengthTraining()
     return true
 end
 
+--- 停止力量训练并刷新交互状态。
 function YXRunningMachineComponent:StopStrengthTraining()
     if not UGCGameSystem.IsServer() then return end
     if self.StrengthTimer then
@@ -1492,6 +1543,10 @@ function YXRunningMachineComponent:StopStrengthTraining()
     end
 end
 
+--- 玩家碰到跑步机范围：按组件计数维护重叠，首次进入时补回永久速度并自动开始跑步
+--- 执行端：仅服务端
+---@param Machine BP_RunningMachine_Base 跑步机 Actor
+---@param PlayerPawn UGCPlayerPawn 踏上的玩家 Pawn
 function YXRunningMachineComponent:OnPawnEnter(Machine, PlayerPawn)
     if not UGCGameSystem.IsServer() then
         return
@@ -1554,11 +1609,16 @@ end
 
 -- ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐ 面板速度与倍率推导（仅服务端） ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
 -- 先按面板速度钳制基础倍率，再乘体型系数。存档和跑步机步频都沿用未负重的面板值。
+--- 计算包含宝物负重的实际移速倍率。
+---@param Speed string|number 面板速度 S
+---@return number|nil 基础倍率乘以负重系数后的结果
 function YXRunningMachineComponent:GetMovementScale(Speed)
     if not UGCGameSystem.IsServer() then return end
     return self:CalcSpeedScaleByPanelSpeed(Speed) * (self.TreasureSpeedMultiplier or 1)
 end
 
+--- 更新宝物负重系数并重新应用角色移速。
+---@param Multiplier number 搬运宝物时的移速倍率
 function YXRunningMachineComponent:SetTreasureSpeedMultiplier(Multiplier)
     if not UGCGameSystem.IsServer() then return end
     self.TreasureSpeedMultiplier = Multiplier
@@ -1570,7 +1630,7 @@ end
 --- Pawn 不可用（死亡/失效）时返回 false，等复活后的新 Pawn 由 CheckNewPawn 重推
 --- 执行端：仅服务端
 ---@param Pawn UGCPlayerPawn|nil 目标 Pawn，传 nil 时取当前 Pawn
----@return boolean 是否成功写到 Pawn 上
+---@return boolean 是否成功应用移速
 function YXRunningMachineComponent:ApplySpeedScale(Pawn)
     if not UGCGameSystem.IsServer() then
         return false
@@ -1594,12 +1654,21 @@ end
 --- 结果不会低于 0（减过头就停在 0，倍率由钳制区间兜底）
 --- 执行端：仅服务端
 ---@param Delta string|number 面板速度增量（正加负减）
+---@return boolean 是否修改成功
+---@return string|nil 修改后的面板速度，成功时由 ChangePanelSpeed 返回
 function YXRunningMachineComponent:AddPanelSpeed(Delta)
     if not UGCGameSystem.IsServer() then return false end
     return self:ChangePanelSpeed(Delta, true)
 end
 
 -- 即使 Pawn 正在复活也要记录面板值。拒绝异常输入时不广播虚假收益。
+--- 按增量或绝对值修改面板速度。
+--- 执行端：仅服务端
+---@param Value string|number 面板速度 S
+---@param bAdd boolean 为 true 时累加，为 false 时直接赋值
+---@param Pawn UGCPlayerPawn_C|nil 需要同步移速的角色
+---@return boolean 是否修改成功
+---@return string|nil 成功时的新面板速度
 function YXRunningMachineComponent:ChangePanelSpeed(Value, bAdd, Pawn)
     if not UGCGameSystem.IsServer() then return false end
     local State = UGCGameSystem.GetPlayerStateByPlayerController(self:GetOwner())
@@ -1612,7 +1681,10 @@ function YXRunningMachineComponent:ChangePanelSpeed(Value, bAdd, Pawn)
     return true, Speed
 end
 
+--- 设置面板速度的绝对值。
+--- 执行端：仅服务端
 ---@param Value string|number 非负面板速度绝对值
+---@return boolean 是否设置成功
 function YXRunningMachineComponent:SetPanelSpeed(Value)
     if not UGCGameSystem.IsServer() then return false end
     local bChanged, Speed = self:ChangePanelSpeed(Value, false)
@@ -1639,6 +1711,8 @@ function YXRunningMachineComponent:OnOwnerPawnDead(DeadPawn)
 end
 
 -- 复活可能复用原 Pawn。用 PlayerState 已加载的存档速度及本局最新增量恢复倍率。
+--- 角色复活后恢复移速检查。
+--- 执行端：仅服务端
 function YXRunningMachineComponent:OnOwnerPawnRespawn()
     if not UGCGameSystem.IsServer() then return end
     self:StopNewPawnCheck()
@@ -1651,7 +1725,7 @@ end
 
 --- 取本组件所属玩家的当前 Pawn
 --- 执行端：双端可用
----@return UGCPlayerPawn|nil 取不到返回 nil
+---@return UGCPlayerPawn_C|nil 当前角色，复活期间可能为空
 function YXRunningMachineComponent:GetOwnerPawn()
     local Owner = self:GetOwner()
     if Owner == nil then
@@ -1700,7 +1774,7 @@ end
 --- Pawn 是否可以承接属性加成：存在、有效且未死亡
 --- 执行端：双端可用
 ---@param Pawn UGCPlayerPawn 待判定的 Pawn
----@return boolean 可用为 true
+---@return boolean 角色是否有效且不处于死亡状态
 function YXRunningMachineComponent:IsPawnUsable(Pawn)
     if Pawn == nil or not UGCObjectUtility.IsObjectValid(Pawn) then
         return false

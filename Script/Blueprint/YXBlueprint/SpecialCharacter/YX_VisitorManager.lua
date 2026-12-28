@@ -37,7 +37,6 @@
 ---@field VisitorAppearances ULuaMapHelper<UClass, int32>
 --Edit Below--
 local YX_VisitorManager = {}
-local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 
 local World = ESplineCoordinateSpace.World
@@ -299,7 +298,7 @@ local function GetDisplays(self)
     if UGCObjectUtility.IsObjectValid(PC) then return PC.YX_DisplayTableComponent end
 end
 
-local LaneClearance, VisitorSpacing = StealXConfig.Territory.LaneClearance, StealXConfig.Territory.VisitorSpacing
+local LaneClearance, VisitorSpacing = 60, 60  -- 支路净距和游客最小间距（厘米）
 
 -- 格边长等于最小站距，仅需检查本格和相邻八格。
 local function Cell(Point)
@@ -532,7 +531,7 @@ function YX_VisitorManager:GetAvailableVisitPoints(Display, Displays, Branch, Av
     if Reserved >= Limit then return Available, Treasure, Limit end
 
     -- 两侧都先填前排。只给新游客分配空位，已预约的游客不换排。
-    for Row = 1, StealXConfig.Territory.VisitRows do
+    for Row = 1, Display.VisitRows do
         for _, Point in ipairs(Points) do
             if Point.Row == Row and not Point.Reservation then
                 local Route = Branch and PointRoute(self, Point)

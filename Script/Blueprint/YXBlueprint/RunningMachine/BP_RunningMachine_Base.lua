@@ -8,26 +8,39 @@
 --Edit Below--
 local BP_RunningMachine_Base = {}
 local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
+local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
+
+local VisibilityRetryInterval = 0.25  -- 跑步机归属已同步、本地玩家尚未就绪时，重试更新机身可见性的间隔（秒）。
 
 -- Box 只提供交互范围，履带由服务端确认的跑步状态驱动。
 BP_RunningMachine_Base.bBeltRunning = false
 BP_RunningMachine_Base.MachineLevel = StealXConfig.RunningMachine.InitialLevel
+BP_RunningMachine_Base.BeltClearance = 2  -- 角色胶囊底部高于履带表面的距离（厘米），也用作下沉纠偏容差。
 BP_RunningMachine_Base.MachineOwnerKey = 0
-local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
-local BeltNearDistance = StealXConfig.RunningMachine.BeltNearDistance
-local BeltFarDistance = StealXConfig.RunningMachine.BeltFarDistance
-local BeltDistanceCheckInterval = StealXConfig.RunningMachine.BeltDistanceCheckInterval
+local BeltNearDistance = 2000  -- 本地玩家靠近时恢复履带滚动的距离（厘米）。2000 即 20 米。
+local BeltFarDistance = 2200  -- 本地玩家远离时暂停履带滚动的距离（厘米）。应大于恢复距离，以免频繁切换。
+local BeltDistanceCheckInterval = 0.25  -- 检查本地玩家与跑步机距离的间隔（秒），只影响履带动画启停响应。
 
 -- 公共力量训练点复用碰撞逻辑，不使用跑步机等级外观。
+--- 判断机器是否为公共力量训练点。
+--- 执行端：双端可用
+---@return boolean 机器是否为公共力量训练点
 function BP_RunningMachine_Base:IsStrengthTrainingMachine()
     return self.RunningMachineID == -1
 end
 
+--- 声明履带、等级及机器归属的同步属性。
+--- 执行端：双端可用
+---@return string 同步属性名 bBeltRunning
+---@return string 同步属性名 MachineLevel
+---@return string 同步属性名 MachineOwnerKey
 function BP_RunningMachine_Base:GetReplicatedProperties()
     return "bBeltRunning", "MachineLevel", "MachineOwnerKey"
 end
 
 -- 空闲时允许玩家穿过网格。独立的 Box 始终保留重叠检测。
+--- 按运行状态切换机身和履带的角色碰撞响应。
+--- 执行端：双端可用
 function BP_RunningMachine_Base:RefreshMachineCollision()
     if self:IsStrengthTrainingMachine() then return end
     local Response = self.bBeltRunning and ECollisionResponse.ECR_Block or ECollisionResponse.ECR_Ignore
@@ -39,12 +52,18 @@ function BP_RunningMachine_Base:RefreshMachineCollision()
     end
 end
 
+--- 更新履带运行状态并同步碰撞。
+--- 执行端：仅服务端
+---@param bRunning boolean 是否正在跑步
 function BP_RunningMachine_Base:SetBeltRunning(bRunning)
     if not UGCGameSystem.IsServer() then return end
     self.bBeltRunning = bRunning
     self:RefreshMachineCollision()
 end
 
+--- 设置跑步机等级并应用外观。
+--- 执行端：仅服务端
+---@param Level number 跑步机等级
 function BP_RunningMachine_Base:SetMachineLevel(Level)
     if not UGCGameSystem.IsServer() or self.MachineLevel == Level then return end
     self.MachineLevel = Level
@@ -52,6 +71,11 @@ function BP_RunningMachine_Base:SetMachineLevel(Level)
 end
 
 -- 履带世界包围盒已计入组件偏移和缩放，胶囊底部预留 2 厘米落地间隙。
+--- 计算站上履带后角色胶囊中心的高度。
+--- 执行端：仅服务端
+---@param Pawn UGCPlayerPawn_C 目标玩家角色
+---@param FallbackZ number 无法计算时使用的世界高度（厘米）
+---@return number|nil 目标世界 Z 坐标（厘米），缺少碰撞信息时使用备用高度
 function BP_RunningMachine_Base:GetRunningCenterZ(Pawn, FallbackZ)
     if not UGCGameSystem.IsServer() then return end
     local Belt = self.Belt_ClosedEnds
@@ -59,15 +83,19 @@ function BP_RunningMachine_Base:GetRunningCenterZ(Pawn, FallbackZ)
     if not UE.IsValid(Belt) or not UE.IsValid(Capsule) then return FallbackZ end
     local Center, Extent = Belt:GetBoundsOirgin(), Belt:GetBoundsBoxExtent()
     if not Center or not Extent or Extent.Z <= 0 then return FallbackZ end
-    return Center.Z + Extent.Z + Capsule:GetScaledCapsuleHalfHeight() + StealXConfig.RunningMachine.BeltClearance
+    return Center.Z + Extent.Z + Capsule:GetScaledCapsuleHalfHeight() + self.BeltClearance
 end
 
+--- 归属同步后刷新机器可见性。
+--- 执行端：仅客户端
 function BP_RunningMachine_Base:OnRep_MachineOwnerKey()
     if UGCGameSystem.IsServer() or not self.bInitDoOnce then return end
     self:RefreshMachineVisibility()
 end
 
 -- 只切换机身和履带的本地显示，保留 Box 的上机检测。
+--- 根据本机玩家、机器归属和运行状态切换模型显示。
+--- 执行端：仅客户端
 function BP_RunningMachine_Base:RefreshMachineVisibility()
     if UGCGameSystem.IsServer() or self:IsStrengthTrainingMachine() then return end
     local OwnerKey = tonumber(self.MachineOwnerKey) or 0
@@ -78,7 +106,7 @@ function BP_RunningMachine_Base:RefreshMachineVisibility()
 
     -- 中途加入时，归属同步可能早于本地玩家初始化。
     if OwnerKey ~= 0 and not self.bBeltRunning and LocalKey <= 0 and not self.VisibilityRetry then
-        self.VisibilityRetry = UGCTimerUtility.CreateLuaTimer(StealXConfig.RunningMachine.VisibilityRetryInterval, function()
+        self.VisibilityRetry = UGCTimerUtility.CreateLuaTimer(VisibilityRetryInterval, function()
             if not UE.IsValid(self) then return end
             self.VisibilityRetry = nil
             if self.bInitDoOnce then self:RefreshMachineVisibility() end
@@ -86,11 +114,15 @@ function BP_RunningMachine_Base:RefreshMachineVisibility()
     end
 end
 
+--- 按同步等级刷新机身外观。
+--- 执行端：仅客户端
 function BP_RunningMachine_Base:OnRep_MachineLevel()
     if UGCGameSystem.IsServer() or not self.bInitDoOnce then return end
     self:ApplyMachineLevel()
 end
 
+--- 读取等级配置并应用机身、履带和滚动速度。
+--- 执行端：双端可用
 function BP_RunningMachine_Base:ApplyMachineLevel()
     if self:IsStrengthTrainingMachine() then return end
     local Row = GameData.GetRunningMachineConfig(self.MachineLevel)
@@ -118,6 +150,8 @@ function BP_RunningMachine_Base:ApplyMachineLevel()
     if not bServer and self.bBeltRunning then self:StartBeltScroll() end
 end
 
+--- 按同步运行状态刷新履带表现。
+--- 执行端：仅客户端
 function BP_RunningMachine_Base:OnRep_bBeltRunning()
     if UGCGameSystem.IsServer() or not self.bInitDoOnce then return end
     self:RefreshMachineCollision()
@@ -130,6 +164,8 @@ function BP_RunningMachine_Base:OnRep_bBeltRunning()
 end
 
 --- 本地 +X 在水平面上的世界朝向，统一到 [0, 360)。
+--- 执行端：双端可用
+---@return number 世界偏航角（度），范围为 [0, 360)
 function BP_RunningMachine_Base:GetRunningYaw()
     return UGCActorComponentUtility.GetActorRotation(self).Yaw % 360
 end
@@ -143,6 +179,10 @@ function BP_RunningMachine_Base:ReceiveBeginPlay()
     self:ApplyMachineLevel()
 end
 
+--- 按当前滚动状态选择启停距离并检查玩家位置。
+--- 执行端：仅客户端
+---@param bScrolling boolean 履带当前是否正在滚动
+---@return boolean 玩家是否在当前滚动状态对应的距离内
 function BP_RunningMachine_Base:IsBeltInRange(bScrolling)
     if UGCGameSystem.IsServer() then return false end
     local Pawn = UGCGameSystem.GetLocalPlayerPawn()
@@ -154,6 +194,8 @@ function BP_RunningMachine_Base:IsBeltInRange(bScrolling)
     return X * X + Y * Y + Z * Z <= Limit * Limit
 end
 
+--- 启动本地履带材质滚动。
+--- 执行端：仅客户端
 function BP_RunningMachine_Base:StartBeltScroll()
     if UGCGameSystem.IsServer() or self.BeltTimer then return end
     local BeltOffsetSpeed = self.BeltSpeed or 0
@@ -201,6 +243,8 @@ function BP_RunningMachine_Base:StartBeltScroll()
 end
 
 -- 远处只检测距离，不更新材质，靠近后从暂停位置继续。
+--- 远离机器时低频检查玩家是否重新靠近。
+--- 执行端：仅客户端
 function BP_RunningMachine_Base:WaitForBeltRange()
     if UGCGameSystem.IsServer() or self.BeltTimer or not self.bBeltRunning then return end
     local Timer
@@ -216,12 +260,16 @@ function BP_RunningMachine_Base:WaitForBeltRange()
     self.BeltTimer = Timer
 end
 
+--- 停止履带滚动或距离检查。
+--- 执行端：仅客户端
 function BP_RunningMachine_Base:StopBeltScroll()
     if UGCGameSystem.IsServer() or not self.BeltTimer then return end
     UGCTimerUtility.RemoveLuaTimer(self.BeltTimer)
     self.BeltTimer = nil
 end
 
+--- 停止动画和重试，清理重叠状态。
+--- 执行端：双端可用
 function BP_RunningMachine_Base:ReceiveEndPlay()
     if not UGCGameSystem.IsServer() then
         if self.VisibilityRetry then
@@ -242,7 +290,7 @@ end
 --- 非玩家 Actor（掉落的枪械、道具等）、人机，以及客户端上其他玩家的 Pawn 取不到对应组件，返回 nil
 --- 执行端：双端可用
 ---@param Pawn UGCPlayerPawn 踩上来的 Pawn
----@return YXRunningMachineComponent|nil 取不到时返回 nil
+---@return YXRunningMachineComponent_C|nil 对应组件，无法取得时返回 nil
 function BP_RunningMachine_Base:GetCompByPawn(Pawn)
     if Pawn == nil then
         return nil
@@ -310,7 +358,7 @@ end
 
 --- 本机玩家当前是否在这台跑步机的范围内（客户端供 UI 查询）
 --- 执行端：仅客户端（依赖客户端维护的 LocalOverlapCount）
----@return boolean 在范围内为 true
+---@return boolean 本机玩家与机器是否仍有重叠
 function BP_RunningMachine_Base:IsLocalPlayerInRange()
     return (self.LocalOverlapCount or 0) > 0
 end

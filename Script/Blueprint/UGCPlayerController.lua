@@ -9,6 +9,9 @@
 --Edit Below--
 local UGCPlayerController = {}
 local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
+
+local MutationHolsterGraceTime = 1  -- 取出变异石后等待武器收起的宽限时间（秒），避免切换期间误收回变异石。
+
 UGCPlayerController.QuickBarSnapshot = ""
 UGCPlayerController.HeldOriginalTreasureSlot = 0
 -- 成品背包按页读取，快捷收回只需同步本人手持的这一格。
@@ -246,39 +249,56 @@ function UGCPlayerController:RPC_QuickBar(Action, Serial, Payload)
     if UE.IsValid(self.YXQuickBarComponent) then self.YXQuickBarComponent:HandleRequest(Action, Serial, Payload) end
 end
 
+--- 获取图鉴变更通知。
+--- 执行端：仅客户端
+---@return table|nil 图鉴变更委托
 function UGCPlayerController:GetTreasureAtlasChanged()
     if UGCGameSystem.IsServer() then return end
     if not self.TreasureAtlasChanged then self.TreasureAtlasChanged = Delegate.New() end
     return self.TreasureAtlasChanged
 end
 
+--- 广播图鉴同步结果。
+--- 执行端：仅客户端
 function UGCPlayerController:OnRep_TreasureAtlas()
     if UGCGameSystem.IsServer() then return end
     self:GetTreasureAtlasChanged():Broadcast(self.TreasureAtlas)
 end
 
+--- 获取手持成品变更通知。
+--- 执行端：仅客户端
+---@return table|nil 手持状态变更委托
 function UGCPlayerController:GetHeldBagTreasureChanged()
     if UGCGameSystem.IsServer() then return end
     if not self.HeldBagTreasureChanged then self.HeldBagTreasureChanged = Delegate.New() end
     return self.HeldBagTreasureChanged
 end
 
+--- 通知界面刷新手持成品。
+--- 执行端：仅客户端
 function UGCPlayerController:OnRep_HeldBagTreasure()
     if UGCGameSystem.IsServer() then return end
     self:GetHeldBagTreasureChanged():Broadcast(self.HeldBagTreasure)
 end
 
+--- 通知界面刷新手持原始宝物槽位。
+--- 执行端：仅客户端
 function UGCPlayerController:OnRep_HeldOriginalTreasureSlot()
     if UGCGameSystem.IsServer() then return end
     self:GetOriginalTreasureBagChanged():Broadcast(self.OriginalTreasureBag)
 end
 
+--- 获取原始宝物背包变更通知。
+--- 执行端：仅客户端
+---@return table|nil 背包变更委托
 function UGCPlayerController:GetOriginalTreasureBagChanged()
     if UGCGameSystem.IsServer() then return end
     if not self.OriginalTreasureBagChanged then self.OriginalTreasureBagChanged = Delegate.New() end
     return self.OriginalTreasureBagChanged
 end
 
+--- 广播原始宝物背包更新。
+--- 执行端：仅客户端
 function UGCPlayerController:OnRep_OriginalTreasureBag()
     if UGCGameSystem.IsServer() then return end
     self:GetOriginalTreasureBagChanged():Broadcast(self.OriginalTreasureBag)
@@ -326,6 +346,8 @@ function UGCPlayerController:OnRep_GuardianArrowState()
 end
 
 -- 仅供本控制器在服务端读取宝物实际持有状态。
+--- 判断是否抱着门卫看守的宝物。
+---@return boolean 是否抱着门卫看守的宝物
 function UGCPlayerController:IsHoldingGuardianTreasure()
     if not UGCGameSystem.IsServer() then return false end
     local originalTreasureComponent = self.YXOriginalTreasureComponent
@@ -465,6 +487,12 @@ function UGCPlayerController:GetAvailableServerRPCs()
 end
 
 -- 客户端只指定选择，实际生成数据以所属 PlayerState 的存档为准。
+--- 校验并处理原始宝物取放请求。
+--- 执行端：仅服务端
+---@param Position number 宝物背包槽位序号
+---@param TypeID number 宝物类型编号
+---@param Scale number 宝物尺寸倍率
+---@param bReturn boolean 是否收回手持宝物
 function UGCPlayerController:C2S_CarryOriginalTreasure(Position, TypeID, Scale, bReturn)
     if not UGCGameSystem.IsServer() or self:IsTrapped() then return end
     local State = UGCGameSystem.GetPlayerStateByPlayerController(self)
@@ -491,8 +519,12 @@ function UGCPlayerController:C2S_CarryOriginalTreasure(Position, TypeID, Scale, 
 end
 
 -- 成品只在打开「宝物」页签时按页读取，不把完整背包加入初始属性同步。
-local TreasurePageSize = StealXConfig.Treasure.PageSize
+local TreasurePageSize = 20
 
+--- 定位当前玩家的宝物背包。
+--- 执行端：仅服务端
+---@return UGCPlayerState_C|nil 玩家状态
+---@return number|nil 玩家标识
 function UGCPlayerController:GetTreasureBagState()
     if not UGCGameSystem.IsServer() then return end
     local State = UGCGameSystem.GetPlayerStateByPlayerController(self)
@@ -503,6 +535,9 @@ function UGCPlayerController:GetTreasureBagState()
     end
 end
 
+--- 向玩家反馈变异操作结果。
+--- 执行端：仅服务端
+---@param Message string 反馈给玩家的提示文字
 function UGCPlayerController:ReportMutation(Message)
     if not UGCGameSystem.IsServer() then return end
     ugcprint("[UGCPlayerController] 变异 PlayerKey=" .. tostring(UGCGameSystem.GetPlayerKeyByPlayerController(self))
@@ -511,12 +546,18 @@ function UGCPlayerController:ReportMutation(Message)
 end
 
 -- 换石或发起一次有效尝试时更新序号，防止重复请求扣石，保留手持模型。
+--- 更新手持变异石的操作序号。
+--- 执行端：仅服务端
+---@param Pawn UGCPlayerPawn_C 目标玩家角色
 function UGCPlayerController:AdvanceMutationSerial(Pawn)
     if not UGCGameSystem.IsServer() then return end
     self.MutationSerial = (self.MutationSerial or 0) % 2147483647 + 1
     Pawn.HeldMutationSerial = self.MutationSerial
 end
 
+--- 校验并手持指定变异石。
+--- 执行端：仅服务端
+---@param ItemID number 变异石物品编号
 function UGCPlayerController:UseMutationStone(ItemID)
     if not UGCGameSystem.IsServer() then return end
     local Index = GameData.GetMutationIndex()
@@ -536,12 +577,15 @@ function UGCPlayerController:UseMutationStone(ItemID)
         self:InterruptShovelSwing(Pawn)
         UGCWeaponManagerSystem.SwitchWeaponBySlot(Pawn, ESurviveWeaponPropSlot.SWPS_None, false)
     end
-    Pawn.MutationHolsterUntil = UGCGameSystem.GetTimeSeconds(Pawn) + StealXConfig.Mutation.HolsterGraceTime
+    Pawn.MutationHolsterUntil = UGCGameSystem.GetTimeSeconds(Pawn) + MutationHolsterGraceTime
     Pawn.HeldMutationRow = Row
     self:AdvanceMutationSerial(Pawn)
     self:ReportMutation(string.format("已手持%s变异石，靠近已开始鉴定的宝物，在点击完成鉴定前可变异。成功率%.0f%%，成败均消耗一枚", Row.MutationName, Row.Probability * 100))
 end
 
+--- 验证序号并收回变异石。
+--- 执行端：仅服务端
+---@param Serial number 手持变异石操作序号
 function UGCPlayerController:C2S_StowMutationStone(Serial)
     if not UGCGameSystem.IsServer() then return end
     local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
@@ -551,6 +595,10 @@ function UGCPlayerController:C2S_StowMutationStone(Serial)
     Pawn:StowMutationStone()
 end
 
+--- 校验手持状态和目标后执行变异。
+--- 执行端：仅服务端
+---@param Serial number 手持变异石操作序号
+---@param Target BP_OriginalTreasure_Base_C 待变异的原始宝物
 function UGCPlayerController:C2S_ConfirmMutation(Serial, Target)
     if not UGCGameSystem.IsServer() then return end
     local State = self:GetTreasureBagState()
@@ -577,6 +625,9 @@ function UGCPlayerController:C2S_ConfirmMutation(Serial, Target)
     self:ReportMutation(Message)
 end
 
+--- 对手持成品执行 GM 变异。
+--- 执行端：仅服务端
+---@param Row table 对应的数据表配置行
 function UGCPlayerController:MutateHeldTreasureGM(Row)
     if not UGCGameSystem.IsServer() then return end
     local State, Key = self:GetTreasureBagState()
@@ -608,9 +659,21 @@ function UGCPlayerController:MutateHeldTreasureGM(Row)
     self:ReportMutation(Message)
 end
 
+--- 校验背包记录并出售指定宝物。
+--- 执行端：仅服务端
+---@param Request number 客户端请求序号
+---@param bOriginal boolean 是否为原始宝物
+---@param Slot number 宝物背包槽位序号
+---@param TypeID number 宝物类型编号
+---@param Scale number 宝物尺寸倍率
+---@param Variant number 隐藏款标志与天然词条组合编码
+---@param MutationMask number 后天变异位掩码
 function UGCPlayerController:C2S_SellTreasure(Request, bOriginal, Slot, TypeID, Scale, Variant, MutationMask)
     if not UGCGameSystem.IsServer() then return end
     local State, Key = self:GetTreasureBagState()
+    --- 拒绝出售并反馈原因。
+    --- 执行端：仅服务端
+    ---@param Reason string 操作原因
     local function Reject(Reason)
         ugcprint("[UGCPlayerController] 拒绝出售 PlayerKey=" .. tostring(Key) .. " Slot=" .. tostring(Slot)
             .. " 原因=" .. Reason)
@@ -657,12 +720,18 @@ function UGCPlayerController:C2S_SellTreasure(Request, bOriginal, Slot, TypeID, 
     if not bOriginal then UnrealNetwork.CallUnrealRPC(self, self, "S2C_TreasureSold") end
 end
 
+--- 通知客户端出售完成。
+--- 执行端：仅客户端
 function UGCPlayerController:S2C_TreasureSold()
     if UGCGameSystem.IsServer() then return end
     local View = self.TreasureBagView
     if UE.IsValid(View) and not View.bOriginalTreasureTab then View:ShowTreasure(true) end
 end
 
+--- 读取指定起始槽位的宝物分页。
+--- 执行端：仅服务端
+---@param Request number 客户端请求序号
+---@param First number 本页起始槽位
 function UGCPlayerController:C2S_RequestTreasurePage(Request, First)
     if not UGCGameSystem.IsServer() then return end
     local State, Key = self:GetTreasureBagState()
@@ -704,6 +773,13 @@ function UGCPlayerController:C2S_RequestTreasurePage(Request, First)
     UnrealNetwork.CallUnrealRPC(self, self, "S2C_TreasurePage", Request, First, self.NextTreasureSlot, table.concat(Rows, ";"), Used, State.QuickRevision)
 end
 
+--- 向客户端界面传递宝物分页。
+---@param Request number 客户端请求序号
+---@param First number 本页起始槽位
+---@param NextSlot number 下一页起始槽位
+---@param Rows table 宝物展示条目列表
+---@param Used number 成品背包已占用的格数
+---@param QuickRevision number 快捷栏数据版本号
 function UGCPlayerController:S2C_TreasurePage(Request, First, NextSlot, Rows, Used, QuickRevision)
     if UGCGameSystem.IsServer() then return end
     local View = self.TreasureBagView
@@ -711,6 +787,14 @@ function UGCPlayerController:S2C_TreasurePage(Request, First, NextSlot, Rows, Us
 end
 
 -- 格子始终取自服务端自己的背包，客户端的描述仅用于拒绝过期选择。
+--- 校验并处理成品宝物取放请求。
+--- 执行端：仅服务端
+---@param Slot number 宝物背包槽位序号
+---@param TypeID number 宝物类型编号
+---@param Scale number 宝物尺寸倍率
+---@param Variant number 隐藏款标志与天然词条组合编码
+---@param bReturn boolean 是否收回手持宝物
+---@param MutationMask number 后天变异位掩码
 function UGCPlayerController:C2S_CarryTreasure(Slot, TypeID, Scale, Variant, bReturn, MutationMask)
     if not UGCGameSystem.IsServer() or self:IsTrapped() then return end
     local State, Key = self:GetTreasureBagState()
@@ -845,6 +929,8 @@ function UGCPlayerController:RPC_PlaySdfRopeReturnSound(soundPath)
     if UE.IsValid(sound) then UGCSoundManagerSystem.PlaySound2D(sound) end
 end
 
+--- 处理玩家离开跑步机。
+--- 执行端：双端可用
 function UGCPlayerController:OnLeaveRunningMachine()
     self.LeaveRunningMachineDelegate:Broadcast()
 end
@@ -905,6 +991,10 @@ function UGCPlayerController:AddStarterBackpackItem()
     if UE.IsValid(self.YXQuickBarComponent) then self.YXQuickBarComponent:RefreshInventory() end
 end
 
+--- 通过 GM 指令发放宝物。
+--- 执行端：仅服务端
+---@param InData table GM 指令参数
+---@param bOriginal boolean 是否为原始宝物
 function UGCPlayerController:GrantGMTreasure(InData, bOriginal)
     if not UGCGameSystem.IsServer() then return end
     local PC = self
@@ -912,6 +1002,9 @@ function UGCPlayerController:GrantGMTreasure(InData, bOriginal)
     local State, Key = PC:GetTreasureBagState()
     local TypeID = type(InData) == "table" and tonumber(InData[1]) or nil
     local Variant = type(InData) == "table" and InData[2] or nil
+    --- 反馈发放结果。
+    --- 执行端：仅服务端
+    ---@param Message string 反馈给玩家的提示文字
     local function Report(Message)
         ugcprint("[UGCPlayerController] " .. Command .. " PlayerKey=" .. tostring(Key)
             .. " TypeID=" .. tostring(TypeID) .. " Variant=" .. tostring(Variant) .. " " .. Message)
@@ -1159,6 +1252,10 @@ UGCPlayerController.OriginalTreasureClassPath = 'Asset/Blueprint/YXBlueprint/Ori
 UGCPlayerController.TreasureTablePath = 'Asset/Data/Table/YX_TreasureTable.YX_TreasureTable'
 
 -- 按类路径取场景内全部 Actor（类加载失败返回 nil）
+--- 按蓝图路径查找场景实例。
+--- 执行端：双端可用
+---@param ClassPath string 蓝图类资源路径
+---@return table|nil 匹配的实例列表
 local function GetAllActorsByClassPath(ClassPath)
     local Class = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(ClassPath))
     if Class == nil then
@@ -1170,6 +1267,9 @@ local function GetAllActorsByClassPath(ClassPath)
 end
 
 -- GM：先清除未存档的原始宝物，再刷新点位。指定区域时按出生点归属筛选。
+--- 按区域触发原始宝物生成。
+--- 执行端：仅服务端
+---@param AreaID number 宝物生成区域编号
 function UGCPlayerController:GM_SpawnOriginalTreasureAreas(AreaID)
     if not UGCGameSystem.IsServer() then return end
     if not UGCGameSystem.IsEnableGM(self) then
@@ -1230,6 +1330,8 @@ function UGCPlayerController:GM_SpawnOriginalTreasureAreas(AreaID)
 end
 
 -- GM：销毁场景内所有原始宝物（清场测试用）
+--- 清理场景中的原始宝物。
+--- 执行端：仅服务端
 function UGCPlayerController:GM_ClearOriginalTreasures()
     if not UGCGameSystem.IsServer() then return end
 
@@ -1248,6 +1350,8 @@ function UGCPlayerController:GM_ClearOriginalTreasures()
 end
 
 -- GM：打印宝物表全部行（排查点位 AreaID / 权重是否配置到位）
+--- 输出宝物数据表调试信息。
+--- 执行端：仅服务端
 function UGCPlayerController:GM_DumpTreasureTable()
     if not UGCGameSystem.IsServer() then return end
 
@@ -1327,8 +1431,10 @@ end
 --   SetPanelSpeed <非负数>    设为绝对值（如 SetPanelSpeed 1145 → 倍率约 1.0）
 --   SetPanelSpeed <负数>      在当前值上减（如 SetPanelSpeed -500），结果不会低于 0
 -- 面板速度是服务端权威值：客户端调用时先做参数校验，再转发服务端执行
+--- 设置玩家面板速度。
+--- 执行端：双端可用（双端可查询，仅服务端修改速度）
 ---@param Value string|number|nil 面板速度（绝对值或负数增量），不传只打印
----@return boolean 需要转发服务端为 true（本机已处理完或参数非法为 false）
+---@return boolean 是否设置成功
 function UGCPlayerController:SetPanelSpeed(Value)
     local bServer = UGCGameSystem.IsServer()
     local Side = bServer and "server" or "client"

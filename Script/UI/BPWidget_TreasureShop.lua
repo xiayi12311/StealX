@@ -36,11 +36,12 @@
 ---@field WrapBox_Treasure UWrapBox
 --Edit Below--
 local BPWidget_TreasureShop = {}
-local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local TreasureTablePath = GameData.TreasureTablePath
 local ItemClassPath = "Asset/UI/BPWidget_TreasureShopItem.BPWidget_TreasureShopItem_C"
 
+--- 初始化宝物商店。
+--- 执行端：仅客户端
 function BPWidget_TreasureShop:Construct()
     if UGCGameSystem.IsServer() then return end
     self.Button_Close.OnClicked:Add(self.CloseShop, self)
@@ -52,6 +53,8 @@ function BPWidget_TreasureShop:Construct()
     self:PreloadItemClass()
 end
 
+--- 清理商店界面绑定。
+--- 执行端：仅客户端
 function BPWidget_TreasureShop:Destruct()
     if UGCGameSystem.IsServer() then return end
     self:OnClose()
@@ -63,6 +66,8 @@ function BPWidget_TreasureShop:Destruct()
     self.Button_Sell.OnClicked:Remove(self.SellSelected, self)
 end
 
+--- 关闭宝物商店。
+--- 执行端：仅客户端
 function BPWidget_TreasureShop:CloseShop()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
@@ -74,6 +79,8 @@ function BPWidget_TreasureShop:CloseShop()
     end
 end
 
+--- 从商店返回背包。
+--- 执行端：仅客户端
 function BPWidget_TreasureShop:ReturnToBag()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
@@ -82,6 +89,8 @@ function BPWidget_TreasureShop:ReturnToBag()
     PC.YXWidgetMangerComponent:ShowUIByName("TreasureBag")
 end
 
+--- 打开商店并刷新物品。
+--- 执行端：仅客户端
 function BPWidget_TreasureShop:OnOpen()
     if UGCGameSystem.IsServer() then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
@@ -96,6 +105,8 @@ function BPWidget_TreasureShop:OnOpen()
     self.TrapHoldChanged:Add(self.RefreshActionButtons, self)
 end
 
+--- 关闭商店时清理状态。
+--- 执行端：仅客户端
 function BPWidget_TreasureShop:OnClose()
     if UGCGameSystem.IsServer() then return end
     self:HideDetail()
@@ -112,6 +123,8 @@ function BPWidget_TreasureShop:OnClose()
     end
 end
 
+--- 预加载商店条目类。
+--- 执行端：仅客户端
 function BPWidget_TreasureShop:PreloadItemClass()
     if UGCGameSystem.IsServer() or self.bLoadingItems or UE.IsValid(self.ItemClass) then return end
     self.bLoadingItems = true
@@ -127,6 +140,9 @@ function BPWidget_TreasureShop:PreloadItemClass()
     if not bAccepted then self.bLoadingItems = false end
 end
 
+--- 更新原始宝物出售列表。
+--- 执行端：仅客户端
+---@param Items table 宝物记录列表
 function BPWidget_TreasureShop:RefreshOriginalTreasureBag(Items)
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     -- 同步表可能原地变化，格子只缓存公开字段的副本。
@@ -137,11 +153,16 @@ function BPWidget_TreasureShop:RefreshOriginalTreasureBag(Items)
     self:ApplyRows(true, Rows)
 end
 
+--- 切换到原始宝物页。
+--- 执行端：仅客户端
 function BPWidget_TreasureShop:ShowOriginalTreasure()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) or self.bOriginalTreasureTab then return end
     self:SelectTab(true)
 end
 
+--- 显示成品出售列表。
+--- 执行端：仅客户端
+---@param bForceRefresh boolean|nil 是否跳过缓存重新请求列表
 function BPWidget_TreasureShop:ShowTreasure(bForceRefresh)
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
@@ -152,7 +173,7 @@ function BPWidget_TreasureShop:ShowTreasure(bForceRefresh)
     -- 切回宝物页时沿用在途请求。出售成功强制刷新，长时间未收到响应允许重试。
     if not bForceRefresh then
         if not Pending and not bSwitching then return end
-        if Pending and Now - Pending.LastProgress < StealXConfig.Treasure.PageTimeout then
+        if Pending and Now - Pending.LastProgress < GameData.TreasurePageTimeout then
             if bSwitching then self:SelectTab(false) end
             return
         end
@@ -168,6 +189,12 @@ function BPWidget_TreasureShop:ShowTreasure(bForceRefresh)
 end
 
 -- 沿用控制器的分页协议，出售时提交服务端原始格子号。
+--- 接收成品分页。
+--- 执行端：仅客户端
+---@param Request number 客户端请求序号
+---@param First number 本页起始槽位
+---@param NextSlot number 下一页起始槽位
+---@param Rows table 宝物展示条目列表
 function BPWidget_TreasureShop:ReceiveTreasurePage(Request, First, NextSlot, Rows)
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local Pending = self.PendingTreasure
@@ -195,6 +222,9 @@ function BPWidget_TreasureShop:ReceiveTreasurePage(Request, First, NextSlot, Row
     self:ApplyRows(false, Pending.Rows)
 end
 
+--- 切换出售分类。
+--- 执行端：仅客户端
+---@param bOriginalTreasure boolean 是否为原始宝物
 function BPWidget_TreasureShop:SelectTab(bOriginalTreasure)
     if UGCGameSystem.IsServer() then return end
     self:HideDetail()
@@ -207,6 +237,10 @@ function BPWidget_TreasureShop:SelectTab(bOriginalTreasure)
     self:RefreshEmptyState()
 end
 
+--- 创建出售条目。
+--- 执行端：仅客户端
+---@param WrapBox UWrapBox 出售条目容器
+---@return BPWidget_TreasureShopItem_C|nil 新建的条目控件
 function BPWidget_TreasureShop:CreateItem(WrapBox)
     if UGCGameSystem.IsServer() then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
@@ -224,12 +258,21 @@ function BPWidget_TreasureShop:CreateItem(WrapBox)
     return Item
 end
 
+--- 比较商店展示记录。
+--- 执行端：仅客户端
+---@param A table|nil 待比较的第一条宝物记录
+---@param B table|nil 待比较的第二条宝物记录
+---@return boolean 两条记录的显示数据是否一致
 function BPWidget_TreasureShop.SameRow(A, B)
     return A ~= nil and B ~= nil and A.BagSlot == B.BagSlot and A.TypeID == B.TypeID
         and A.Scale == B.Scale and A.Hidden == B.Hidden and A.TraitMask == B.TraitMask and A.MutationMask == B.MutationMask
 end
 
 -- 两个页签分别复用格子。只有列表增长超过历史最大长度时才创建新控件。
+--- 按分类更新出售条目。
+--- 执行端：仅客户端
+---@param bOriginal boolean 是否为原始宝物
+---@param Rows table 宝物展示条目列表
 function BPWidget_TreasureShop:ApplyRows(bOriginal, Rows)
     if UGCGameSystem.IsServer() then return end
     self.OriginalSlots = self.OriginalSlots or {}
@@ -279,6 +322,8 @@ function BPWidget_TreasureShop:ApplyRows(bOriginal, Rows)
     self:RefreshSelection()
 end
 
+--- 刷新空列表提示。
+--- 执行端：仅客户端
 function BPWidget_TreasureShop:RefreshEmptyState()
     if UGCGameSystem.IsServer() then return end
     local V = ESlateVisibility
@@ -288,6 +333,12 @@ function BPWidget_TreasureShop:RefreshEmptyState()
         and V.HitTestInvisible or V.Collapsed)
 end
 
+--- 展示待售宝物详情。
+--- 执行端：仅客户端
+---@param Data table 宝物数据条目
+---@param Config table 宝物配置行
+---@param Position number 宝物背包槽位序号
+---@param Icon UObject|nil 宝物图标资源
 function BPWidget_TreasureShop:ShowDetail(Data, Config, Position, Icon)
     if UGCGameSystem.IsServer() then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
@@ -304,12 +355,16 @@ function BPWidget_TreasureShop:ShowDetail(Data, Config, Position, Icon)
     self.CanvasPanel_Detail:SetVisibility(V.Visible)
 end
 
+--- 隐藏待售宝物详情。
+--- 执行端：仅客户端
 function BPWidget_TreasureShop:HideDetail()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     self.Selection = nil
     self.CanvasPanel_Detail:SetVisibility(ESlateVisibility.Collapsed)
 end
 
+--- 刷新出售操作按钮。
+--- 执行端：仅客户端
 function BPWidget_TreasureShop:RefreshActionButtons()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
@@ -317,6 +372,8 @@ function BPWidget_TreasureShop:RefreshActionButtons()
     self.Button_Sell:SetVisibility(bCanUse and ESlateVisibility.Visible or ESlateVisibility.Collapsed)
 end
 
+--- 更新选中宝物的显示。
+--- 执行端：仅客户端
 function BPWidget_TreasureShop:RefreshSelection()
     if UGCGameSystem.IsServer() then return end
     local Choice = self.Selection
@@ -335,6 +392,8 @@ function BPWidget_TreasureShop:RefreshSelection()
     self.TextBlock_DetailScale:SetText(Info)
 end
 
+--- 请求出售选中宝物。
+--- 执行端：仅客户端
 function BPWidget_TreasureShop:SellSelected()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     if not self.bOriginalTreasureTab and self.PendingTreasure then return end

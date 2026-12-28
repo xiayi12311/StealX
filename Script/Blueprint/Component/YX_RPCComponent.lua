@@ -156,6 +156,10 @@ function YX_RPCComponent:C2S_Example(InString, InSenderKey)
 end
 
 -- C2S：仅转发长按表现，持有关系仍由拾取和鉴定请求决定。
+--- 校验并转发原始宝物长按动作。
+--- 执行端：仅服务端
+---@param Key string 原始宝物交互动画键
+---@param InSenderKey number 玩家标识
 function YX_RPCComponent:C2S_OriginalTreasureHoldAnim(Key, InSenderKey)
     if not UGCGameSystem.IsServer() then return end
     if Key ~= "OriginalTreasurePickUp" and Key ~= "OriginalTreasurePutDown" and Key ~= "Stop" then return end
@@ -165,6 +169,10 @@ function YX_RPCComponent:C2S_OriginalTreasureHoldAnim(Key, InSenderKey)
 end
 
 -- S2C：本机已在按下时播放，仅处理其他玩家。
+--- 播放指定玩家的宝物长按动作。
+--- 执行端：仅客户端
+---@param Key string 原始宝物交互动画键
+---@param PlayerKey number 玩家标识
 function YX_RPCComponent:S2C_OriginalTreasureHoldAnim(Key, PlayerKey)
     if UGCGameSystem.IsServer() then return end
     if PlayerKey == UGCGameSystem.GetLocalPlayerKey() then return end
@@ -184,6 +192,10 @@ function YX_RPCComponent:S2C_OriginalTreasureHoldAnim(Key, PlayerKey)
     Pawn:StartOriginalTreasureHoldAnim(Key, OriginalTreasure)
 end
 
+--- 根据长按状态请求宝物交互。
+--- 执行端：仅客户端
+---@param Pawn UGCPlayerPawn_C 目标玩家角色
+---@param State string 原始宝物交互状态
 function YX_RPCComponent:RequestOriginalTreasureHoldAction(Pawn, State)
     if UGCGameSystem.IsServer() then return end
     self.OriginalTreasureHoldSequence = (self.OriginalTreasureHoldSequence or 0) + 1
@@ -195,6 +207,10 @@ function YX_RPCComponent:RequestOriginalTreasureHoldAction(Pawn, State)
 end
 
 -- C2S：成功由 HolderKey 确认，失败没有属性变化，需要单独回执。
+--- 处理抱起原始宝物请求。
+--- 执行端：仅服务端
+---@param Request number 客户端请求序号
+---@param InSenderKey number 玩家标识
 function YX_RPCComponent:C2S_PickOriginalTreasure(Request, InSenderKey)
     if not UGCGameSystem.IsServer() then return end
     local PC = self:GetSenderPC(InSenderKey)
@@ -208,6 +224,9 @@ function YX_RPCComponent:C2S_PickOriginalTreasure(Request, InSenderKey)
 end
 
 -- S2C：迟到的失败回执不能打断下一次长按。
+--- 通知客户端长按操作失败。
+--- 执行端：仅客户端
+---@param Request number 客户端请求序号
 function YX_RPCComponent:S2C_OriginalTreasureHoldFailed(Request)
     if UGCGameSystem.IsServer() then return end
     local Pawn = UGCGameSystem.GetLocalPlayerPawn()
@@ -217,6 +236,9 @@ function YX_RPCComponent:S2C_OriginalTreasureHoldFailed(Request)
 end
 
 -- C2S：请求放下持有的原始宝物（服务端执行）
+--- 处理放下原始宝物请求。
+--- 执行端：仅服务端
+---@param InSenderKey number 玩家标识
 function YX_RPCComponent:C2S_DropOriginalTreasure(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
@@ -229,6 +251,10 @@ function YX_RPCComponent:C2S_DropOriginalTreasure(InSenderKey)
 end
 
 -- C2S：请求在自家领地内鉴定（服务端执行）
+--- 处理开始鉴定请求。
+--- 执行端：仅服务端
+---@param Request number 客户端请求序号
+---@param InSenderKey number 玩家标识
 function YX_RPCComponent:C2S_IncubateOriginalTreasure(Request, InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
@@ -242,6 +268,9 @@ function YX_RPCComponent:C2S_IncubateOriginalTreasure(Request, InSenderKey)
 end
 
 -- C2S：请求完成鉴定（把鉴定计时结束的原始宝物兑现成宝物，服务端执行）
+--- 处理完成鉴定请求。
+--- 执行端：仅服务端
+---@param InSenderKey number 玩家标识
 function YX_RPCComponent:C2S_FinishHatchOriginalTreasure(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
@@ -254,6 +283,9 @@ function YX_RPCComponent:C2S_FinishHatchOriginalTreasure(InSenderKey)
 end
 
 -- C2S：请求收入背包（结束展演并回镜，不自动抱起，服务端执行）
+--- 处理结束鉴定演出请求。
+--- 执行端：仅服务端
+---@param InSenderKey number 玩家标识
 function YX_RPCComponent:C2S_EndHatchShowcase(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
@@ -266,6 +298,9 @@ function YX_RPCComponent:C2S_EndHatchShowcase(InSenderKey)
 end
 
 -- C2S：请求把抱着的宝物摆到脚下的展台（服务端执行）
+--- 处理摆放成品请求。
+--- 执行端：仅服务端
+---@param InSenderKey number 玩家标识
 function YX_RPCComponent:C2S_DisplayTreasure(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
@@ -278,6 +313,9 @@ function YX_RPCComponent:C2S_DisplayTreasure(InSenderKey)
 end
 
 -- C2S：请求从脚下的展台拿起宝物（服务端执行）
+--- 处理取下展台宝物请求。
+--- 执行端：仅服务端
+---@param InSenderKey number 玩家标识
 function YX_RPCComponent:C2S_TakeFromTable(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
@@ -309,6 +347,9 @@ function YX_RPCComponent:C2S_SetViewMode(IsFPP, InSenderKey)
 end
 
 -- C2S：请求在自己领地的跑步机上开始跑步（服务端执行并做范围/归属/存活校验）
+--- 处理开始跑步请求。
+--- 执行端：仅服务端
+---@param InSenderKey number 玩家标识
 function YX_RPCComponent:C2S_StartRunning(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
@@ -321,6 +362,9 @@ function YX_RPCComponent:C2S_StartRunning(InSenderKey)
 end
 
 -- C2S：请求停止跑步（服务端执行）：唯一的离开入口，客户端 UI 按钮接入时调它
+--- 处理停止跑步请求。
+--- 执行端：仅服务端
+---@param InSenderKey number 玩家标识
 function YX_RPCComponent:C2S_StopRunning(InSenderKey)
     if not UGCGameSystem.IsServer() then return end -- 仅服务器执行
     local PC = self:GetSenderPC(InSenderKey)
@@ -333,6 +377,9 @@ function YX_RPCComponent:C2S_StopRunning(InSenderKey)
 end
 
 -- S2C：每走一步（纯表现 → 不可靠）：把本步增加的面板速度广播给本机 UI
+--- 通知客户端单步速度增量。
+--- 执行端：仅客户端
+---@param StepPanelSpeed string|number 单步增加的面板速度
 function YX_RPCComponent:S2C_RunningStep(StepPanelSpeed)
     if UGCGameSystem.IsServer() then return end -- 仅客户端执行
     local PlayerState = UGCGameSystem.GetLocalPlayerState()
@@ -343,6 +390,8 @@ function YX_RPCComponent:S2C_RunningStep(StepPanelSpeed)
 end
 
 -- S2C 每组力量训练结算的纯表现通知，复用训练步数委托。
+--- 同步单次力量训练增量。
+---@param Amount string|number 本次训练增加的面板速度或力量
 function YX_RPCComponent:RPC_StrengthTrainingStep(Amount)
     if UGCGameSystem.IsServer() then return end
     local PlayerState = UGCGameSystem.GetLocalPlayerState()
@@ -352,6 +401,9 @@ function YX_RPCComponent:RPC_StrengthTrainingStep(Amount)
 end
 
 -- S2C：开始/停止跑步状态变化（可靠）：供 UI 切换按钮状态
+--- 通知客户端跑步状态。
+--- 执行端：仅客户端
+---@param bRunning boolean 是否正在跑步
 function YX_RPCComponent:S2C_RunningState(bRunning)
     if UGCGameSystem.IsServer() then return end -- 仅客户端执行
     local PlayerState = UGCGameSystem.GetLocalPlayerState()
@@ -377,6 +429,7 @@ end
 
 -- MC：所有客户端统一执行「原地跑表现」广播（远程角色的表现只能各端自己播）
 --- 执行端：双端可用（客户端必执行；服务端只有 Listen Server 主机才执行，纯 DS 跳过）
+--- 广播指定玩家的跑步动画状态。
 ---@param PlayerKey number 目标玩家 Key
 ---@param bRunning boolean true 播放原地跑，false 还原
 function YX_RPCComponent:MC_RunningAnim(PlayerKey, bRunning)
@@ -392,6 +445,7 @@ end
 -- MC：收到「正在跑的玩家列表」快照，对列表内的玩家补播原地跑（幂等，已在播不会重播）
 -- 只补播、不补停：停止由可靠的 MC_RunningAnim 负责，快照早到不会把刚开播的动画误停
 --- 执行端：双端可用（客户端必执行；服务端只有 Listen Server 主机才执行，纯 DS 跳过）
+--- 同步当前跑步玩家列表。
 ---@param KeysText string 逗号分隔的 PlayerKey 文本
 function YX_RPCComponent:MC_RunningAnimSnapshot(KeysText)
     if KeysText == nil or KeysText == "" then
@@ -407,6 +461,10 @@ end
 
 -- S2C：锁定/解锁本机玩家的控制（移动输入 + 本地动作压制，跑步机吸附后锁定）
 -- SetIgnoreMoveInput 只对本端生效，服务端锁不住客户端的输入，必须由客户端自己锁
+--- 按来源更新客户端操作锁。
+--- 执行端：仅客户端
+---@param bLock boolean 是否锁定玩家操作
+---@param Source string 操作锁的来源标识
 function YX_RPCComponent:S2C_SetControlLock(bLock, Source)
     if UGCGameSystem.IsServer() then return end -- 仅客户端执行
     local PC = UGCGameSystem.GetLocalPlayerController()

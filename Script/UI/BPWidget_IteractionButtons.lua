@@ -19,7 +19,6 @@
 ---@field WidgetSwitcher_PickDrop UWidgetSwitcher
 --Edit Below--
 local BPWidget_IteractionButtons = { bInitDoOnce = false }
-local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 -- 交互按钮 UI：控制原始宝物的拾取、放下、鉴定与完成鉴定
 --   WidgetSwitcher_PickDrop：index 0 = 偷取(pick)，index 1 = 放下(drop)，index 2 = 鉴定(incubate)，
 --                            index 3 = 完成鉴定(finish hatch)，index 4 = 收入背包(put in)，
@@ -32,9 +31,11 @@ local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 --   背包手持物在领地外不可放下，野外手持物进入大厅自动入包；
 --   未持有且附近有可拾取的原始宝物 → 显示 偷取；都没有 → 折叠
 -- 交互状态刷新间隔（秒）
-BPWidget_IteractionButtons.RefreshInterval = StealXConfig.Treasure.RefreshInterval
+BPWidget_IteractionButtons.RefreshInterval = 0.1
 -- 长按进度刷新间隔（秒）
-BPWidget_IteractionButtons.ProgressInterval = StealXConfig.Treasure.ProgressInterval
+BPWidget_IteractionButtons.ProgressInterval = 0.05
+--- 初始化交互按钮。
+--- 执行端：仅客户端
 function BPWidget_IteractionButtons:Construct()
 	if UGCGameSystem.IsServer() then return end
 	self:LuaInit()
@@ -62,6 +63,8 @@ function BPWidget_IteractionButtons:Construct()
 end
 -- function BPWidget_IteractionButtons:Tick(MyGeometry, InDeltaTime)
 -- end
+--- 解除交互绑定并清理定时器。
+--- 执行端：仅客户端
 function BPWidget_IteractionButtons:Destruct()
 	if UGCGameSystem.IsServer() then return end
 	if self.TrapHoldChanged then
@@ -79,6 +82,8 @@ function BPWidget_IteractionButtons:Destruct()
 	self:StopTimers()
 end
 -- [Editor Generated Lua] function define Begin:
+--- 绑定交互按钮事件。
+--- 执行端：仅客户端
 function BPWidget_IteractionButtons:LuaInit()
 	if self.bInitDoOnce then
 		return;
@@ -104,23 +109,33 @@ function BPWidget_IteractionButtons:LuaInit()
 	self:RefreshState()
 	-- Construct 启动刷新，控件重新显示时也会恢复刷新。
 end
+--- 按下偷取按钮开始长按。
+--- 执行端：仅客户端
 function BPWidget_IteractionButtons:Button_Steal_OnPressed()
 	self:StartOriginalTreasureHold("Pick", "OriginalTreasurePickUp")
 end
+--- 松开偷取按钮结束长按。
+--- 执行端：仅客户端
 function BPWidget_IteractionButtons:Button_Steal_OnReleased()
 	if self.HoldState == "Pick" then self:CancelOriginalTreasureHold() end
 end
+--- 点击放下手持宝物。
+--- 执行端：仅客户端
 function BPWidget_IteractionButtons:Button_Drop_OnClicked()
 	local GameState = UGCGameSystem.GetGameState()
 	GameState.YX_RPCComponent:SendToServerWithKey("C2S_DropOriginalTreasure")
 end
+--- 按下鉴定按钮开始长按。
 function BPWidget_IteractionButtons:Button_Incubate_OnPressed()
 	self:StartOriginalTreasureHold("Incubate", "OriginalTreasurePutDown")
 end
+--- 松开鉴定按钮结束长按。
 function BPWidget_IteractionButtons:Button_Incubate_OnReleased()
 	if self.HoldState == "Incubate" then self:CancelOriginalTreasureHold() end
 end
 -- 「完成鉴定」按钮：先把相机拉到原始宝物的 +Y 前方做展演，再请求服务端把原始宝物兑现成宝物
+--- 请求完成鉴定。
+--- 执行端：仅客户端
 function BPWidget_IteractionButtons:Button_FinishAuthenticate_OnClicked()
 	local controller = self:GetInteractionController()
 	local originalTreasureComponent = controller and controller.YXOriginalTreasureComponent
@@ -131,6 +146,8 @@ function BPWidget_IteractionButtons:Button_FinishAuthenticate_OnClicked()
 	GameState.YX_RPCComponent:SendToServerWithKey("C2S_FinishHatchOriginalTreasure")
 end
 -- 「收入背包」按钮：结束展演，宝物留在背包，玩家手动选择抱起
+--- 请求将宝物放入背包。
+--- 执行端：仅客户端
 function BPWidget_IteractionButtons:Button_PutIn_OnClicked()
 	if UGCGameSystem.IsServer() then return end
 	local controller = self:GetInteractionController()
@@ -140,18 +157,24 @@ function BPWidget_IteractionButtons:Button_PutIn_OnClicked()
 	end
 end
 -- 「展示」按钮：把手里的宝物摆到脚下的展台上
+--- 请求将成品摆上展台。
+--- 执行端：仅客户端
 function BPWidget_IteractionButtons:Button_Display_OnClicked()
 	ugcprint("[BPWidget_IteractionButtons] 点击展示按钮")
 	local GameState = UGCGameSystem.GetGameState()
 	GameState.YX_RPCComponent:SendToServerWithKey("C2S_DisplayTreasure")
 end
 -- 「拿起」按钮：把脚下展台上的宝物抱起来
+--- 请求取下展台上的宝物。
+--- 执行端：仅客户端
 function BPWidget_IteractionButtons:Button_Take_OnClicked()
 	ugcprint("[BPWidget_IteractionButtons] 点击拿起按钮")
 	local GameState = UGCGameSystem.GetGameState()
 	GameState.YX_RPCComponent:SendToServerWithKey("C2S_TakeFromTable")
 end
 -- 跑步机与原力量训练点共用离开按钮。举铃有独立的收起入口。
+--- 请求停止跑步训练。
+--- 执行端：仅客户端
 function BPWidget_IteractionButtons:Button_StopRunning_OnClicked()
 	local Mode, Controller = self:GetTrainingButtonMode()
 	if Mode == "strength_ready" or Mode == "strength_active" then
@@ -170,6 +193,8 @@ function BPWidget_IteractionButtons:Button_StopRunning_OnClicked()
 	end
 	GameState.YX_RPCComponent:SendToServerWithKey("C2S_StopRunning")
 end
+--- 请求将手持物品收回背包。
+--- 执行端：仅客户端
 function BPWidget_IteractionButtons:Button_TakeBack_OnClicked()
 	if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
 	local Serial = self:GetHeldMutationSerial()
@@ -191,6 +216,12 @@ end
 -- [Editor Generated Lua] function define End;
 
 -- 野外直接拾取的原始宝物没有背包格子，不显示收回。
+--- 读取可收回的手持宝物。
+--- 执行端：仅客户端
+---@return UGCPlayerController_C|nil 所属控制器
+---@return number|nil 背包槽位
+---@return table|nil 宝物条目
+---@return boolean|nil 是否为原始宝物
 function BPWidget_IteractionButtons:GetTakeBackItem()
 	if UGCGameSystem.IsServer() then return end
 	local PC = self:GetInteractionController()
@@ -204,6 +235,8 @@ function BPWidget_IteractionButtons:GetTakeBackItem()
 end
 
 -- 独立于交互切换器，可与「鉴定」或「展示」同时出现。
+--- 更新收回按钮。
+--- 执行端：仅客户端
 function BPWidget_IteractionButtons:RefreshTakeBack()
 	if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
 	local _, _, Item = self:GetTakeBackItem()
@@ -211,12 +244,17 @@ function BPWidget_IteractionButtons:RefreshTakeBack()
 	self.CanvasPanel_TakeBack:SetVisibility((Item or self:GetHeldMutationSerial()) and V.SelfHitTestInvisible or V.Collapsed)
 end
 
+--- 获取当前手持变异石序号。
+--- 执行端：仅客户端
+---@return number|nil 有效的手持序号
 function BPWidget_IteractionButtons:GetHeldMutationSerial()
 	if UGCGameSystem.IsServer() then return end
 	local Pawn = UGCGameSystem.GetLocalPlayerPawn()
 	if UE.IsValid(Pawn) and (Pawn.HeldMutationSerial or 0) > 0 then return Pawn.HeldMutationSerial end
 end
 
+--- 提交变异请求。
+--- 执行端：仅客户端
 function BPWidget_IteractionButtons:OnMutate()
 	if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
 	local PC = self:GetInteractionController()
@@ -227,6 +265,7 @@ function BPWidget_IteractionButtons:OnMutate()
 	UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_ConfirmMutation", Serial, Target)
 end
 
+--- 收回手持哑铃。
 function BPWidget_IteractionButtons:OnStowDumbbell()
 	local _, Controller, Pawn, _, BarMode = self:GetTrainingButtonMode()
 	if BarMode ~= "bar_active" then return end
@@ -235,6 +274,9 @@ function BPWidget_IteractionButtons:OnStowDumbbell()
 	end
 end
 
+--- 通知原始宝物长按状态变化。
+--- 执行端：仅客户端
+---@param Key string 原始宝物交互动画键
 function BPWidget_IteractionButtons.NotifyOriginalTreasureHold(Key)
 	if UGCGameSystem.IsServer() then return end
 	local GameState = UGCGameSystem.GetGameState()
@@ -245,6 +287,10 @@ function BPWidget_IteractionButtons.NotifyOriginalTreasureHold(Key)
 	end
 end
 
+--- 按交互状态查找长按目标。
+--- 执行端：仅客户端
+---@param State string 原始宝物交互状态
+---@return BP_OriginalTreasure_Base_C|nil 对应的原始宝物
 function BPWidget_IteractionButtons:GetHoldOriginalTreasure(State)
 	if UGCGameSystem.IsServer() then return end
 	local PC = self:GetInteractionController()
@@ -254,6 +300,10 @@ function BPWidget_IteractionButtons:GetHoldOriginalTreasure(State)
 	if State == "Incubate" then return OriginalTreasures:FindMyHeldOriginalTreasure() end
 end
 
+--- 启动原始宝物长按操作。
+--- 执行端：仅客户端
+---@param State string 原始宝物交互状态
+---@param Key string 原始宝物交互动画键
 function BPWidget_IteractionButtons:StartOriginalTreasureHold(State, Key)
 	if UGCGameSystem.IsServer() then return end
 	if self.HoldState or self:GetInteractionState() ~= State then return end
@@ -290,6 +340,10 @@ function BPWidget_IteractionButtons:StartOriginalTreasureHold(State, Key)
 	end, false)
 end
 
+--- 判断长按状态和目标是否仍然有效。
+--- 执行端：仅客户端
+---@param State string 原始宝物交互状态
+---@return boolean 长按状态和目标是否仍然有效
 function BPWidget_IteractionButtons:IsOriginalTreasureHoldValid(State)
 	if UGCGameSystem.IsServer() then return false end
 	return self.HoldState == State and UE.IsValid(self.HoldPawn)
@@ -298,6 +352,8 @@ function BPWidget_IteractionButtons:IsOriginalTreasureHoldValid(State)
 end
 
 -- 仅供本控件使用。从控件上下文获取玩家，客户端控件可回退到本地玩家。
+--- 获取交互控制器。
+---@return UGCPlayerController_C|nil 当前控制器
 function BPWidget_IteractionButtons:GetInteractionController()
 	local controller = self:GetOwningPlayer()
 	if UE.IsValid(controller) then return controller end
@@ -307,6 +363,12 @@ function BPWidget_IteractionButtons:GetInteractionController()
 	end
 end
 -- 仅供本控件使用。跑步和举铃独立返回，收尾时仍可离开跑步机。
+--- 确定训练按钮的显示模式。
+---@return string|nil 训练模式
+---@return UGCPlayerController_C|nil 所属控制器
+---@return UGCPlayerPawn_C|nil 当前角色
+---@return table|nil 力量训练状态委托
+---@return string|nil 哑铃快捷栏模式
 function BPWidget_IteractionButtons:GetTrainingButtonMode()
 	local Controller = self:GetInteractionController()
 	if not UE.IsValid(Controller) then return end
@@ -329,6 +391,8 @@ function BPWidget_IteractionButtons:GetTrainingButtonMode()
 	return Mode, Controller, Pawn, State.StrengthTrainingChangedDelegate, BarMode
 end
 -- 仅本控件使用。轮询时也检查委托是否晚到或已随 PlayerState 更换。
+--- 绑定力量训练状态通知。
+---@param Delegate table|nil 力量训练状态变更委托
 function BPWidget_IteractionButtons:BindStrengthTrainingDelegate(Delegate)
 	local Previous = self.StrengthTrainingDelegate
 	if Previous == Delegate then return end
@@ -337,6 +401,7 @@ function BPWidget_IteractionButtons:BindStrengthTrainingDelegate(Delegate)
 	if Delegate then Delegate:Add(self.RefreshState, self) end
 end
 -- 按当前交互状态刷新显示与切换项
+--- 处理陷阱回收操作。
 function BPWidget_IteractionButtons:OnRecoverTrap()
     if UGCGameSystem.IsServer() then return end
     local pc = self:GetInteractionController()
@@ -348,6 +413,8 @@ function BPWidget_IteractionButtons:OnRecoverTrap()
     UnrealNetwork.CallUnrealRPC(pc,pc,"RPC_RecoverTrap",trap)
 end
 
+--- 按交互状态刷新按钮。
+--- 执行端：仅客户端
 function BPWidget_IteractionButtons:RefreshState()
 	if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
 	self:RefreshTakeBack()
@@ -410,6 +477,10 @@ function BPWidget_IteractionButtons:RefreshState()
 	end
 end
 -- 从控件所属玩家的原始宝物组件读取当前交互状态。
+--- 查询当前可执行的交互。
+---@return string 交互状态，无交互时为 None
+---@return AActor|nil 交互目标
+---@return number|nil 手持操作序号
 function BPWidget_IteractionButtons:GetInteractionState()
 	local controller = self:GetInteractionController()
 	local originalTreasureComponent = controller and controller.YXOriginalTreasureComponent
@@ -421,11 +492,16 @@ function BPWidget_IteractionButtons:GetInteractionState()
 	end
 	return State, Target, Serial
 end
+--- 取消原始宝物长按操作。
+--- 执行端：仅客户端
 function BPWidget_IteractionButtons:CancelOriginalTreasureHold()
 	self:EndOriginalTreasureHold(false)
 end
 
 -- 偷取和鉴定待确认时只结束读条，保留最后一帧和手中的模型。
+--- 结束长按并处理角色姿势。
+--- 执行端：仅客户端
+---@param KeepPose boolean|nil 是否保留当前姿势
 function BPWidget_IteractionButtons:EndOriginalTreasureHold(KeepPose)
 	if self.HoldState then BPWidget_IteractionButtons.NotifyOriginalTreasureHold("Stop") end
 	self.HoldState = nil
@@ -446,6 +522,8 @@ function BPWidget_IteractionButtons:EndOriginalTreasureHold(KeepPose)
 	self.HoldPawn = nil
 end
 -- 移除全部定时器
+--- 停止交互定时器。
+--- 执行端：仅客户端
 function BPWidget_IteractionButtons:StopTimers()
 	if self.RefreshTimer ~= nil then
 		UGCTimerUtility.RemoveLuaTimer(self.RefreshTimer)

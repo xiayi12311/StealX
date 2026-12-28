@@ -2,6 +2,9 @@
 --Edit Below--
 local UGCPlayerState = {}
 local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
+
+local QuickBarRefreshDelay = 0.1  -- 摆放或取回成品后，延迟多久更新快捷栏（秒），让展台状态先更新。
+
 local QuickItem = UGCGameSystem.UGCRequire("Script.Common.QuickBarItem")
 local QuickKey = "QuickBar"
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
@@ -10,7 +13,7 @@ local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGui
 
 local CoinArchiveKey = "PlayerCoins"
 local SpeedArchiveKey = "PlayerPanelSpeed"
-local SpeedSaveInterval = StealXConfig.RunningMachine.SpeedSaveInterval
+local SpeedSaveInterval = 3  -- 上机期间保存面板速度的间隔（秒）。停止训练时另存一次。
 local InitialPanelSpeed = StealXConfig.RunningMachine.InitialPanelSpeed
 
 local ShovelLevelKey = "ShovelLevel"
@@ -64,10 +67,15 @@ UGCPlayerState.StrengthTrainingState = ""
 -- 同步、存档和加减始终保留十进制原值，移动倍率在跑步机组件内单独换算。
 UGCPlayerState.PlayerPanelSpeed = InitialPanelSpeed
 
+--- 读取玩家面板速度。
+--- 执行端：双端可用
+---@return string|number 面板速度 S，未初始化时取配置初值
 function UGCPlayerState:GetPanelSpeed()
     return self.PlayerPanelSpeed or InitialPanelSpeed
 end
 
+--- 通知客户端面板速度变化。
+--- 执行端：仅客户端
 function UGCPlayerState:OnRep_PlayerPanelSpeed()
     if UGCGameSystem.IsServer() then return end
     if self.PanelSpeedChangedDelegate then
@@ -317,6 +325,10 @@ function UGCPlayerState:SaveQuickLayout(Layout, bFolded, Granted)
 end
 
 -- 背包缩短时把相关引用和背包写进同一次整档，写入失败不推进任何格号。
+--- 检查容量并写入背包改动。
+---@param Changes table 待写入的存档字段及对应值
+---@param Layout table|nil 更新后的快捷栏布局
+---@return boolean 是否保存成功
 function UGCPlayerState:WriteBagChanges(Changes, Layout)
     if not UGCGameSystem.IsServer() then return false end
     local UID = self:GetArchiveUID()
@@ -329,6 +341,10 @@ function UGCPlayerState:WriteBagChanges(Changes, Layout)
     return self:IsSingleSaveSizeEnough(Data) and self:SaveArchiveTable(Data)
 end
 
+--- 提交移除物品后的背包布局。
+---@param Kind string 背包物品类别标识
+---@param Slot number 宝物背包槽位序号
+---@param Layout table|nil 更新后的快捷栏布局
 function UGCPlayerState:CommitBagRemoval(Kind, Slot, Layout)
     if not UGCGameSystem.IsServer() then return end
     self.QuickLayout = Layout or self.QuickLayout
@@ -340,12 +356,17 @@ function UGCPlayerState:CommitBagRemoval(Kind, Slot, Layout)
 end
 
 -- 只同步给所属控制器。重连更换控制器时重新推送当前存档。
+--- 同步原始宝物列表。
+--- 执行端：仅服务端
 function UGCPlayerState:SyncOriginalTreasures()
     if not UGCGameSystem.IsServer() then return end
     local PC = UGCGameSystem.GetPlayerControllerByPlayerState(self)
     if UE.IsValid(PC) then PC.OriginalTreasureBag = self:GetPublicOriginalTreasures() end
 end
 
+--- 生成可同步的原始宝物列表。
+--- 执行端：仅服务端
+---@return table|nil 对外展示的背包条目
 function UGCPlayerState:GetPublicOriginalTreasures()
     if not UGCGameSystem.IsServer() then return end
     local Items = {}
@@ -363,6 +384,12 @@ function UGCPlayerState:GetPublicOriginalTreasures()
 end
 
 -- 读档与入包使用相同的字段和数值范围。
+--- 创建原始宝物记录。
+--- 执行端：双端可用
+---@param TypeID number 宝物类型编号
+---@param Scale number 宝物尺寸倍率
+---@param Variant number 隐藏款标志与天然词条组合编码
+---@return table|nil 解码后的原始宝物条目
 function UGCPlayerState.MakeOriginalTreasure(TypeID, Scale, Variant)
     TypeID, Scale = tonumber(TypeID), tonumber(Scale)
     if not TypeID or TypeID <= 0 or TypeID % 1 ~= 0 then return end
@@ -373,6 +400,10 @@ function UGCPlayerState.MakeOriginalTreasure(TypeID, Scale, Variant)
 end
 
 -- 字段顺序及示例见文件顶部 OriginalTreasureBagKey。
+--- 序列化原始宝物列表。
+--- 执行端：双端可用
+---@param Items table 宝物记录列表
+---@return table 原始宝物存档数据
 function UGCPlayerState.PackOriginalTreasures(Items)
     local Saved = {}
     for i, Item in ipairs(Items) do
@@ -464,6 +495,8 @@ function UGCPlayerState:SellBagItem(bOriginal, Slot, Price)
     return true
 end
 
+--- 加载原始宝物存档。
+--- 执行端：仅服务端
 function UGCPlayerState:LoadOriginalTreasures()
     if not UGCGameSystem.IsServer() then return end
     local Saved = self:GetDataByKey(OriginalTreasureBagKey, {})
@@ -501,6 +534,14 @@ function UGCPlayerState:LoadOriginalTreasures()
 end
 
 -- 字段顺序及示例见文件顶部 IncubatingKey 和 TreasureBagKey。
+--- 打包鉴定中或已鉴定的宝物。
+--- 执行端：双端可用
+---@param Items table 宝物记录列表
+---@param bIncubating boolean 是否按鉴定中的记录格式处理
+---@param FinishOverrides table|nil 按宝物条目指定的结束时间（秒）
+---@param Target table|nil 需要更新变异的宝物条目
+---@param NewMask number|nil 目标宝物更新后的变异位掩码
+---@return table 宝物存档数据
 function UGCPlayerState.PackAppraisalItems(Items, bIncubating, FinishOverrides, Target, NewMask)
     local Saved = {}
     for _, Item in ipairs(Items) do
@@ -520,6 +561,8 @@ function UGCPlayerState.PackAppraisalItems(Items, bIncubating, FinishOverrides, 
 end
 
 -- 入夜或恢复存档时，先按旧截止点还原进度，再套用当前夜晚。每位玩家只写一次。
+--- 更新夜间鉴定进度。
+--- 执行端：仅服务端
 function UGCPlayerState:RefreshAppraisalNight()
     if not UGCGameSystem.IsServer() then return end
     if not self.IncubatingTreasures or #self.IncubatingTreasures == 0 then return end
@@ -546,6 +589,9 @@ function UGCPlayerState:RefreshAppraisalNight()
     self:SavePendingAppraisals()
 end
 
+--- 保存待完成的鉴定。
+--- 执行端：仅服务端
+---@return boolean 是否保存成功
 function UGCPlayerState:SavePendingAppraisals()
     if not UGCGameSystem.IsServer() then return false end
     if not self.bAppraisalSavePending then return true end
@@ -562,6 +608,9 @@ function UGCPlayerState:SavePendingAppraisals()
 end
 
 -- GM 只处理场上仍在计时的记录。每位玩家只写一次，保存成功后再推进场景状态。
+--- 结束仍在进行的鉴定计时。
+--- 执行端：仅服务端
+---@return number 处理的宝物数量（件）
 function UGCPlayerState:ExpireActiveAppraisals()
     if not UGCGameSystem.IsServer() then return 0 end
     local Overrides, Count = {}, 0
@@ -586,6 +635,11 @@ function UGCPlayerState:ExpireActiveAppraisals()
     return Count
 end
 
+--- 还原宝物存档。
+--- 执行端：双端可用
+---@param Saved table 已保存的宝物数据
+---@param bIncubating boolean 是否按鉴定中的记录格式处理
+---@return table|nil 还原后的宝物列表
 function UGCPlayerState.UnpackAppraisalItems(Saved, bIncubating)
     if type(Saved) ~= "table" then return end
     local Values, Count = {}, 0
@@ -621,6 +675,11 @@ function UGCPlayerState.UnpackAppraisalItems(Saved, bIncubating)
     return Items
 end
 
+--- 合并已有图鉴与宝物记录。
+--- 执行端：仅服务端
+---@param Saved string|nil 已保存的图鉴编号串
+---@param Items table 宝物记录列表
+---@return string|nil 以逗号分隔的已解锁编号
 function UGCPlayerState.BuildTreasureAtlas(Saved, Items)
     if not UGCGameSystem.IsServer() then return end
     local Seen, IDs = {}, {}
@@ -633,6 +692,9 @@ function UGCPlayerState.BuildTreasureAtlas(Saved, Items)
     return table.concat(IDs, ",")
 end
 
+--- 发布图鉴数据。
+--- 执行端：仅服务端
+---@param Value string 已解锁的宝物编号串
 function UGCPlayerState:PublishTreasureAtlas(Value)
     if not UGCGameSystem.IsServer() then return end
     self.TreasureAtlas = Value
@@ -640,6 +702,8 @@ function UGCPlayerState:PublishTreasureAtlas(Value)
     if UE.IsValid(PC) then PC.TreasureAtlas = Value end
 end
 
+--- 加载鉴定和成品存档。
+--- 执行端：仅服务端
 function UGCPlayerState:LoadAppraisalArchive()
     if not UGCGameSystem.IsServer() then return end
     self.IncubatingTreasures = UGCPlayerState.UnpackAppraisalItems(self:GetDataByKey(IncubatingKey, {}), true)
@@ -657,6 +721,13 @@ function UGCPlayerState:LoadAppraisalArchive()
 end
 
 -- 跨两个存档键转移时从最新整档复制其他字段，一次提交，避免只扣除或只发放。
+--- 保存鉴定列表与背包之间的转移。
+---@param Pending table 待完成的鉴定列表
+---@param OtherKey string 参与转移的另一存档字段名
+---@param OtherItems table 转移后另一列表的存档数据
+---@param Atlas string|nil 已解锁的图鉴编号串
+---@param Layout table|nil 更新后的快捷栏布局
+---@return boolean 是否写入成功
 function UGCPlayerState:SaveAppraisalTransfer(Pending, OtherKey, OtherItems, Atlas, Layout)
     if not UGCGameSystem.IsServer() then return false end
     local Changes = {[IncubatingKey] = UGCPlayerState.PackAppraisalItems(Pending, true), [OtherKey] = OtherItems}
@@ -665,6 +736,12 @@ function UGCPlayerState:SaveAppraisalTransfer(Pending, OtherKey, OtherItems, Atl
 end
 
 -- 仅允许鉴定从本人背包抱出的原始宝物。扣除格子与新增鉴定记录一次写入，成功后才放下。
+--- 启动宝物鉴定。
+--- 执行端：仅服务端
+---@param Actor BP_OriginalTreasure_Base_C 原始宝物实例
+---@param Offset FVector 鉴定位置相对领地中心的偏移（厘米）
+---@param Duration number 持续时间（秒）
+---@return boolean 是否成功开始鉴定
 function UGCPlayerState:BeginTreasureAppraisal(Actor, Offset, Duration)
     if not UGCGameSystem.IsServer() then return false end
     if not self.bArchiveInited or not self.IncubatingTreasures or not self.TreasureBag
@@ -706,6 +783,9 @@ function UGCPlayerState:BeginTreasureAppraisal(Actor, Offset, Duration)
 end
 
 -- 展台上的成品不占格，背包抱出的物品仍保留原格子。
+--- 统计成品背包占用。
+--- 执行端：仅服务端
+---@return number|nil 已占用槽位数（格）
 function UGCPlayerState:GetTreasureBagUsed()
     if not UGCGameSystem.IsServer() or not self.TreasureBag then return end
     local Count = 0
@@ -715,6 +795,10 @@ function UGCPlayerState:GetTreasureBagUsed()
     return Count
 end
 
+--- 判断指定背包是否有剩余空间。
+--- 执行端：仅服务端
+---@param bOriginal boolean 是否为原始宝物
+---@return boolean 指定背包是否有剩余空间
 function UGCPlayerState:HasTreasureBagSpace(bOriginal)
     if not UGCGameSystem.IsServer() then return false end
     if bOriginal then
@@ -731,6 +815,11 @@ function UGCPlayerState:HasTreasureBagSpace(bOriginal)
 end
 
 -- 鉴定和 GM 发放共用成品入包逻辑，写档成功后再更新背包与图鉴。
+--- 将鉴定成品加入背包。
+--- 执行端：仅服务端
+---@param Entry table 宝物数据条目
+---@param Pending table|nil 移除本件宝物后的待鉴定列表，省略时使用当前列表
+---@return table|nil 新增的成品记录，未入包时为空
 function UGCPlayerState:AddAppraisedTreasure(Entry, Pending)
     if not UGCGameSystem.IsServer() then return end
     Pending = Pending or self.IncubatingTreasures
@@ -747,6 +836,11 @@ function UGCPlayerState:AddAppraisedTreasure(Entry, Pending)
 end
 
 -- 展演生成成功后立即入档。即使在点「收入背包」前掉线，重登也只有一件成品。
+--- 完成鉴定并登记成品。
+--- 执行端：仅服务端
+---@param Actor BP_OriginalTreasure_Base_C 原始宝物实例
+---@param Treasure BP_Treasure_Base_C 成品宝物实例
+---@return boolean 是否完成鉴定
 function UGCPlayerState:CompleteTreasureAppraisal(Actor, Treasure)
     if not UGCGameSystem.IsServer() then return false end
     local Entry = Actor.AppraisalEntry
@@ -768,6 +862,10 @@ function UGCPlayerState:CompleteTreasureAppraisal(Actor, Treasure)
 end
 
 -- 入口和扣石前均校验鉴定记录、归属和展演状态。
+--- 判断宝物是否仍在可变异的鉴定阶段。
+--- 执行端：仅服务端
+---@param Item table 宝物数据条目
+---@return boolean 宝物是否仍在可变异的鉴定阶段
 function UGCPlayerState:IsMutationAppraisalActive(Item)
     if not UGCGameSystem.IsServer() then return false end
     local Actor = Item and Item.Actor
@@ -776,6 +874,14 @@ function UGCPlayerState:IsMutationAppraisalActive(Item)
 end
 
 -- 仅服务端调用。先生成候选存档并检查容量，落盘前不改内存中的宝物。
+--- 校验并保存宝物变异。
+--- 执行端：仅服务端
+---@param PC UGCPlayerController_C 所属玩家控制器
+---@param Item table 宝物数据条目
+---@param Row table 对应的数据表配置行
+---@param bGM boolean 是否由 GM 指令触发
+---@return string|nil 操作提示
+---@return boolean|nil 变异成功时为 true
 function UGCPlayerState:ApplyTreasureMutation(PC, Item, Row, bGM)
     if not UGCGameSystem.IsServer() then return end
     if not self.bArchiveInited or self.bMutationBusy or self.bMutationBlocked
@@ -825,6 +931,11 @@ function UGCPlayerState:ApplyTreasureMutation(PC, Item, Row, bGM)
     return Row.MutationName .. "变异成功", true
 end
 
+--- 保存成品的展台位置。
+---@param Entry table 宝物数据条目
+---@param TableID number 展台编号，0 表示未摆放
+---@param bPlacing boolean 是否正在摆上展台
+---@return boolean 是否保存成功
 function UGCPlayerState:SaveTreasureDisplay(Entry, TableID, bPlacing)
     if not UGCGameSystem.IsServer() then return false end
     if not self.TreasureBag or not Entry then return false end
@@ -834,7 +945,7 @@ function UGCPlayerState:SaveTreasureDisplay(Entry, TableID, bPlacing)
             if not bPlacing and TableID == 0 and not GameData.OccupiesTreasureBagSlot(Item)
                 and not self:HasTreasureBagSpace(false) then return false end
             -- 下一帧读取放置结果，兼容没有编号的展台。
-            UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.QuickBarRefreshDelay, function()
+            UGCTimerUtility.CreateLuaTimer(QuickBarRefreshDelay, function()
                 if not UE.IsValid(self) then return end
                 local Bar = self:GetQuickBar()
                 if Bar then Bar:Publish(self) end
@@ -864,6 +975,11 @@ function UGCPlayerState:SaveTreasureDisplay(Entry, TableID, bPlacing)
 end
 
 -- 写成功后才替换缓存，失败时旧存档和手持物都保留。
+--- 将场景原始宝物存入背包。
+--- 执行端：仅服务端
+---@param OriginalTreasure BP_OriginalTreasure_Base_C 原始宝物实例
+---@return boolean 是否成功入包
+---@return string|nil 入包失败原因
 function UGCPlayerState:StoreOriginalTreasure(OriginalTreasure)
     if not UGCGameSystem.IsServer() then return false end
     if not self.bArchiveInited or not self.OriginalTreasureBag or not UE.IsValid(OriginalTreasure)
@@ -880,6 +996,11 @@ function UGCPlayerState:StoreOriginalTreasure(OriginalTreasure)
 end
 
 -- 大厅入包和 GM 发放共用容量、写档和同步流程。
+--- 向原始宝物背包添加记录。
+--- 执行端：仅服务端
+---@param Entry table 宝物数据条目
+---@return boolean 是否添加成功
+---@return string|nil 添加失败原因
 function UGCPlayerState:AddOriginalTreasure(Entry)
     if not UGCGameSystem.IsServer() then return false end
     if not self.bArchiveInited or not self.OriginalTreasureBag then return false, "背包尚未就绪" end
@@ -899,6 +1020,7 @@ function UGCPlayerState:AddOriginalTreasure(Entry)
 end
 
 -- 仅供本文件使用。新玩家从一级跑步机和一级铲子开始，拖尾 ID 为 0 时没有加成。
+--- 加载训练等级。
 function UGCPlayerState:LoadTrainingLevels()
     if not UGCGameSystem.IsServer() then return end
     local ShovelLevel = tonumber(self:GetDataByKey(ShovelLevelKey, 1))
@@ -911,6 +1033,8 @@ function UGCPlayerState:LoadTrainingLevels()
 end
 
 -- 认领与读档顺序不固定，两处都尝试刷新。
+--- 刷新跑步机等级。
+--- 执行端：仅服务端
 function UGCPlayerState:RefreshRunningMachineLevel()
     if not UGCGameSystem.IsServer() or not self.RunningMachineLevel then return end
     local PC = UGCGameSystem.GetPlayerControllerByPlayerState(self)
@@ -925,6 +1049,10 @@ function UGCPlayerState:RefreshRunningMachineLevel()
     end
 end
 
+--- 更新跑步机等级。
+--- 执行端：仅服务端
+---@param Level number 跑步机等级
+---@return boolean 等级是否更新成功
 function UGCPlayerState:SetRunningMachineLevel(Level)
     if not UGCGameSystem.IsServer() or not self.bArchiveInited then return false end
     if type(Level) ~= "number" or not GameData.GetRunningMachineConfig(Level) then return false end
@@ -952,6 +1080,8 @@ function UGCPlayerState:SetShovelLevel(Level)
 end
 
 -- 服务端读档前可能已经踩上跑步机。按顺序重放这段时间的增减或直接设置。
+--- 加载面板速度存档。
+--- 执行端：仅服务端
 function UGCPlayerState:LoadPanelSpeed()
     if not UGCGameSystem.IsServer() then return end
     local Value = BigNumber.ParseDecimal(self:GetDataByKey(SpeedArchiveKey, InitialPanelSpeed))
@@ -982,6 +1112,13 @@ function UGCPlayerState:LoadPanelSpeed()
 end
 
 -- 仅供本文件使用。直接设置与增减共用同一套校验和精度上限。
+--- 计算调整后的面板速度。
+--- 执行端：仅服务端
+---@param Current string|number 当前面板速度 S
+---@param Value string|number 面板速度 S
+---@param bAdd boolean 为 true 时累加，为 false 时直接赋值
+---@return string|nil 新面板速度 S
+---@return string|nil 本次调整使用的数值
 function UGCPlayerState:CalculatePanelSpeed(Current, Value, bAdd)
     if not UGCGameSystem.IsServer() then return end
     local Amount = BigNumber.ParseDecimal(Value, bAdd)
@@ -990,6 +1127,11 @@ function UGCPlayerState:CalculatePanelSpeed(Current, Value, bAdd)
     return Amount, Amount
 end
 
+--- 修改并同步面板速度。
+--- 执行端：仅服务端
+---@param Value string|number 面板速度 S
+---@param bAdd boolean 为 true 时累加，为 false 时直接赋值
+---@return string|nil 更新后的面板速度 S
 function UGCPlayerState:ChangePanelSpeed(Value, bAdd)
     if not UGCGameSystem.IsServer() then return end
     if bAdd and self.bSpeedArchiveInvalid then return end
@@ -1018,6 +1160,9 @@ function UGCPlayerState:ChangePanelSpeed(Value, bAdd)
 end
 
 -- 从上机开始计时，步进不会重置三秒窗口。离机时立即提交尾段。
+--- 更新跑步机训练状态。
+--- 执行端：仅服务端
+---@param bRunning boolean 是否正在跑步
 function UGCPlayerState:SetRunningMachineState(bRunning)
     if not UGCGameSystem.IsServer() then return end
     self.bRunningMachine = bRunning
@@ -1032,6 +1177,8 @@ function UGCPlayerState:SetRunningMachineState(bRunning)
     end, true, nil, SpeedSaveInterval, false, false)
 end
 
+--- 停止速度存档定时器。
+--- 执行端：仅服务端
 function UGCPlayerState:StopSpeedSaveTimer()
     if not UGCGameSystem.IsServer() then return end
     if self.SpeedSaveTimer then
@@ -1040,6 +1187,10 @@ function UGCPlayerState:StopSpeedSaveTimer()
     end
 end
 
+--- 保存当前面板速度。
+--- 执行端：仅服务端
+---@param bRetry boolean|nil 是否为重试保存
+---@return boolean 是否保存成功
 function UGCPlayerState:SavePanelSpeed(bRetry)
     if not UGCGameSystem.IsServer() then return false end
     if not self.bSpeedDirty then return true end

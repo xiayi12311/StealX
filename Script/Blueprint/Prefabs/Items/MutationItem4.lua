@@ -2,6 +2,8 @@
 --Edit Below--
 local MutationItem4 = {}
 
+--- 使用当前道具对应的变异石。
+--- 执行端：仅服务端
 function MutationItem4:OnUseV2()
     if not UGCGameSystem.IsServer() then return end
     local Bag = UGCItemSystemV2.GetOwnBackpackComponent(self)
