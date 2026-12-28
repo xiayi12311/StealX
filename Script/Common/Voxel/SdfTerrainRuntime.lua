@@ -321,6 +321,7 @@ end
 
 -- 仅扣血且三角形归档未变时不重新提交。切面重建后即使索引相同也要更新位置。
 function Runtime.SameCrackGroup(before, after)
+    if before == after then return true end
     if not before or #before ~= #after then return false end
     for i, index in ipairs(after) do
         if before[i] ~= index then return false end
@@ -401,7 +402,9 @@ end
 function Runtime.QueueCracks(state, target, geometry, ops, wound)
     local cracks = state.cracks
     local health, maximum = state.grid.vertexHealth, state.grid.crackMaxHealth
-    local bDamaged = cracks and maximum and health and next(health) and #geometry.indices > 0
+    -- 首次扣血尚未细分就回滚时，空的裂纹平面仍可在下一次命中时追加小格。
+    local bDamaged = cracks and maximum and health and next(health)
+        and (#geometry.indices > 0 or geometry.crackPlane ~= nil)
     local old = target.crackJob
     local compareBatch = ops and ops.CompareCrackBatch
     local before = compareBatch and bDamaged and Runtime.PreviousCrackCoverage(target, old)
@@ -416,11 +419,6 @@ function Runtime.QueueCracks(state, target, geometry, ops, wound)
         changed = nil
     end
     target.bCrackRescan = nil
-    -- 细分只生成坐标和格点键。同一平面连续扣血时沿用进度，换面后丢弃旧任务。
-    local subdivision
-    if target.bNeedsGrid and wound then
-        subdivision = old and old.geometry == geometry and old.subdivision or {chunk=wound}
-    end
     local index = cracks.last + 1
     if old then
         index = old.index
@@ -439,8 +437,12 @@ function Runtime.QueueCracks(state, target, geometry, ops, wound)
         ops=ops or Runtime, health=health, maximum=maximum, changed=changed,
         stages=cracks.stages, bSeparateInterior=cracks.interior ~= nil,
         stageCount=cracks.interior and 2*cracks.stages or cracks.stages,
-        previous=target.crackGroups, groups={}, stage=1, subdivision=subdivision,
+        previous=target.crackGroups, groups={}, stage=1,
     }
+    if wound and (target.bNeedsGrid or geometry.crackPlane) then
+        job.planeChunk = wound
+        job.subdivision = old and old.geometry == geometry and old.subdivision
+    end
     if ops then job.submitted = 0 end
     if compareBatch then
         job.compareBatch, job.before = compareBatch, before
@@ -514,17 +516,13 @@ function Runtime.TakeCrackSection(cracks)
     local section = cracks.spareSection
     if section then
         cracks.spareSection = nil
-        local vertices, normals = section.vertices, section.normals
-        local tangents, uv, indices = section.tangents, section.uv, section.indices
-        for i = #vertices, 1, -1 do
-            vertices[i], normals[i], tangents[i], uv[i] = nil, nil, nil, nil
-        end
-        for i = #indices, 1, -1 do indices[i] = nil end
+        -- 上一段用过的编号全部小于新起点。复用投影轴映射，不必反复建表或清空散列键。
+        section.indexBase = section.indexBase + section.vertexCount
     else
         section = Mesh.NewGeometry()
-        section.tangents = {}
+        section.tangents, section.vertexMaps, section.indexBase = {}, {{},{},{}}, 0
     end
-    section.vertexMaps = {}
+    section.vertexCount = 0
     return section
 end
 
@@ -540,11 +538,11 @@ function Runtime.BuildCrackMesh(state, job, group)
     local positions, records = cache.positions, geometry.crackRecords
     local uvCache, tangentCache = cache.uv, cache.tangents
     local src, points, normals = geometry.indices, geometry.vertices, geometry.normals
-    local axes, maps = geometry.projectionAxes, section.vertexMaps
+    local axes, maps, indexBase = geometry.projectionAxes, section.vertexMaps, section.indexBase
     local vertices, indices, outNormals = section.vertices, section.indices, section.normals
     local tangents, uv = section.tangents, section.uv
-    local count, cursor = #vertices, #indices
     local first = job.nextTriangle or 1
+    local count, cursor = section.vertexCount, (first-1)*3
     local last = math.min(#group, first + crackBatchTriangles - 1)
     for j = first, last do
         local i = group[j]
@@ -554,13 +552,12 @@ function Runtime.BuildCrackMesh(state, job, group)
             axes[i] = axis
         end
         local map = maps[axis]
-        if not map then map = {}; maps[axis] = map end
         local byNormal = tangentCache[axis]
         for k = i, i+2 do
             local v = src[k]+1
             local index = map[v]
-            if index == nil then
-                index = count
+            if not index or index < indexBase then
+                index = indexBase + count
                 map[v] = index
                 count = count+1
                 local normal = normals[v]
@@ -592,11 +589,19 @@ function Runtime.BuildCrackMesh(state, job, group)
                 tangents[count], uv[count] = tangent, coord
             end
             cursor = cursor+1
-            indices[cursor] = index
+            indices[cursor] = index - indexBase
         end
     end
+    section.vertexCount = count
     job.nextTriangle = last+1
     job.bReady = last == #group
+    if job.bReady then
+        -- 新段从头覆盖旧数组，只清除未覆盖的尾部。跨帧构建期间数组由本任务独占。
+        for i = #vertices, count+1, -1 do
+            vertices[i], outNormals[i], tangents[i], uv[i] = nil, nil, nil, nil
+        end
+        for i = #indices, cursor+1, -1 do indices[i] = nil end
+    end
 end
 
 function Runtime.SubmitCrackMesh(state, job, group)
@@ -623,9 +628,9 @@ function Runtime.SubmitCrackMesh(state, job, group)
             job.regraded = job.regraded + section.regraded
         end
     end
-    -- 只复用数组容器，段内映射和统计不随它传给下一段。限制下一次清空的工作量。
+    -- 仅复用有界的数组和数字映射。不同段的编号范围不重叠。
     if #group <= maxReusableCrackTriangles then
-        section.vertexMaps, section.added, section.regraded = nil, nil, nil
+        section.added, section.regraded = nil, nil
         state.cracks.spareSection = section
     end
     job.section, job.nextTriangle, job.bReady = nil, nil, nil
@@ -633,13 +638,24 @@ end
 
 function Runtime.StepCracks(state, job)
     local target = job.target
+    -- 命中只入队，检查是否需要扩展平面也放在裂纹预算内。
+    if job.planeChunk then
+        job.subdivision = Surface.PrepareCrackSubdivision(job.planeChunk, job.geometry, job.changed, job.subdivision)
+        job.planeChunk = nil
+    end
     if job.subdivision then
         local subdivide = job.ops.SubdivideCrackChunk or Surface.StepCrackSubdivision
         local geometry = subdivide(state.grid, job.subdivision)
         if geometry then
+            if job.changed then
+                local covered = geometry.crackPlane.covered
+                for key in pairs(job.changed) do covered[key] = true end
+            end
             job.geometry, target.geometry = geometry, geometry
+            if job.ops.monitor and job.subdivision.bAddedCells then
+                job.ops.monitor:AddCount("crack_subdivided_chunks", 1)
+            end
             target.bNeedsGrid, job.subdivision = false, nil
-            if job.ops.monitor then job.ops.monitor:AddCount("crack_subdivided_chunks", 1) end
         end
         return
     end
@@ -772,7 +788,7 @@ function Runtime.SubmitRenderedSections(state, target, geometry, crackOps, initi
     end
 end
 
--- 只细分首次受伤的平面显示网格，碰撞仍用原几何。
+-- 覆盖层只补受伤小格。旧版材质替换仍在首次受伤时细分整块平面，碰撞保持原样。
 function Runtime.SubmitWoundGeometry(state, chunk, render, crackOps)
     state.changedChunks[chunk.key] = chunk
     if state.cracks then
