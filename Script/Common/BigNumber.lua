@@ -124,6 +124,26 @@ function BigNumber.MultiplyInt(Value, Factor)
     if Product and #Product <= MaxDigits then return Product end
 end
 
+-- 仅倍率沿用浮点公式。拆成十进制有效数字和指数，金额逐位相乘，最后一次向上取整。
+function BigNumber.MultiplyCeil(Value, Factor)
+    local Base = BigNumber.Normalize(Value)
+    if not Base or type(Factor) ~= "number" or Factor < 0 or Factor >= math.huge then return end
+    if Factor % 1 == 0 and Factor <= MaxFactor then return BigNumber.MultiplyInt(Base, Factor) end
+    local Digits, Shift = BigNumber.DecimalParts(string.format("%.15g", Factor), MaxDigits)
+    if not Digits then return end
+    local Product = BigNumber.ProductDigits(Base, tonumber(Digits:sub(1, 14)), 0)
+    if #Digits == 15 then
+        Product = BigNumber.AddDigits(Product .. "0", BigNumber.ProductDigits(Base, tonumber(Digits:sub(15)), 0))
+    end
+    if Base == "0" then return "0" end
+    if Shift >= 0 then return BigNumber.Normalize(Product .. string.rep("0", Shift)) end
+    local Count = #Product + Shift
+    if Count <= 0 then return "1" end
+    local Whole = Product:sub(1, Count)
+    if Product:find("[1-9]", Count + 1) then Whole = BigNumber.AddDigits(Whole, "1") end
+    return BigNumber.Normalize(Whole)
+end
+
 -- 百分数转为万分数，34.56 表示 34.56%，即 3456 个万分点。
 function BigNumber.PercentToBP(Value)
     if type(Value) == "number" then Value = tostring(Value) end
@@ -239,12 +259,12 @@ function BigNumber.BuildUnits(Rows)
 end
 
 -- 只用于显示。显式参数优先，截断小数并去尾零，原始大数不转浮点数。
-function BigNumber.Compact(Value, DecimalPlaces)
+function BigNumber.Compact(Value, DecimalPlaces, CustomUnits)
     local Digits = BigNumber.Normalize(Value)
     if not Digits then return "--" end
     local State = UGCGameSystem and UGCGameSystem.GetGameState()
     local Config = State and UE.IsValid(State) and State:GetNumberDisplayConfig()
-    local Units = Config and Config.Units
+    local Units = CustomUnits or (Config and Config.Units)
     local Power, Suffix
     if #Digits > (Units and Units.ScientificAt or FallbackDigits) then
         Power = #Digits - 1

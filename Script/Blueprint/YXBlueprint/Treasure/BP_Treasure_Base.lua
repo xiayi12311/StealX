@@ -15,7 +15,7 @@ local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 
 -- 归属玩家 Key（鉴定者，0 = 未知）：仅服务端写入，不参与复制
 BP_Treasure_Base.OwnerKey = 0
-BP_Treasure_Base.CoinsPerSecond = 0
+BP_Treasure_Base.CoinsPerSecond = "0"
 
 -- 鉴定后才一起公开类型和款式。
 BP_Treasure_Base.TreasureAppearance = {}
@@ -40,7 +40,6 @@ BP_Treasure_Base.CarryOffsetZ = StealXConfig.Treasure.CarryOffsetZ
 -- 展台名称仅用于核对复制后的附着目标，空串表示未陈列。
 BP_Treasure_Base.DisplayTableName = ""
 
-local CoinItemID = StealXConfig.Treasure.CoinItemID
 local SettlementSeconds = StealXConfig.Treasure.SettlementSeconds
 local IncomeTextHeight = StealXConfig.Treasure.IncomeTextHeight
 local IncomeTextRange = StealXConfig.Treasure.IncomeTextRange -- 厘米，只控制客户端金币飘字
@@ -63,12 +62,12 @@ end
 function BP_Treasure_Base:ApplyIncomeText(Data)
     if UGCGameSystem.IsServer() then return end
     StopIncomeText(self)
-    local Owner, Amount = (Data or ""):match("^(%d+):(%d+%.?%d*)$")
+    local Owner, Amount = (Data or ""):match("^(%d+):(%d+)$")
     if not Owner then return end
     local OwnerKey = tonumber(Owner)
     local PC = UGCGameSystem.GetLocalPlayerController()
     if not UGCObjectUtility.IsObjectValid(PC) or UGCGameSystem.GetPlayerKeyByPlayerController(PC) ~= OwnerKey then return end
-    local Text = "+" .. Amount .. "金币"
+    local Text = "+" .. GameData.FormatCoins(Amount) .. "金币"
     self.IncomeTextTimer = UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.IncomeTextInterval, function()
         if not UGCObjectUtility.IsObjectValid(self) or not self.IncomeTextTimer then return end
         if not UGCObjectUtility.IsObjectValid(PC) or UGCGameSystem.GetPlayerKeyByPlayerController(PC) ~= OwnerKey then
@@ -325,30 +324,27 @@ end
 
 local function SettleIncome(Treasure, Income)
     if not UGCGameSystem.IsServer() then return end
-    -- 按累计整秒扣除实际到账数，避免定时器漂移和取回时重复结算。
+    -- 只推进已到账的整秒数，避免长时间展示导致累计乘积溢出。
     local Seconds = math.floor(UGCGameSystem.GetTimeSeconds(Treasure) - Income.Start)
-    local Due = math.floor(Seconds * Treasure.CoinsPerSecond) - Income.Paid
-    if Due <= 0 then return end
-
-    local PC = UGCGameSystem.GetPlayerControllerByPlayerKey(Income.OwnerKey)
-    local Added = 0
-    if UGCObjectUtility.IsObjectValid(PC) and UGCBackpackSystemV2.CheckInitPersistCompleted(PC) then
-        Added = PC:YXAddItem(CoinItemID, Due) or 0
-        Income.Paid = Income.Paid + Added
-    end
-    if Added < Due and Treasure.DisplayIncome ~= Income then
-        ugcprint(string.format("[BP_Treasure_Base] 展示结束仍有金币未到账 OwnerKey=%s 数量=%d",
-            tostring(Income.OwnerKey), Due - Added))
+    local Pending = Seconds - Income.PaidSeconds
+    if Pending <= 0 then return end
+    local Due = BigNumber.MultiplyInt(Treasure.CoinsPerSecond, Pending)
+    local State = UGCGameSystem.GetPlayerStateByPlayerKey(Income.OwnerKey)
+    if Due and UE.IsValid(State) and State:AddCoins(Due) then
+        Income.PaidSeconds = Seconds
+    elseif Treasure.DisplayIncome ~= Income then
+        ugcprint("[BP_Treasure_Base] 展示结束仍有金币未到账 OwnerKey=" .. tostring(Income.OwnerKey)
+            .. " 数量=" .. tostring(Due or "超过48位"))
     end
 end
 
 function BP_Treasure_Base:StartIncome()
     if not UGCGameSystem.IsServer() then return end
     local Key = self:GetOwnerKey()
-    if Key <= 0 or self.CoinsPerSecond <= 0 or self.DisplayIncome then return end
-    local Income = { OwnerKey = Key, Start = UGCGameSystem.GetTimeSeconds(self), Paid = 0 }
+    if Key <= 0 or not BigNumber.IsAtLeast(self.CoinsPerSecond, "1") or self.DisplayIncome then return end
+    local Income = { OwnerKey = Key, Start = UGCGameSystem.GetTimeSeconds(self), PaidSeconds = 0 }
     self.DisplayIncome = Income
-    self.IncomeTextData = string.format("%d:%s", Key, GameData.FormatTreasureIncome(self.CoinsPerSecond))
+    self.IncomeTextData = string.format("%d:%s", Key, self.CoinsPerSecond)
     Income.Timer = UGCTimerUtility.CreateLuaTimer(SettlementSeconds, function()
         if UGCObjectUtility.IsObjectValid(self) and self.DisplayIncome == Income and self:IsPlaced() then
             SettleIncome(self, Income)

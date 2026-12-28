@@ -36,7 +36,7 @@ function BPWidget_TreasureShopItem:SetItem(Data, Config, Shop, BagSlot, Icon, bO
     self.ItemIcon = Icon
     self.TextBlock_Name:SetText(GameData.TreasureDisplayName(Config, Data))
     local Price = GameData.GetTreasureSalePrice(Config, bOriginalTreasure)
-    self.TextBlock_Price:SetText(Price and string.format("%d 金币", Price) or "暂不可出售")
+    self.TextBlock_Price:SetText(Price and string.format("%s 金币", GameData.FormatCoins(Price)) or "暂不可出售")
     local bHasIcon = UE.IsValid(Icon)
     if bHasIcon then self.Image_Icon:SetBrushFromTexture(Icon, false) end
     self.Image_Icon:SetVisibility(bHasIcon and ESlateVisibility.HitTestInvisible or ESlateVisibility.Collapsed)

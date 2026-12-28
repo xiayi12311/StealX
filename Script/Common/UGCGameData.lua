@@ -240,16 +240,25 @@ end
 function UGCGameData.TreasureIncome(Config, Scale, Mask, MutationMask)
     local Set = UGCGameData.GetTreasureTraits(Mask)
     local Mutations = UGCGameData.GetMutations(MutationMask)
-    if not Set or not Mutations then return 0 end
+    if not Set or not Mutations then return "0" end
     local Rates = StealXConfig.Treasure
     local Size = Scale <= Rates.IncomeSizeBreak and Scale ^ Rates.IncomeSizeExponent
         or Rates.LargeIncomeBase * (Scale / Rates.IncomeSizeBreak) ^ Rates.LargeIncomeExponent
-    return math.ceil((tonumber(Config.CoinsPerSecond) or 0) * Size * Set.Ratio * Mutations.Ratio)
+    local Base = BigNumber.ParseConfig(Config.CoinsPerSecond)
+    -- 无效或越界时保留鉴定结果的收益字段，界面显示占位，展台不启动结算。
+    return BigNumber.MultiplyCeil(Base, Size * Set.Ratio * Mutations.Ratio) or ""
 end
 
-function UGCGameData.FormatTreasureIncome(Rate)
-    return (string.format("%.2f", Rate):gsub("%.?0+$", ""))
+local CoinUnits = { ScientificAt = 48 }
+for I, Suffix in ipairs({"万", "亿", "兆", "京", "垓", "秭", "穰", "沟", "涧", "正", "载"}) do
+    table.insert(CoinUnits, 1, {Power = I * 4, Suffix = Suffix})
 end
+
+function UGCGameData.FormatCoins(Value)
+    return BigNumber.Compact(Value, nil, CoinUnits)
+end
+
+UGCGameData.FormatTreasureIncome = UGCGameData.FormatCoins
 
 function UGCGameData.TreasureVariant(Item)
     return Item.Hidden + (Item.TraitMask or 0)
@@ -544,10 +553,10 @@ function UGCGameData.RollTreasureAttributes(Config, SizePath)
 end
 
 function UGCGameData.GetTreasureSalePrice(Config, bOriginal)
-    local Income = Config and tonumber(Config.CoinsPerSecond)
-    if not Income then return end
-    local Price = math.ceil(Income * (bOriginal and StealXConfig.Treasure.OriginalSaleFactor or StealXConfig.Treasure.SaleFactor))
-    if Price > 0 and Price <= 2147483647 then return Price end
+    local Income = Config and BigNumber.ParseConfig(Config.CoinsPerSecond)
+    local Rates = StealXConfig.Treasure
+    local Price = BigNumber.MultiplyCeil(Income, bOriginal and Rates.OriginalSaleFactor or Rates.SaleFactor)
+    if Price and Price ~= "0" then return Price end
 end
 
 return UGCGameData

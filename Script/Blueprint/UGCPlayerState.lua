@@ -8,6 +8,7 @@ local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local Delegate = require("common.Delegate")
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
 
+local CoinArchiveKey = "PlayerCoins"
 local SpeedArchiveKey = "PlayerPanelSpeed"
 local SpeedSaveInterval = StealXConfig.RunningMachine.SpeedSaveInterval
 local InitialPanelSpeed = StealXConfig.RunningMachine.InitialPanelSpeed
@@ -56,6 +57,7 @@ local TreasureRecordWidth = 5
 
 -- 已鉴定过的 TypeID 去重后按升序保存，独立于物品位置和持有数量。
 local AtlasKey = "TreasureAtlas"
+UGCPlayerState.PlayerCoins = ""
 UGCPlayerState.PlayerStrength = ""
 UGCPlayerState.StrengthTrainingState = ""
 
@@ -100,6 +102,7 @@ UGCPlayerState.ArchiveReadyDelegate = Delegate.New()
 
 function UGCPlayerState:ReceiveBeginPlay()
     self.PanelSpeedChangedDelegate = Delegate.New()
+    self.CoinsChangedDelegate = Delegate.New()
     self.StrengthChangedDelegate = Delegate.New()
     self.StrengthTrainingChangedDelegate = Delegate.New()
     UGCPlayerState.SuperClass.ReceiveBeginPlay(self)
@@ -255,6 +258,8 @@ function UGCPlayerState:InitArchiveWhenReady(Elapsed)
         self.bArchiveInited = true
         self.QuickRevision = 0
         self.QuickLayout, self.bQuickFolded, self.QuickGranted = QuickItem.Unpack(self:GetDataByKey(QuickKey, {}))
+        self.PlayerCoins = BigNumber.Normalize(self:GetDataByKey(CoinArchiveKey, "0")) or ""
+        if self.PlayerCoins == "" then ugcprint("[YXArchive] 金币存档无效，暂停金币交易") end
         self:LoadOriginalTreasures()
         self:LoadAppraisalArchive()
         local Bar = self:GetQuickBar()
@@ -379,39 +384,77 @@ function UGCPlayerState.PackOriginalTreasures(Items)
     return Saved
 end
 
--- 金币使用引擎背包，宝物使用玩家存档。仅在足额到账且保存成功后切换背包。
-function UGCPlayerState:SellBagItem(PC, bOriginal, Slot, Price)
+function UGCPlayerState:OnRep_PlayerCoins()
+    if UGCGameSystem.IsServer() then return end
+    if self.CoinsChangedDelegate then self.CoinsChangedDelegate:Broadcast(self.PlayerCoins) end
+end
+
+function UGCPlayerState:GetCoins()
+    return BigNumber.Normalize(self.PlayerCoins)
+end
+
+function UGCPlayerState:HasCoins(Amount)
+    return BigNumber.IsAtLeast(self.PlayerCoins, Amount)
+end
+
+function UGCPlayerState:SaveCoins()
     if not UGCGameSystem.IsServer() then return false end
+    if not self.bCoinsDirty then return true end
+    if not self:SaveDataByKey(CoinArchiveKey, self.PlayerCoins) then return false end
+    self.bCoinsDirty = false
+    return true
+end
+
+-- 同一玩家的多件展品共享一次延迟写入，写入失败时保留脏标记。
+function UGCPlayerState:AddCoins(Amount)
+    if not UGCGameSystem.IsServer() or self.bCoinsEnding then return false end
+    local Next = BigNumber.Add(self.PlayerCoins, Amount)
+    if not Next then return false end
+    if Next == self.PlayerCoins then return true end
+    self.PlayerCoins = Next
+    self.bCoinsDirty = true
+    if not self.CoinSaveTimer then
+        self.CoinSaveTimer = UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.SettlementSeconds, function()
+            if not UE.IsValid(self) or self.bCoinsEnding then return end
+            if self:SaveCoins() then
+                UGCTimerUtility.RemoveLuaTimer(self.CoinSaveTimer)
+                self.CoinSaveTimer = nil
+            end
+        end, true)
+    end
+    return true
+end
+
+function UGCPlayerState:SetCoins(Value)
+    if not UGCGameSystem.IsServer() or self.bCoinsEnding or not self:GetCoins() then return false end
+    local Next = BigNumber.Normalize(Value)
+    if not Next or not self:SaveDataByKey(CoinArchiveKey, Next) then return false end
+    self.PlayerCoins, self.bCoinsDirty = Next, false
+    return true
+end
+
+function UGCPlayerState:SpendCoins(Amount)
+    if not UGCGameSystem.IsServer() then return false end
+    return self:SetCoins(BigNumber.Subtract(self.PlayerCoins, Amount))
+end
+
+-- 将未落盘的展品收益、售价、背包及快捷栏一次写入，失败时保留原状态。
+function UGCPlayerState:SellBagItem(bOriginal, Slot, Price)
+    if not UGCGameSystem.IsServer() or self.bCoinsEnding then return false end
+    local Next = BigNumber.Add(self.PlayerCoins, Price)
+    local Bag = bOriginal and self.OriginalTreasureBag or self.TreasureBag
+    if not Next or Next == self.PlayerCoins or not Bag or not Bag[Slot] then return false end
     local Items = {}
-    for I, Item in ipairs(bOriginal and self.OriginalTreasureBag or self.TreasureBag) do
+    for I, Item in ipairs(Bag) do
         if I ~= Slot then Items[#Items + 1] = Item end
     end
     local Key = bOriginal and OriginalTreasureBagKey or TreasureBagKey
     local Saved = bOriginal and UGCPlayerState.PackOriginalTreasures(Items)
         or UGCPlayerState.PackAppraisalItems(Items, false)
-    if not self:IsSingleSaveSizeEnough(Saved) or not self:IsTotalSizeEnough(Key, Saved)
-        or not UGCBackpackSystemV2.CheckInitPersistCompleted(PC) then return false end
-
-    local CoinItemID = StealXConfig.Treasure.CoinItemID
-    local Added = PC:YXAddItem(CoinItemID, Price) or 0
     local Kind = bOriginal and "O" or "F"
     local Layout = QuickItem.RemoveLayout(self.QuickLayout, Kind, Slot)
-    local bSaved = false
-    if Added == Price then
-        if Layout then
-            bSaved = self:WriteBagChanges({[Key] = Saved}, Layout)
-        else
-            bSaved = self:SaveDataByKey(Key, Saved)
-        end
-    end
-    if not bSaved then
-        if Added > 0 and PC:YXRemoveItem(CoinItemID, Added) ~= Added then
-            self.bSaleBlocked = true
-            ugcprint("[UGCPlayerState] 出售金币回退失败，暂停交易 UID=" .. tostring(self:GetArchiveUID())
-                .. " Slot=" .. Slot .. " Added=" .. Added)
-        end
-        return false
-    end
+    if not self:WriteBagChanges({[Key] = Saved, [CoinArchiveKey] = Next}, Layout) then return false end
+    self.PlayerCoins, self.bCoinsDirty = Next, false
     if bOriginal then
         self.OriginalTreasureBag = Items
     else
@@ -1128,6 +1171,7 @@ function UGCPlayerState:FlushArchive()
         return false
     end
     local bSaved = self:SaveStrength()
+    if not self:SaveCoins() then bSaved = false end
     if not self:SavePendingAppraisals() then bSaved = false end
     if not self:SavePanelSpeed() then bSaved = false end
     for _, Item in ipairs(self.ArchiveFlushHandlers or {}) do
@@ -1204,6 +1248,11 @@ end
 function UGCPlayerState:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
         self.PendingOriginalTreasure = nil
+        self.bCoinsEnding = true
+        if self.CoinSaveTimer then
+            UGCTimerUtility.RemoveLuaTimer(self.CoinSaveTimer)
+            self.CoinSaveTimer = nil
+        end
         self.bStrengthEnding = true
         self.bSpeedEnding = true
         self:StopSpeedSaveTimer()
@@ -1219,6 +1268,7 @@ function UGCPlayerState:GetReplicatedProperties()
     return 
     "PlayerPanelSpeed",
     "bRunningMachine",
+    "PlayerCoins",
     "PlayerStrength",
     "StrengthTrainingState"
 end

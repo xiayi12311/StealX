@@ -616,7 +616,7 @@ function UGCPlayerController:C2S_SellTreasure(Request, bOriginal, Slot, TypeID, 
             .. " 原因=" .. Reason)
         if UE.IsValid(self.YXWidgetMangerComponent) then self.YXWidgetMangerComponent:ShowTipsUI_Server(Reason) end
     end
-    if not State or State.bSaleBlocked or self:IsTrapped() or type(bOriginal) ~= "boolean"
+    if not State or self:IsTrapped() or type(bOriginal) ~= "boolean"
         or type(Request) ~= "number" or Request % 1 ~= 0 or Request <= (self.LastSaleRequest or 0)
         or Request > 2147483647 or type(Slot) ~= "number" or Slot % 1 ~= 0 or Slot < 1 then
         Reject("当前无法出售")
@@ -647,12 +647,12 @@ function UGCPlayerController:C2S_SellTreasure(Request, bOriginal, Slot, TypeID, 
     end
     local Index = GameData.GetTreasureIndex(GameData.TreasureTablePath)
     local Price = GameData.GetTreasureSalePrice(Index and Index.ByType[Item.TypeID], bOriginal)
-    if not Price or not State:SellBagItem(self, bOriginal, Slot, Price) then
+    if not Price or not State:SellBagItem(bOriginal, Slot, Price) then
         Reject("出售失败，物品已保留")
         return
     end
     if UE.IsValid(self.YXWidgetMangerComponent) then
-        self.YXWidgetMangerComponent:ShowTipsUI_Server("出售成功，获得 " .. Price .. " 金币")
+        self.YXWidgetMangerComponent:ShowTipsUI_Server("出售成功，获得 " .. GameData.FormatCoins(Price) .. " 金币")
     end
     if not bOriginal then UnrealNetwork.CallUnrealRPC(self, self, "S2C_TreasureSold") end
 end
@@ -1070,8 +1070,9 @@ function UGCPlayerController:ParseCommand(InString)
         
         -- 剩余部分作为参数，用逗号连接
         if #parts > 1 then
-            -- 面板速度和力量通过字符串传输，避免 GM 输入丢失精度。
+            -- 面板速度、力量和金币通过字符串传输，避免 GM 输入丢失精度。
             local bKeepText = command == "setpanelspeed" or command == "addstrength" or command == "setstrength"
+                or command == "addcoins"
             for i = 2, #parts do
                 -- 自动类型转换函数
                 local function autoConvertType(value)
@@ -1481,6 +1482,32 @@ function UGCPlayerController:RegisterDefaultGMCommands()
             if UE.IsValid(Climbing) then Climbing:ResetClimbing(PC) end
             UGCPlayerControllerSystem.TeleportTo(PC, Pos.X, Pos.Y, Pos.Z)
         end),
+        ["AddCoins"] = ServerCommand("AddCoins", function(PC, InData)
+            if not UGCGameSystem.IsServer() then return end
+            local Text = type(InData) == "table" and InData[2] == nil and InData[1]
+            local Spend = type(Text) == "string" and Text:sub(1, 1) == "-"
+            local Amount = BigNumber.Normalize(Spend and Text:sub(2) or Text)
+            local State = UGCGameSystem.GetPlayerStateByPlayerController(PC)
+            local Error
+            if not Amount then
+                Error = "请输入最多 48 位的整数，负数扣除金币"
+            elseif not UE.IsValid(State) or not State:GetCoins() or State.bCoinsEnding then
+                Error = "金币存档尚未就绪"
+            elseif Amount == "0" then
+                return
+            elseif Spend then
+                if not State:HasCoins(Amount) then
+                    Error = "金币不足"
+                elseif not State:SpendCoins(Amount) then
+                    Error = "金币扣除失败"
+                end
+            elseif not State:AddCoins(Amount) then
+                Error = "增加后的金币不能超过 48 位"
+            end
+            if Error and UE.IsValid(PC.YXWidgetMangerComponent) then
+                PC.YXWidgetMangerComponent:ShowTipsUI_Server(Error)
+            end
+        end, true),
         ["AddStrength"] = StrengthCommand("AddStrength", true),
         ["SetStrength"] = StrengthCommand("SetStrength", false),
         ["SetGameAttributeValue"] = function(self, InData)
