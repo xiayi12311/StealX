@@ -483,7 +483,71 @@ end
 
 function UGCPlayerController:GetAvailableServerRPCs()
     return "RPC_QuickBar", "RPC_RecoverTrap", "RPC_TrapHand", "GM_Function", "RPC_RequestSdfHistory", "RPC_SetStrengthTraining", "C2S_CarryOriginalTreasure",
-        "C2S_RequestTreasurePage", "C2S_CarryTreasure", "C2S_SellTreasure", "C2S_ConfirmMutation", "C2S_StowMutationStone"
+        "C2S_RequestTreasurePage", "C2S_CarryTreasure", "C2S_SellTreasure", "C2S_ConfirmMutation", "C2S_StowMutationStone",
+        "C2S_UpgradeRunningMachine"
+end
+
+-- 客户端报价仅用于拒绝过期点击，扣款和升级均使用服务端配置。
+function UGCPlayerController:C2S_UpgradeRunningMachine(ShownLevel, ShownCost)
+    if not UGCGameSystem.IsServer() then return end
+    local Key = UGCGameSystem.GetPlayerKeyByPlayerController(self)
+    local State = UGCGameSystem.GetPlayerStateByPlayerController(self)
+    local Territory = self.YXTerritoryComponent
+    local Machine = UE.IsValid(Territory) and Territory:GetOwnedRunningMachine() or nil
+    local Training = self.YXRunningMachineComponent
+    local Now = UE.IsValid(Training) and Training:GetServerTimeSeconds() or nil
+    if not Now or Now < (self.NextMachineUpgradeTime or 0) then
+        ugcprint("[UGCPlayerController] 拒绝跑步机升级，计时未就绪或点击过快 PlayerKey=" .. tostring(Key))
+        return
+    end
+    self.NextMachineUpgradeTime = Now + 0.3
+    local Message
+    if not Key or Key <= 0 or not UE.IsValid(State) or not State.bArchiveInited
+        or UGCGameSystem.GetPlayerKeyByPlayerState(State) ~= Key
+        or not UE.IsValid(Machine) or Machine.MachineOwnerKey ~= Key
+        or type(State.RunningMachineLevel) ~= "number" then
+        Message = "自己的跑步机尚未就绪"
+    elseif not Machine:IsUpgradeInRange(UGCGameSystem.GetPlayerPawnByPlayerController(self)) then
+        Message = "请靠近自己的跑步机立牌再升级"
+    else
+        local Level, Cost, Reason = GameData.GetRunningMachineUpgrade(State.RunningMachineLevel)
+        if not Level then
+            Message = "跑步机" .. Reason
+        elseif ShownLevel ~= State.RunningMachineLevel or ShownCost ~= Cost then
+            Message = "升级信息已变化，请重新确认"
+        else
+            Message = self:PayForRunningMachineUpgrade(State, Level, Cost)
+        end
+    end
+    ugcprint("[UGCPlayerController] 跑步机升级 PlayerKey=" .. tostring(Key) .. " " .. Message)
+    if UE.IsValid(self.YXWidgetMangerComponent) then
+        self.YXWidgetMangerComponent:ShowTipsUI_Server(Message)
+    end
+end
+
+function UGCPlayerController:PayForRunningMachineUpgrade(State, Level, Cost)
+    if not UGCGameSystem.IsServer() then return end
+    local CoinID = GameData.CoinItemID
+    if not UGCBackpackSystemV2.CheckInitPersistCompleted(self) then return "背包尚未就绪" end
+    if (UGCBackpackSystemV2.GetItemCountV2(self, CoinID) or 0) < Cost then
+        return "金币不足，升级需要 " .. Cost .. " 金币"
+    end
+    local Paid = 0
+    if Cost > 0 then Paid = self:YXRemoveItem(CoinID, Cost) or 0 end
+    if Paid == Cost and State:SetRunningMachineLevel(Level) then
+        return "跑步机已升至 " .. Level .. " 级，消耗 " .. Cost .. " 金币"
+    end
+    -- 部分扣款或等级保存失败，只退实际扣除的金币。
+    if Paid > 0 then
+        local Refunded = self:YXAddItem(CoinID, Paid) or 0
+        if Refunded ~= Paid then
+            ugcprint("[UGCPlayerController] 跑步机升级退款异常 PlayerKey="
+                .. tostring(UGCGameSystem.GetPlayerKeyByPlayerController(self))
+                .. " Paid=" .. Paid .. " Refunded=" .. Refunded)
+            return "升级失败，金币未全部退回"
+        end
+    end
+    return "跑步机升级失败，请重试"
 end
 
 -- 客户端只指定选择，实际生成数据以所属 PlayerState 的存档为准。

@@ -1,4 +1,6 @@
 ---@class BP_RunningMachine_Base_C:AActor
+---@field Widget UWidgetComponent
+---@field StaticMesh_Sign UStaticMeshComponent
 ---@field StaticMesh UStaticMeshComponent
 ---@field Belt_ClosedEnds UStaticMeshComponent
 ---@field Box UBoxComponent
@@ -93,19 +95,204 @@ function BP_RunningMachine_Base:OnRep_MachineOwnerKey()
     self:RefreshMachineVisibility()
 end
 
--- 只切换机身和履带的本地显示，保留 Box 的上机检测。
---- 根据本机玩家、机器归属和运行状态切换模型显示。
+-- 只有本机拥有的跑步机维护点击层，其他领地不创建定时器或透明 UI。
+local RangeSquared = 1000 * 1000 -- 玩家 Pawn 到立牌 Widget 中心的距离上限为 10 米，单位厘米。
+local TraceColor = {R=0, G=0, B=0, A=1}
+
+function BP_RunningMachine_Base:StopUpgradeInput()
+    if UGCGameSystem.IsServer() then return end
+    local State = self.UpgradeInput
+    self.UpgradeInput = nil
+    if not State then return end
+    if State.Timer then
+        UGCTimerUtility.RemoveLuaTimer(State.Timer)
+        State.Timer = nil
+    end
+    if UE.IsValid(State.Panel) then UGCWidgetUtility.DestroyWidget(State.Panel) end
+end
+
+function BP_RunningMachine_Base:RefreshUpgradeText()
+    if UGCGameSystem.IsServer() or not self.UpgradeInput or not UE.IsValid(self.Widget) then return end
+    local View = self.Widget:GetUserWidgetObject()
+    if UE.IsValid(View) then
+        View:SetUpgradeLevel(self.MachineLevel)
+        self.UpgradeInput.View = View
+    end
+    local Panel = self.UpgradeInput.Panel
+    if UE.IsValid(Panel) then Panel:SetUpgradeLevel(self.MachineLevel) end
+end
+
+function BP_RunningMachine_Base:SetUpgradeVisible(bVisible)
+    if UGCGameSystem.IsServer() then return end
+    if UE.IsValid(self.StaticMesh_Sign) then self.StaticMesh_Sign:SetHiddenInGame(not bVisible, false) end
+    local Widget = self.Widget
+    if UE.IsValid(Widget) then Widget:SetHiddenInGame(not bVisible, false) end
+    if not bVisible or not UE.IsValid(Widget) then
+        if UE.IsValid(Widget) then Widget:SetCollisionEnabled(0) end
+        self:StopUpgradeInput()
+        return
+    end
+    if self.UpgradeInput then return end
+    Widget:SetCollisionResponseToAllChannels(ECollisionResponse.ECR_Ignore)
+    Widget:SetCollisionResponseToChannel(ECollisionChannel.ECC_Visibility, ECollisionResponse.ECR_Block)
+    Widget:SetCollisionEnabled(1)
+    local State = {Frame=0, bNear=false, bVisible=false, bLoading=false}
+    self.UpgradeInput = State
+    self:RefreshUpgradeText()
+    State.Timer = UGCTimerUtility.CreateLuaTimer(1 / 30, function()
+        if not UE.IsValid(self) or self.UpgradeInput ~= State then return end
+        local bShow = self:UpdateUpgradeInput(State)
+        if bShow ~= State.bVisible and UE.IsValid(State.Panel) then
+            State.Panel.Button_Upgrade:SetVisibility(bShow and ESlateVisibility.Visible or ESlateVisibility.Hidden)
+            State.bVisible = bShow
+        end
+    end, true)
+end
+
+-- 客户端和服务端共用同一距离判定，服务端从所属控制器取得 Pawn。
+function BP_RunningMachine_Base:IsUpgradeInRange(Pawn)
+    if not UE.IsValid(Pawn) or not UE.IsValid(self.Widget) then return false end
+    local Player = UGCActorComponentUtility.GetActorLocation(Pawn)
+    local Center = self.Widget:K2_GetComponentLocation()
+    local X, Y, Z = Player.X - Center.X, Player.Y - Center.Y, Player.Z - Center.Z
+    return X * X + Y * Y + Z * Z <= RangeSquared, Center
+end
+
+-- 远处每 0.2 秒复查距离，近处先检查 Pawn，再决定是否复用屏幕投影。
+function BP_RunningMachine_Base:UpdateUpgradeInput(State)
+    if UGCGameSystem.IsServer() then return false end
+    local bRefresh = State.Frame == 0
+    if bRefresh and not UE.IsValid(State.View) then self:RefreshUpgradeText() end
+    State.Frame = (State.Frame + 1) % 6
+    if not bRefresh and not State.bNear then return false end
+    local Center
+    State.bNear, Center = self:IsUpgradeInRange(UGCGameSystem.GetLocalPlayerPawn())
+    if not State.bNear then return false end
+    local PC = UGCGameSystem.GetLocalPlayerController()
+    local Manager = UE.IsValid(PC) and PC.PlayerCameraManager or nil
+    if not UE.IsValid(Manager) or not UE.IsValid(self.Widget) or not self.Widget:IsVisible() then return false end
+    local Camera = Manager:GetCameraLocation()
+    local Rotation, FOV = Manager:GetCameraRotation(), Manager:GetFOVAngle()
+    local Last, Rot = State.Camera, State.Rotation
+    if not bRefresh and Last and State.FOV == FOV
+        and Camera.X == Last.X and Camera.Y == Last.Y and Camera.Z == Last.Z
+        and Rotation.Yaw == Rot.Yaw and Rotation.Pitch == Rot.Pitch and Rotation.Roll == Rot.Roll then
+        return State.bVisible
+    end
+    State.Camera, State.Rotation, State.FOV = Camera, Rotation, FOV
+    return self:ProjectUpgradeButton(State, PC, Camera, Center, UGCWidgetUtility.GetViewportSize())
+end
+
+-- 首次可见才创建，离开后隐藏复用，避免在距离边界重复创建。
+function BP_RunningMachine_Base:CreateInputPanel(State)
+    if UGCGameSystem.IsServer() or State.bLoading then return end
+    State.bLoading = true
+    local Path = "Asset/UI/BPWidget_RunningMachinePanel.BPWidget_RunningMachinePanel_C"
+    UGCWidgetUtility.CreateWidgetAsync(UGCGameSystem.GetUGCResourcesFullPath(Path), function(Panel)
+        State.bLoading = false
+        if not UE.IsValid(Panel) then return end
+        if not UE.IsValid(self) or self.UpgradeInput ~= State or not UE.IsValid(self.Widget) then
+            UGCWidgetUtility.DestroyWidget(Panel)
+            return
+        end
+        State.Panel = Panel
+        State.bVisible = false
+        Panel:AddToViewport(1)
+        Panel:SetUpgradeLevel(self.MachineLevel)
+        Panel:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
+        Panel.Image_BG:SetVisibility(ESlateVisibility.Hidden)
+        Panel.TextBlock_LevelChange:SetVisibility(ESlateVisibility.Hidden)
+        Panel.Button_Upgrade:SetRenderOpacity(0)
+        Panel.Button_Upgrade:SetVisibility(ESlateVisibility.Hidden)
+        Panel:SetAlignmentInViewport(Vector2D.New(0.5, 0.5))
+        Panel:SetRenderTransformPivot(Vector2D.New(0.5, 0.5))
+        State.Frame = 0
+    end)
+end
+
+function BP_RunningMachine_Base:ProjectUpgradeButton(State, PC, Camera, Center, Screen)
+    if UGCGameSystem.IsServer() then return false end
+    local Widget = self.Widget
+    local Normal = Widget:GetForwardVector()
+    if (Camera.X - Center.X) * Normal.X + (Camera.Y - Center.Y) * Normal.Y
+        + (Camera.Z - Center.Z) * Normal.Z <= 0 then return false end
+
+    -- 从实际按钮布局取中心，按世界组件的缩放及朝向投影到视口像素。
+    local View = Widget:GetUserWidgetObject()
+    if not UE.IsValid(View) or not UE.IsValid(View.Button_Upgrade) then return false end
+    local Geometry = View.Button_Upgrade:GetCachedGeometry()
+    local Size = UGCWidgetUtility.GetAbsoluteSize(Geometry)
+    if Size.X <= 0 or Size.Y <= 0 then return false end
+    local Origin = UGCWidgetUtility.GetAbsolutePosition(Geometry)
+    local Draw = Widget.DrawSize
+    local X = Origin.X + Size.X * 0.5 - Draw.X * 0.5
+    local Y = Origin.Y + Size.Y * 0.5 - Draw.Y * 0.5
+    local Scale = Widget:K2_GetComponentScale()
+    local Right, Up = Widget:GetRightVector(), Widget:GetUpVector()
+    local function Offset(P, Axis, Amount)
+        return Vector.New(P.X + Axis.X * Amount, P.Y + Axis.Y * Amount, P.Z + Axis.Z * Amount)
+    end
+    local Point = Offset(Offset(Center, Right, X * Scale.Y), Up, -Y * Scale.Z)
+    local bShown, Pos = PC:ProjectWorldLocationToScreen(Point, Vector2D.New(0, 0), false)
+    if not bShown or Pos.X < 0 or Pos.Y < 0 or Pos.X > Screen.X or Pos.Y > Screen.Y then return false end
+    local End = Vector.New(Point.X * 1.01 - Camera.X * 0.01, Point.Y * 1.01 - Camera.Y * 0.01,
+        Point.Z * 1.01 - Camera.Z * 0.01)
+    -- Lua 绑定必须显式传 OutHit、颜色、时长和 ScreenLocation，否则每次调用都会记录异常。
+    local bHit, Hit = KismetSystemLibrary.LineTraceSingle(PC, Camera, End, 0, true, {}, 0, {}, false,
+        TraceColor, TraceColor, 0)
+    if not bHit or Hit.Component:Get() ~= Widget then return false end
+    local Panel = State.Panel
+    if not UE.IsValid(Panel) then
+        self:CreateInputPanel(State)
+        return false
+    end
+    if State.DrawX ~= Draw.X or State.DrawY ~= Draw.Y then
+        Panel:SetDesiredSizeInViewport(Vector2D.New(Draw.X, Draw.Y))
+        State.DrawX, State.DrawY = Draw.X, Draw.Y
+    end
+    local bRight, Edge = PC:ProjectWorldLocationToScreen(Offset(Point, Right, Size.X * Scale.Y * 0.5), Vector2D.New(0, 0), false)
+    local bDown, Bottom = PC:ProjectWorldLocationToScreen(Offset(Point, Up, -Size.Y * Scale.Z * 0.5), Vector2D.New(0, 0), false)
+    if not bRight or not bDown then return false end
+    -- 远处的按钮保留最小触摸区域（视口像素）。
+    local Width = math.max(44, math.abs(Edge.X - Pos.X) * 2)
+    local Height = math.max(32, math.abs(Bottom.Y - Pos.Y) * 2)
+    local SX, SY = Width / Size.X, Height / Size.Y
+    local DPI = UGCWidgetUtility.GetViewportScale()
+    local PX, PY = Pos.X - X * SX, Pos.Y - Y * SY
+    if State.PX ~= PX or State.PY ~= PY or State.DPI ~= DPI then
+        Panel:SetPositionInViewport(Vector2D.New(PX, PY), true)
+        State.PX, State.PY = PX, PY
+    end
+    if State.SX ~= SX or State.SY ~= SY or State.DPI ~= DPI then
+        Panel:SetRenderScale(Vector2D.New(SX / DPI, SY / DPI))
+        State.SX, State.SY, State.DPI = SX, SY, DPI
+    end
+    return true
+end
+
+--- 其他玩家仅在主人跑步时看见机身和履带，升级立牌始终仅主人可见。
 --- 执行端：仅客户端
 function BP_RunningMachine_Base:RefreshMachineVisibility()
-    if UGCGameSystem.IsServer() or self:IsStrengthTrainingMachine() then return end
+    if UGCGameSystem.IsServer() then return end
+    if self:IsStrengthTrainingMachine() then
+        self:SetUpgradeVisible(false)
+        return
+    end
     local OwnerKey = tonumber(self.MachineOwnerKey) or 0
     local LocalKey = tonumber(UGCGameSystem.GetLocalPlayerKey()) or 0
-    local bHidden = OwnerKey == 0 or (not self.bBeltRunning and OwnerKey ~= LocalKey)
+    local bIsOwner = OwnerKey > 0 and OwnerKey == LocalKey
+    local bHidden = OwnerKey <= 0 or (not bIsOwner and not self.bBeltRunning)
+    self:SetUpgradeVisible(bIsOwner)
     if UE.IsValid(self.StaticMesh) then self.StaticMesh:SetHiddenInGame(bHidden, false) end
     if UE.IsValid(self.Belt_ClosedEnds) then self.Belt_ClosedEnds:SetHiddenInGame(bHidden, false) end
+    if bHidden or not self.bBeltRunning then
+        self:StopBeltScroll()
+    else
+        self:StartBeltScroll()
+    end
 
     -- 中途加入时，归属同步可能早于本地玩家初始化。
-    if OwnerKey ~= 0 and not self.bBeltRunning and LocalKey <= 0 and not self.VisibilityRetry then
+    if OwnerKey > 0 and LocalKey <= 0 and not self.VisibilityRetry then
         self.VisibilityRetry = UGCTimerUtility.CreateLuaTimer(VisibilityRetryInterval, function()
             if not UE.IsValid(self) then return end
             self.VisibilityRetry = nil
@@ -118,6 +305,7 @@ end
 --- 执行端：仅客户端
 function BP_RunningMachine_Base:OnRep_MachineLevel()
     if UGCGameSystem.IsServer() or not self.bInitDoOnce then return end
+    self:RefreshUpgradeText()
     self:ApplyMachineLevel()
 end
 
@@ -156,6 +344,7 @@ function BP_RunningMachine_Base:OnRep_bBeltRunning()
     if UGCGameSystem.IsServer() or not self.bInitDoOnce then return end
     self:RefreshMachineCollision()
     self:RefreshMachineVisibility()
+    if not self:IsStrengthTrainingMachine() then return end
     if self.bBeltRunning then
         self:StartBeltScroll()
     else
@@ -175,6 +364,9 @@ end
 function BP_RunningMachine_Base:ReceiveBeginPlay()
     BP_RunningMachine_Base.SuperClass.ReceiveBeginPlay(self)
     self:LuaInit()
+    -- 装饰牌不参与物理碰撞，只有本地拥有者的 Widget 需要射线查询。
+    if UE.IsValid(self.StaticMesh_Sign) then self.StaticMesh_Sign:SetCollisionEnabled(0) end
+    if UE.IsValid(self.Widget) then self.Widget:SetCollisionEnabled(0) end
     if not UGCGameSystem.IsServer() then self:RefreshMachineVisibility() end
     self:ApplyMachineLevel()
 end
@@ -198,6 +390,7 @@ end
 --- 执行端：仅客户端
 function BP_RunningMachine_Base:StartBeltScroll()
     if UGCGameSystem.IsServer() or self.BeltTimer then return end
+    if not self:IsStrengthTrainingMachine() and (tonumber(self.MachineOwnerKey) or 0) <= 0 then return end
     local BeltOffsetSpeed = self.BeltSpeed or 0
     if not self.bBeltRunning or BeltOffsetSpeed == 0 then return end
     local Belt = self.Belt_ClosedEnds
@@ -272,6 +465,7 @@ end
 --- 执行端：双端可用
 function BP_RunningMachine_Base:ReceiveEndPlay()
     if not UGCGameSystem.IsServer() then
+        self:StopUpgradeInput()
         if self.VisibilityRetry then
             UGCTimerUtility.RemoveLuaTimer(self.VisibilityRetry)
             self.VisibilityRetry = nil

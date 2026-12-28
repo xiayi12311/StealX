@@ -62,6 +62,7 @@ Script/Blueprint/YXBlueprint/DumbbellTraining/BP_Dumbbell.lua
 Script/Blueprint/YXBlueprint/OriginalTreasure/BP_OriginalTreasure_Base.lua
 Script/Blueprint/YXBlueprint/OriginalTreasure/BP_SpawnOriginalTreasureArea_Base.lua
 Script/Blueprint/YXBlueprint/RunningMachine/BP_RunningMachine_Base.lua
+Script/Blueprint/YXBlueprint/RunningMachine/BP_RunningMachineSign_Base.lua
 Script/Blueprint/YXBlueprint/SpecialCharacter/BP_SpecialCharacter.lua
 Script/Blueprint/YXBlueprint/SpecialCharacter/Test_Visitor.lua
 Script/Blueprint/YXBlueprint/SpecialCharacter/Test_Visitor1.lua
@@ -113,6 +114,7 @@ Script/UI/BPWidget_ProfesserSign_1.lua
 Script/UI/BPWidget_ProfesserSign_2.lua
 Script/UI/BPWidget_QuickBar.lua
 Script/UI/BPWidget_QuickSlot.lua
+Script/UI/BPWidget_RunningMachinePanel.lua
 Script/UI/BPWidget_TreasureAtlas.lua
 Script/UI/BPWidget_TreasureAtlasItem.lua
 Script/UI/BPWidget_TreasureBag.lua
