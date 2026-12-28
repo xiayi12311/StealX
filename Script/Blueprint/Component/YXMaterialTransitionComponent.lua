@@ -1,14 +1,25 @@
 ---@class YXMaterialTransitionComponent_C:ActorComponent
 --Edit Below--
 local YXMaterialTransitionComponent = {}
-local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local Transition = YXMaterialTransitionComponent
 
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local MaterialPath = "Asset/Art/Room/Materials/Dissolve/MI_Dissolve_inst.MI_Dissolve_inst"
-local Curve = StealXConfig.Mutation
+local Curve = {
+    DissolveVisible = -0.10,            -- 覆盖材质完全显现时的溶解参数（无单位），须与材质的可见端点匹配。
+    DissolveInterval = 1 / 30,          -- 材质过渡的刷新间隔（秒）。1/30 表示每秒约 30 次，总时长由数据表控制。
+    DissolveHidden = 1.36,              -- 覆盖材质完全隐藏时的溶解参数（无单位），须与材质的隐藏端点匹配。
+    DissolveBreak = 0.10,               -- 从显现到隐藏的分段位置（比例，严格大于 0 且小于 1）。调大可拉长第一段。
+    DissolveFirstGain = 0.14,           -- 第一段从可见端点开始的参数增量（无单位），调大可加快前段溶解。
+    DissolveSecondBase = 0.04,          -- 第二段起始参数（无单位）。希望过渡连续时，设为可见端点与第一段增量之和。
+    DissolveSecondGain = 0.58,          -- 第二段的参数增量（无单位），调大可加快后段溶解。完全隐藏时使用隐藏端点。
+}
 local Visible, Hidden = Curve.DissolveVisible, Curve.DissolveHidden
 
+--- 直接设置目标材质。
+--- 执行端：仅客户端
+---@param Material UMaterialInterface 目标材质
+---@return boolean 是否应用成功
 function Transition:ApplyDirectMaterial(Material)
     if UGCGameSystem.IsServer() then return false end
     local Owner = self:GetOwner()
@@ -21,6 +32,10 @@ function Transition:ApplyDirectMaterial(Material)
     return true
 end
 
+--- 按材质编号播放过渡。
+--- 执行端：仅客户端
+---@param MaterialID number 材质配置编号
+---@return boolean|nil 直接设置材质时返回应用结果
 function Transition:PlayByID(MaterialID)
     if UGCGameSystem.IsServer() then return end
     local Row = GameData.GetTreasureTrait(MaterialID)
@@ -32,6 +47,10 @@ function Transition:PlayByID(MaterialID)
 end
 
 -- 成品变异传入独立表行；天然词条仍使用自己的时长、停留和循环配置。
+--- 播放后天变异材质效果。
+--- 执行端：仅客户端
+---@param Row table 对应的数据表配置行
+---@return boolean 是否成功应用材质或创建叠加层
 function Transition:PlayMutation(Row)
     if UGCGameSystem.IsServer() then return false end
     local Direct = GameData.GetDirectMaterial(Row)
@@ -42,6 +61,11 @@ function Transition:PlayMutation(Row)
     return UE.IsValid(self.Overlay)
 end
 
+--- 按配置播放材质过渡。
+--- 执行端：仅客户端
+---@param Config table 材质过渡配置
+---@param MaterialID number 材质配置编号
+---@param bMutation boolean 是否使用后天变异材质
 function Transition:PlayConfig(Config, MaterialID, bMutation)
     if UGCGameSystem.IsServer() then return end
     local BaseColor, Normal, RMA = GameData.GetTraitTextures(Config)
@@ -60,6 +84,9 @@ function Transition:PlayConfig(Config, MaterialID, bMutation)
     self:Play(self.Config.bLoop == true)
 end
 
+--- 创建过渡叠加层。
+--- 执行端：仅客户端
+---@return UMaterialInstanceDynamic|nil 叠加层使用的动态材质实例
 function Transition:CreateOverlay()
     if UGCGameSystem.IsServer() then return end
     local Material = GameData.LoadTreasureAsset(self.OverridePath or UGCGameSystem.GetUGCResourcesFullPath(MaterialPath))
@@ -78,6 +105,9 @@ function Transition:CreateOverlay()
 end
 
 -- 0 显示原外观，1 完全覆盖。沿用预览模板的非线性溶解区间。
+--- 应用材质过渡进度。
+--- 执行端：仅客户端
+---@param Progress number 过渡进度（0 到 1）
 function Transition:ApplyProgress(Progress)
     if UGCGameSystem.IsServer() then return end
     self.Progress = math.max(0, math.min(1, Progress))
@@ -98,6 +128,8 @@ function Transition:ApplyProgress(Progress)
     end
 end
 
+--- 停止材质过渡。
+--- 执行端：仅客户端
 function Transition:Stop()
     if UGCGameSystem.IsServer() then return end
     if self.Timer then
@@ -107,6 +139,8 @@ function Transition:Stop()
     end
 end
 
+--- 释放叠加层。
+--- 执行端：仅客户端
 function Transition:ReleaseOverlay()
     if UGCGameSystem.IsServer() then return end
     self:Stop()
@@ -121,6 +155,8 @@ function Transition:ReleaseOverlay()
     self.Progress = nil
 end
 
+--- 还原初始材质状态。
+--- 执行端：仅客户端
 function Transition:Reset()
     if UGCGameSystem.IsServer() then return end
     self:ReleaseOverlay()
@@ -136,6 +172,9 @@ function Transition:Reset()
     self.RMATexture = nil
 end
 
+--- 准备材质过渡资源。
+--- 执行端：仅客户端
+---@return boolean 是否准备完成
 function Transition:Prepare()
     if UGCGameSystem.IsServer() then return false end
     if not self.Config then return false end
@@ -168,12 +207,19 @@ function Transition:Prepare()
     return true
 end
 
+--- 设置过渡进度。
+--- 执行端：仅客户端
+---@param Progress number 过渡进度（0 到 1）
 function Transition:SetProgress(Progress)
     if UGCGameSystem.IsServer() then return end
     self:Stop()
     if self:Prepare() then self:ApplyProgress(Progress) end
 end
 
+--- 启动正向或反向过渡。
+--- 执行端：仅客户端
+---@param bReverse boolean 是否反向播放
+---@param bLoop boolean|nil 是否循环播放
 function Transition:StartTransition(bReverse, bLoop)
     if UGCGameSystem.IsServer() then return end
     self:Stop()
@@ -210,16 +256,24 @@ function Transition:StartTransition(bReverse, bLoop)
     end, Duration == 0 and Half or Curve.DissolveInterval, true)
 end
 
+--- 正向播放材质过渡。
+--- 执行端：仅客户端
+---@param bLoop boolean|nil 是否循环播放
 function Transition:Play(bLoop)
     if UGCGameSystem.IsServer() then return end
     self:StartTransition(false, bLoop)
 end
 
+--- 反向播放材质过渡。
+--- 执行端：仅客户端
+---@param bLoop boolean|nil 是否循环播放
 function Transition:Reverse(bLoop)
     if UGCGameSystem.IsServer() then return end
     self:StartTransition(true, bLoop)
 end
 
+--- 结束时清理过渡资源。
+--- 执行端：双端可用
 function Transition:ReceiveEndPlay()
     if not UGCGameSystem.IsServer() then self:Reset() end
     YXMaterialTransitionComponent.SuperClass.ReceiveEndPlay(self)

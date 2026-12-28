@@ -21,6 +21,8 @@ local BPWidget_TreasureAtlas = {}
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local ItemPath = "Asset/UI/BPWidget_TreasureAtlasItem.BPWidget_TreasureAtlasItem_C"
 
+--- 初始化图鉴界面。
+--- 执行端：仅客户端
 function BPWidget_TreasureAtlas:Construct()
     if UGCGameSystem.IsServer() then return end
     self.Button_Close.OnClicked:Add(self.Close, self)
@@ -31,6 +33,8 @@ function BPWidget_TreasureAtlas:Construct()
 end
 
 -- 随主面板预载，避免首次点击时同步加载格子触发引擎清空异步加载队列。
+--- 预加载图鉴条目类。
+--- 执行端：仅客户端
 function BPWidget_TreasureAtlas:PreloadItemClass()
     if UGCGameSystem.IsServer() or self.bLoadingItems or UE.IsValid(self.ItemClass) then return end
     self.bLoadingItems = true
@@ -50,6 +54,8 @@ function BPWidget_TreasureAtlas:PreloadItemClass()
     end
 end
 
+--- 清理图鉴界面资源。
+--- 执行端：仅客户端
 function BPWidget_TreasureAtlas:Destruct()
     if UGCGameSystem.IsServer() then return end
     self:OnClose()
@@ -59,12 +65,16 @@ function BPWidget_TreasureAtlas:Destruct()
     self.Button_Treasure.OnClicked:Remove(self.NextArea, self)
 end
 
+--- 请求关闭图鉴。
+--- 执行端：仅客户端
 function BPWidget_TreasureAtlas:Close()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
     if UE.IsValid(PC) then PC.YXWidgetMangerComponent:CloseUIByName("TreasureAtlas") end
 end
 
+--- 关闭图鉴时清理状态。
+--- 执行端：仅客户端
 function BPWidget_TreasureAtlas:OnClose()
     if UGCGameSystem.IsServer() then return end
     self:HideDetail()
@@ -74,12 +84,17 @@ function BPWidget_TreasureAtlas:OnClose()
     end
 end
 
+--- 隐藏宝物详情。
+--- 执行端：仅客户端
 function BPWidget_TreasureAtlas:HideDetail()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     self.SelectedID = nil
     self.CanvasPanel_Detail:SetVisibility(ESlateVisibility.Collapsed)
 end
 
+--- 展示指定宝物详情。
+--- 执行端：仅客户端
+---@param ID number 宝物类型编号
 function BPWidget_TreasureAtlas:ShowDetail(ID)
     if UGCGameSystem.IsServer() then return end
     local Row = ID and self.Rows[ID]
@@ -94,6 +109,8 @@ function BPWidget_TreasureAtlas:ShowDetail(ID)
     self.CanvasPanel_Detail:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
 end
 
+--- 打开图鉴并刷新数据。
+--- 执行端：仅客户端
 function BPWidget_TreasureAtlas:OnOpen()
     if UGCGameSystem.IsServer() then return end
     self:OnClose()
@@ -120,18 +137,24 @@ function BPWidget_TreasureAtlas:OnOpen()
     self:Refresh()
 end
 
+--- 切换到上一区域。
+--- 执行端：仅客户端
 function BPWidget_TreasureAtlas:PreviousArea()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) or self.Page <= 1 then return end
     self.Page = self.Page - 1
     self:Refresh()
 end
 
+--- 切换到下一区域。
+--- 执行端：仅客户端
 function BPWidget_TreasureAtlas:NextArea()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) or self.Page >= #self.Areas then return end
     self.Page = self.Page + 1
     self:Refresh()
 end
 
+--- 刷新当前区域的图鉴条目。
+--- 执行端：仅客户端
 function BPWidget_TreasureAtlas:Refresh()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local PC = UGCGameSystem.GetLocalPlayerController()

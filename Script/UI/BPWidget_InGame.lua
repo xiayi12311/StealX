@@ -9,6 +9,8 @@
 --Edit Below--
 local BPWidget_InGame = { bInitDoOnce = false } 
 
+--- 初始化局内界面。
+--- 执行端：仅客户端
 function BPWidget_InGame:Construct()
     if UGCGameSystem.IsServer() then return end
     self:LuaInit()
@@ -30,6 +32,8 @@ end
 
 -- function BPWidget_InGame:Tick(MyGeometry, InDeltaTime)
 -- end
+--- 清理局内界面绑定。
+--- 执行端：仅客户端
 function BPWidget_InGame:Destruct()
     if UGCGameSystem.IsServer() or not self.bInitDoOnce then return end
     self.Button_TreasureBag.OnClicked:Remove(self.Button_TreasureBag_OnClicked, self)
@@ -39,12 +43,16 @@ function BPWidget_InGame:Destruct()
     self.bInitDoOnce = false
 end
 
+--- 打开宝物图鉴。
+--- 执行端：仅客户端
 function BPWidget_InGame:OpenAtlas()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
     if UE.IsValid(PC) then PC.YXWidgetMangerComponent:ShowUIByName("TreasureAtlas") end
 end
 -- [Editor Generated Lua] function define Begin:
+--- 初始化局内界面按钮。
+--- 执行端：仅客户端
 function BPWidget_InGame:LuaInit()
     if UGCGameSystem.IsServer() then return end
 	if self.bInitDoOnce then
@@ -60,6 +68,8 @@ function BPWidget_InGame:LuaInit()
 	-- [Editor Generated Lua] BindingEvent End;
 end
 
+--- 点击按钮切换宝物背包。
+--- 执行端：仅客户端
 function BPWidget_InGame:Button_TreasureBag_OnClicked()
 	ugcprint("[BPWidget_InGame] Button_TreasureBag_OnClicked")
 	local PlayerController = UGCGameSystem.GetLocalPlayerController()

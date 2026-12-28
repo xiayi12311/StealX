@@ -17,15 +17,16 @@ local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
 YXOriginalTreasureComponent.PickRange = StealXConfig.OriginalTreasure.PickRange          -- 拾取距离（以玩家为圆心）
 
 -- 同一玩家两次原始宝物操作的最小间隔（秒）：C2S 均可被客户端刷，服务端按此节流
-YXOriginalTreasureComponent.ActionInterval = StealXConfig.OriginalTreasure.ActionInterval
+local DefaultActionInterval = 0.2
+YXOriginalTreasureComponent.ActionInterval = DefaultActionInterval
 
 -- 原始宝物蓝图类路径（运行时用于查找场景中的原始宝物；改原始宝物蓝图位置时同步改这里）
 YXOriginalTreasureComponent.OriginalTreasureClassPath = 'Asset/Blueprint/YXBlueprint/OriginalTreasure/BP_OriginalTreasure_Base.BP_OriginalTreasure_Base_C'
 
 -- 最近可拾取原始宝物的白色描边（仅客户端）
-YXOriginalTreasureComponent.OutlineThickness = StealXConfig.OriginalTreasure.OutlineThickness                          -- 描边粗细
-YXOriginalTreasureComponent.OutlineColor = StealXConfig.OriginalTreasure.OutlineColor   -- 白色
-YXOriginalTreasureComponent.OutlineInterval = StealXConfig.OriginalTreasure.OutlineInterval                         -- 检索最近原始宝物的间隔（秒）
+YXOriginalTreasureComponent.OutlineThickness = 2                          -- 描边粗细
+YXOriginalTreasureComponent.OutlineColor = { A = 1, B = 1, G = 1, R = 1 }   -- 白色
+YXOriginalTreasureComponent.OutlineInterval = 0.2                         -- 检索最近原始宝物的间隔（秒）
 
 --- 引擎回调：客户端初始化描边状态并启动「最近可拾取原始宝物」的描边刷新定时器
 --- 执行端：双端可用（描边定时器仅在客户端创建）
@@ -65,6 +66,7 @@ function YXOriginalTreasureComponent:ReceiveEndPlay()
 end
 
 --- 展演与是否手持有原始宝物无关，死亡和离开都要先收回镜头。
+--- 执行端：仅服务端
 function YXOriginalTreasureComponent:InterruptShowcase()
     if not UGCGameSystem.IsServer() then return end
     local OriginalTreasure = self.ActiveShowcaseOriginalTreasure
@@ -107,14 +109,14 @@ end
 -- ⭐ 玩家查询 ⭐
 --- 取本组件所属的 PlayerController（即组件 Owner）
 --- 执行端：双端可用
----@return UGCPlayerController|nil Owner 不是 PC 时返回 nil
+---@return UGCPlayerController_C|nil 所属玩家控制器
 function YXOriginalTreasureComponent:GetOwnerController()
     return self:GetOwner()
 end
 
 --- 取本组件所属玩家的当前 Pawn
 --- 执行端：双端可用
----@return UGCPlayerPawn|nil 取不到返回 nil
+---@return UGCPlayerPawn_C|nil 所属角色
 function YXOriginalTreasureComponent:GetOwnerPawn()
     local Controller = self:GetOwnerController()
     if Controller == nil then
@@ -128,7 +130,7 @@ end
 --- 同一个 PC 的 Key 不会变，因此把最近一次解析到的 Key 记下来：
 --- 玩家离开时 Pawn / PlayerState 可能已先销毁、取不到 Key，靠这个兜底才能找回要释放的原始宝物
 --- 执行端：双端可用
----@return number|nil PlayerKey，取不到返回 nil
+---@return number|nil 玩家标识
 function YXOriginalTreasureComponent:GetOwnerPlayerKey()
     local Controller = self:GetOwnerController()
     if Controller ~= nil then
@@ -146,7 +148,7 @@ end
 --- 本玩家当前持有的原始宝物：直接按原始宝物同步过来的 HolderKey 反查，组件不再缓存“手上有没有原始宝物”
 --- （缓存会和原始宝物状态各说各话，出现“卡在已持有”或“幽灵持有”）
 --- 执行端：双端可用
----@return BP_OriginalTreasure_Base|nil 当前持有的原始宝物，没有返回 nil
+---@return BP_OriginalTreasure_Base_C|nil 手持宝物
 function YXOriginalTreasureComponent:FindMyHeldOriginalTreasure()
     if not UGCGameSystem.IsServer() then
         return self:GetOriginalTreasureTargets().Held
@@ -170,7 +172,7 @@ end
 --- 查找被指定玩家持有的原始宝物
 --- 执行端：双端可用
 ---@param PlayerKey number 目标玩家的 PlayerKey
----@return BP_OriginalTreasure_Base|nil 该玩家持有的原始宝物，没有返回 nil
+---@return BP_OriginalTreasure_Base_C|nil 对应玩家手持的原始宝物
 function YXOriginalTreasureComponent:FindHeldOriginalTreasureByKey(PlayerKey)
     if PlayerKey == nil then
         return nil
@@ -193,7 +195,8 @@ end
 -- ⭐ 节流（仅服务端）⭐
 --- C2S 请求可被客户端刷包，服务端按 ActionInterval 限制同一玩家的操作频率
 --- 执行端：仅服务端
----@return boolean 通过节流（可以执行）为 true
+---@param bReturn boolean|nil 是否为收回操作
+---@return boolean 是否允许本次操作
 function YXOriginalTreasureComponent:PassActionInterval(bReturn)
     if not UGCGameSystem.IsServer() then return false end
     local Now = UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())
@@ -204,7 +207,7 @@ function YXOriginalTreasureComponent:PassActionInterval(bReturn)
     -- 刚抱起就点击收回也应生效，连续收回请求仍单独限频。
     local TimeField = bReturn and "LastBagReturnTime" or "LastActionTime"
     local Last = tonumber(self[TimeField])
-    if Last ~= nil and Now - Last < (tonumber(self.ActionInterval) or StealXConfig.OriginalTreasure.ActionInterval) then
+    if Last ~= nil and Now - Last < (tonumber(self.ActionInterval) or DefaultActionInterval) then
         return false
     end
 
@@ -214,7 +217,7 @@ end
 
 --- 原始宝物蓝图类（缓存一次，避免每次查询都 LoadClass）
 --- 执行端：双端可用
----@return UClass|nil 加载失败返回 nil
+---@return UClass|nil 原始宝物类
 function YXOriginalTreasureComponent:GetOriginalTreasureClass()
     if self.OriginalTreasureClass ~= nil then
         return self.OriginalTreasureClass
@@ -229,12 +232,17 @@ function YXOriginalTreasureComponent:GetOriginalTreasureClass()
 end
 
 --- 只读本局已注册列表，生成和销毁直接更新，无需等待短缓存过期。
+--- 执行端：双端可用
+---@return table 已登记的原始宝物
 function YXOriginalTreasureComponent:GetOriginalTreasureList()
     local State = UGCGameSystem.GetGameState()
     if UE.IsValid(State) then return State.OriginalTreasures end
 end
 
 --- 客户端同帧共享按钮、长按和描边结果。服务端每次操作重新判定，只计算所需类别的距离。
+--- 执行端：双端可用
+---@param Kind string|nil 需要查询的交互目标类别
+---@return table 按用途分类的候选宝物
 function YXOriginalTreasureComponent:GetOriginalTreasureTargets(Kind)
     local bServer = UGCGameSystem.IsServer()
     local State = UGCGameSystem.GetGameState()
@@ -310,14 +318,23 @@ function YXOriginalTreasureComponent:GetOriginalTreasureTargets(Kind)
     return Targets
 end
 
+--- 查找最近可抱起的原始宝物。
+--- 执行端：双端可用
+---@return BP_OriginalTreasure_Base_C|nil 空闲宝物
 function YXOriginalTreasureComponent:FindNearestFreeOriginalTreasure()
     return self:GetOriginalTreasureTargets("Free").Free
 end
 
+--- 查找最近已鉴定的原始宝物。
+--- 执行端：双端可用
+---@return BP_OriginalTreasure_Base_C|nil 待完成鉴定的宝物
 function YXOriginalTreasureComponent:FindNearestHatchedOriginalTreasure()
     return self:GetOriginalTreasureTargets("Hatched").Hatched
 end
 
+--- 查找最近可展演的原始宝物。
+--- 执行端：双端可用
+---@return BP_OriginalTreasure_Base_C|nil 展演目标
 function YXOriginalTreasureComponent:FindNearestShowcaseOriginalTreasure()
     return self:GetOriginalTreasureTargets("Showcase").Showcase
 end
@@ -361,7 +378,7 @@ end
 
 --- 本组件是否属于本机玩家（比较本地 PC 与本组件所属 PC）
 --- 执行端：仅客户端
----@return boolean 属于本机玩家为 true
+---@return boolean 组件是否属于本地玩家
 function YXOriginalTreasureComponent:IsLocalPlayerComponent()
     if UGCGameSystem.IsServer() then return false end
     local LocalController = UGCGameSystem.GetLocalPlayerController()
@@ -378,7 +395,10 @@ end
 ---         / "Incubate"（从背包抱出且位于自己领地）/ "Drop"（野外拾取且不在大厅）
 ---         / "Pick"（附近有可拾取原始宝物）/ "None"
 --- 展演优先于展台交互。附近有待领取的原始宝物时，完成鉴定优先于放下。
----@return string 交互状态枚举
+--- 执行端：仅客户端
+---@return string 当前交互状态
+---@return BP_OriginalTreasure_Base_C|nil 变异目标
+---@return number|nil 手持变异石序号
 function YXOriginalTreasureComponent:GetInteractionState()
     if UGCGameSystem.IsServer() or not self:IsLocalPlayerComponent() then
         return "None"
@@ -470,6 +490,13 @@ function YXOriginalTreasureComponent:DropOriginalTreasureOnDeath(DeathPawn)
 end
 
 -- 成功返回 nil，失败返回供玩家查看的原因。
+--- 处理背包原始宝物的取放与切换。
+--- 执行端：仅服务端
+---@param PC UGCPlayerController_C 所属玩家控制器
+---@param Position number 宝物背包槽位序号
+---@param Entry table 宝物数据条目
+---@param bReturn boolean 是否收回手持宝物
+---@return string|nil 操作失败时的提示
 function YXOriginalTreasureComponent:CarryBagTreasure(PC, Position, Entry, bReturn)
     if not UGCGameSystem.IsServer() then return end
     local Pawn = self:GetOwnerPawn()
@@ -517,6 +544,9 @@ function YXOriginalTreasureComponent:CarryBagTreasure(PC, Position, Entry, bRetu
 end
 
 -- ⭐ 拾取（仅服务端）：拾取附近最近的、未被持有的原始宝物 ⭐
+--- 尝试抱起原始宝物。
+--- 执行端：仅服务端
+---@return boolean 是否成功抱起
 function YXOriginalTreasureComponent:TryPickOriginalTreasure()
     if not UGCGameSystem.IsServer() then
         return false
@@ -551,7 +581,7 @@ end
 --- 落点是否在本玩家自己的领地范围内
 --- 执行端：仅服务端
 ---@param Location Vector 待判定的世界坐标
----@return boolean 在自家领地内为 true
+---@return boolean 落点是否位于自己的领地
 function YXOriginalTreasureComponent:IsDropInMyTerritory(Location)
     local Controller = self:GetOwnerController()
     if Controller == nil or Controller.YXTerritoryComponent == nil then
@@ -562,7 +592,7 @@ end
 
 --- 本机玩家当前是否处于「自己的领地」范围内（交互按钮据此切换成“鉴定”）
 --- 执行端：仅客户端（主机 Listen Server 同样适用）
----@return boolean 在自家领地内为 true
+---@return boolean 本地玩家是否在自己的领地
 function YXOriginalTreasureComponent:IsLocalPlayerInOwnTerritory()
     -- 同样不能按 IsServer() 早退：主机玩家也需要在自家领地内看到「鉴定」按钮
     local Controller = self:GetOwnerController()
@@ -586,7 +616,7 @@ end
 --- 本机玩家当前是否在「大厅区域」范围内（AreaID = 0 的区域盒）
 --- 判定与区域系统同源（BP_Area_Base 的注册表 + 盒体判定），不另存一份坐标
 --- 执行端：仅客户端（主机 Listen Server 同样适用）
----@return boolean 在大厅内为 true
+---@return boolean 本地玩家是否位于大厅
 function YXOriginalTreasureComponent:IsLocalPlayerInLobby()
     local Pawn = UGCGameSystem.GetLocalPlayerPawn()
     if Pawn == nil or not UGCObjectUtility.IsObjectValid(Pawn) then
@@ -606,6 +636,7 @@ end
 --- 把当前携带的原始宝物放回地面（回到 Free，任何玩家可再拾取）
 --- 在所属区域或更后方放下，由门卫按偷取顺序取回。
 --- 执行端：仅服务端
+---@return boolean 是否成功放下
 function YXOriginalTreasureComponent:TryDropOriginalTreasure()
     if not UGCGameSystem.IsServer() then return false end
     if not self:PassActionInterval() then
@@ -617,6 +648,11 @@ end
 
 -- 服务端命中直接调用，跳过玩家按键冷却。传入受击时的 Pawn 和位置，避免误用复活后的角色。
 -- bSettleByArea 为真时掉落后按区域结算落点。
+--- 从指定位置强制放下宝物。
+---@param Pawn UGCPlayerPawn_C 目标玩家角色
+---@param DropOrigin FVector|nil 指定的掉落起点（厘米）
+---@param bSettleByArea boolean|nil 是否按落点所在区域处理宝物
+---@return boolean 是否成功执行掉落
 function YXOriginalTreasureComponent:ForceDropOriginalTreasure(Pawn, DropOrigin, bSettleByArea)
     if not UGCGameSystem.IsServer() then return false end
     if not UE.IsValid(Pawn) or Pawn ~= self:GetOwnerPawn() then return false end
@@ -634,6 +670,10 @@ function YXOriginalTreasureComponent:ForceDropOriginalTreasure(Pawn, DropOrigin,
 end
 
 -- 与领地碰撞判定共用盒子中心和世界轴，换领地后按相对位置恢复。
+--- 获取鉴定坐标原点。
+--- 执行端：仅服务端
+---@return FVector|nil 领地中心的世界坐标
+---@return BP_Territory_Base_C|nil 所属领地
 function YXOriginalTreasureComponent:GetAppraisalOrigin()
     if not UGCGameSystem.IsServer() then return end
     local PC = self:GetOwnerController()
@@ -646,6 +686,12 @@ function YXOriginalTreasureComponent:GetAppraisalOrigin()
     return Center, Territory
 end
 
+--- 保存鉴定起始信息。
+--- 执行端：仅服务端
+---@param State UGCPlayerState_C 所属玩家状态
+---@param Actor BP_OriginalTreasure_Base_C 原始宝物实例
+---@param Ground FVector 目标世界坐标（厘米）
+---@return boolean 是否保存成功
 function YXOriginalTreasureComponent:SaveAppraisalStart(State, Actor, Ground)
     if not UGCGameSystem.IsServer() then return false end
     local Center, Territory = self:GetAppraisalOrigin()
@@ -656,6 +702,9 @@ function YXOriginalTreasureComponent:SaveAppraisalStart(State, Actor, Ground)
     return true
 end
 
+--- 登记正在鉴定的场景实例。
+--- 执行端：仅服务端
+---@param Actor BP_OriginalTreasure_Base_C 原始宝物实例
 function YXOriginalTreasureComponent:TrackAppraisalActor(Actor)
     if not UGCGameSystem.IsServer() then return end
     self.AppraisalActors = self.AppraisalActors or {}
@@ -663,6 +712,8 @@ function YXOriginalTreasureComponent:TrackAppraisalActor(Actor)
     Actor.AppraisalComponent = self
 end
 
+--- 清理已登记的鉴定实例。
+--- 执行端：仅服务端
 function YXOriginalTreasureComponent:ClearAppraisalActors()
     if not UGCGameSystem.IsServer() then return end
     local Actors = self.AppraisalActors
@@ -677,6 +728,9 @@ function YXOriginalTreasureComponent:ClearAppraisalActors()
 end
 
 -- 存档就绪、领地认领两条路径都可触发。先到的一方等待另一方，重复调用不再生成。
+--- 从存档恢复鉴定中的宝物。
+--- 执行端：仅服务端
+---@param State UGCPlayerState_C 所属玩家状态
 function YXOriginalTreasureComponent:RestoreAppraisalArchive(State)
     if not UGCGameSystem.IsServer() then return end
     if not State.IncubatingTreasures or not State.TreasureBag then return end
@@ -719,6 +773,7 @@ end
 -- ⭐ 在自家领地内鉴定（仅服务端，交互按钮「鉴定」触发）⭐
 --- 把从背包抱出的原始宝物放到脚下并开始鉴定；落点必须在玩家自己的领地范围内，否则拒绝（原始宝物仍拿在手上）
 --- 执行端：仅服务端（交互按钮「鉴定」触发）
+---@return boolean 宝物是否已进入鉴定状态
 function YXOriginalTreasureComponent:TryIncubateOriginalTreasureInTerritory()
     if not UGCGameSystem.IsServer() then
         return false
@@ -756,6 +811,7 @@ end
 -- ⭐ 触发鉴定（仅服务端，GM 驱测用）⭐
 --- 把从背包抱出的原始宝物放到脚下并开始鉴定；此为 GM 测试手段，会绕过「必须在自家领地内」的限制
 --- 执行端：仅服务端
+---@return false|nil 放下失败时返回 false，其他路径无返回值
 function YXOriginalTreasureComponent:TryIncubateOriginalTreasure()
     if not UGCGameSystem.IsServer() then
         return
@@ -815,8 +871,11 @@ end
 --   2) 原始宝物进入 Showcase 状态（宝物已出、原始宝物已隐藏）后显示「收入背包」
 
 -- 「演出中」抑制窗口（秒）：点完完成鉴定后这么久内不再显示「完成鉴定」
-YXOriginalTreasureComponent.ShowcaseSuppressTime = StealXConfig.OriginalTreasure.ShowcaseSuppressTime
+local DefaultShowcaseSuppressTime = 5
+YXOriginalTreasureComponent.ShowcaseSuppressTime = DefaultShowcaseSuppressTime
 
+--- 启动鉴定结果演出。
+--- 执行端：仅客户端
 function YXOriginalTreasureComponent:StartHatchShowcase()
     if UGCGameSystem.IsServer() then return end
     local OriginalTreasure = self:FindNearestHatchedOriginalTreasure()
@@ -826,13 +885,13 @@ function YXOriginalTreasureComponent:StartHatchShowcase()
 
     self.PendingShowcaseOriginalTreasure = OriginalTreasure
     local Now = tonumber(UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())) or 0
-    self.PendingShowcaseUntil = Now + (tonumber(self.ShowcaseSuppressTime) or StealXConfig.OriginalTreasure.ShowcaseSuppressTime)
+    self.PendingShowcaseUntil = Now + (tonumber(self.ShowcaseSuppressTime) or DefaultShowcaseSuppressTime)
 end
 
 --- 是否仍在「已点完成鉴定、宝物还没出」的抑制窗口内
 --- 原始宝物变成展演状态 / 被销毁 / 超时都会自动解除
 --- 执行端：仅客户端
----@return boolean 需要藏掉「完成鉴定」按钮为 true
+---@return boolean 是否有待处理的鉴定演出
 function YXOriginalTreasureComponent:HasPendingShowcase()
     local OriginalTreasure = self.PendingShowcaseOriginalTreasure
     if OriginalTreasure == nil then

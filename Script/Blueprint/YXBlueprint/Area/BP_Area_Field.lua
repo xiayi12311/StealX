@@ -3,15 +3,15 @@
 -- 野外区域（BP_Area_Base 的子类）：在共用能力之外，负责门卫追击目标与原始宝物点位刷新。
 -- 框架不会自动继承父类 Lua 方法，必须显式 require + 元表
 local Base = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 ---@type BP_Area_Field_C
 local BP_Area_Field = setmetatable({}, { __index = Base })
 BP_Area_Field.__index = BP_Area_Field
-local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 
 -- 队列有效性检查间隔，偷取顺序由拾取事件决定。
-BP_Area_Field.OriginalTreasureHoldCheckInterval = StealXConfig.OriginalTreasure.OriginalTreasureHoldCheckInterval
+BP_Area_Field.OriginalTreasureHoldCheckInterval = 0.2
 
 -- 失去目标的滞后（秒）：玩家连续这么久不在任何野外区域内才清目标
 -- （区域之间有缝隙，立刻清会误判成回大厅）

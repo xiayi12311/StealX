@@ -41,10 +41,11 @@
 ---@field WrapBox_Treasure UWrapBox
 --Edit Below--
 local BPWidget_TreasureBag = { MenuName = "TreasureBag", OtherMenuName = "Shop" }
-local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local TreasureTablePath = GameData.TreasureTablePath
 local ItemClassPath = "Asset/UI/BPWidget_TreasureBagItem.BPWidget_TreasureBagItem_C"
+--- 初始化宝物背包界面。
+--- 执行端：仅客户端
 function BPWidget_TreasureBag:Construct()
     if UGCGameSystem.IsServer() then return end
     self.Button_OriginalTreasure.OnClicked:Add(self.ShowOriginalTreasure, self)
@@ -58,6 +59,8 @@ function BPWidget_TreasureBag:Construct()
     self:PreloadItemClass()
 end
 
+--- 预加载背包条目类。
+--- 执行端：仅客户端
 function BPWidget_TreasureBag:PreloadItemClass()
     if UGCGameSystem.IsServer() or self.bLoadingItems then return end
     if UE.IsValid(self.ItemClass) then
@@ -66,6 +69,9 @@ function BPWidget_TreasureBag:PreloadItemClass()
     end
     self.bLoadingItems = true
     local Path = UGCGameSystem.GetUGCResourcesFullPath(ItemClassPath)
+    --- 处理条目类加载结果。
+    --- 执行端：仅客户端
+    ---@param Class UClass 加载完成的条目控件类
     local function Loaded(Class)
         if not UE.IsValid(self) then return end
         self.bLoadingItems = false
@@ -80,6 +86,8 @@ function BPWidget_TreasureBag:PreloadItemClass()
     if not bAccepted and self.bLoadingItems then Loaded(UE.LoadClass(Path)) end
 end
 
+--- 准备背包格子。
+--- 执行端：仅客户端
 function BPWidget_TreasureBag:PrepareSlots()
     if UGCGameSystem.IsServer() then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
@@ -108,12 +116,16 @@ function BPWidget_TreasureBag:PrepareSlots()
     self:FillSlots(false)
 end
 
+--- 绑定背包操作。
+--- 执行端：仅客户端
 function BPWidget_TreasureBag:BindActions()
     if UGCGameSystem.IsServer() then return end
     self.Button_QuickBar.OnClicked:Add(self.PinSelection, self)
     self.Button_Carry.OnClicked:Add(self.CarrySelected, self)
     self.Button_Return.OnClicked:Add(self.ReturnHeld, self)
 end
+--- 打开背包并刷新数据。
+--- 执行端：仅客户端
 function BPWidget_TreasureBag:OnOpen()
     if UGCGameSystem.IsServer() then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
@@ -131,6 +143,8 @@ function BPWidget_TreasureBag:OnOpen()
     self.TrapHoldChanged = PC:GetTrapHoldChanged()
     self.TrapHoldChanged:Add(self.RefreshActionButtons, self)
 end
+--- 关闭背包时清理状态。
+--- 执行端：仅客户端
 function BPWidget_TreasureBag:OnClose()
     if UGCGameSystem.IsServer() then return end
     self:HideDetail()
@@ -148,6 +162,9 @@ function BPWidget_TreasureBag:OnClose()
         self.OriginalTreasureBagChanged = nil
     end
 end
+--- 刷新原始宝物列表。
+--- 执行端：仅客户端
+---@param Items table 宝物记录列表
 function BPWidget_TreasureBag:RefreshOriginalTreasureBag(Items)
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     if self.bOriginalTreasureTab then self:HideDetail() end
@@ -160,6 +177,8 @@ function BPWidget_TreasureBag:RefreshOriginalTreasureBag(Items)
     self:FillSlots(true)
 end
 
+--- 销毁背包界面并清理绑定。
+--- 执行端：仅客户端
 function BPWidget_TreasureBag:Destruct()
     if UGCGameSystem.IsServer() then return end
     self:OnClose()
@@ -171,18 +190,24 @@ function BPWidget_TreasureBag:Destruct()
     self:UnbindActions()
 end
 
+--- 解除背包操作绑定。
+--- 执行端：仅客户端
 function BPWidget_TreasureBag:UnbindActions()
     if UGCGameSystem.IsServer() then return end
     self.Button_QuickBar.OnClicked:Remove(self.PinSelection, self)
     self.Button_Carry.OnClicked:Remove(self.CarrySelected, self)
     self.Button_Return.OnClicked:Remove(self.ReturnHeld, self)
 end
+--- 隐藏物品详情。
+--- 执行端：仅客户端
 function BPWidget_TreasureBag:HideDetail()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     self.Selection = nil
     self.CanvasPanel_Detail:SetVisibility(ESlateVisibility.Collapsed)
 end
 -- 仅供本控件使用。受困时仍能浏览两个页签，解除后沿用当前格子的可操作状态。
+--- 刷新当前可用操作。
+--- 执行端：仅客户端
 function BPWidget_TreasureBag:RefreshActionButtons()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
@@ -192,6 +217,12 @@ function BPWidget_TreasureBag:RefreshActionButtons()
     self.Button_Return:SetVisibility(Visibility)
     self.Button_QuickBar:SetVisibility(ESlateVisibility.Visible)
 end
+--- 显示指定槽位的宝物详情。
+--- 执行端：仅客户端
+---@param Data table 宝物数据条目
+---@param Config table 宝物配置行
+---@param Position number 宝物背包槽位序号
+---@param Icon UObject|nil 宝物图标资源
 function BPWidget_TreasureBag:ShowDetail(Data, Config, Position, Icon)
     if UGCGameSystem.IsServer() then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
@@ -209,6 +240,8 @@ function BPWidget_TreasureBag:ShowDetail(Data, Config, Position, Icon)
     self.CanvasPanel_Detail:SetVisibility(V.Visible)
 end
 
+--- 更新选中状态。
+--- 执行端：仅客户端
 function BPWidget_TreasureBag:RefreshSelection()
     if UGCGameSystem.IsServer() then return end
     local Position, Data, Held = self.Selection.Position, self.Selection.Data, self.Selection.Held
@@ -228,6 +261,7 @@ function BPWidget_TreasureBag:RefreshSelection()
     end
     self.TextBlock_DetailScale:SetText(Info)
 end
+--- 将选中宝物固定到快捷栏。
 function BPWidget_TreasureBag:PinSelection()
     if UGCGameSystem.IsServer() then return end
     local Choice, PC = self.Selection, UGCGameSystem.GetLocalPlayerController()
@@ -236,6 +270,8 @@ function BPWidget_TreasureBag:PinSelection()
     PC.YXQuickBarComponent:AddTreasure(self.bOriginalTreasureTab, Choice.Data)
 end
 
+--- 抱起选中的宝物。
+--- 执行端：仅客户端
 function BPWidget_TreasureBag:CarrySelected()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local Choice = self.Selection
@@ -244,6 +280,8 @@ function BPWidget_TreasureBag:CarrySelected()
     self:RequestCarry(Choice.Position, Choice.Data, false)
 end
 -- 无论正在查看哪个格子，收回按钮始终操作当前手持的那件。
+--- 收回手持宝物。
+--- 执行端：仅客户端
 function BPWidget_TreasureBag:ReturnHeld()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local Choice = self.Selection
@@ -260,6 +298,11 @@ function BPWidget_TreasureBag:ReturnHeld()
     local Data = PC.OriginalTreasureBag and PC.OriginalTreasureBag[Choice.Held]
     if Data then self:RequestCarry(Choice.Held, Data, true) end
 end
+--- 发送宝物取放请求。
+--- 执行端：仅客户端
+---@param Position number 宝物背包槽位序号
+---@param Data table 宝物数据条目
+---@param bReturn boolean 是否收回手持宝物
 function BPWidget_TreasureBag:RequestCarry(Position, Data, bReturn)
     if UGCGameSystem.IsServer() then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
@@ -273,11 +316,16 @@ function BPWidget_TreasureBag:RequestCarry(Position, Data, bReturn)
     end
     self:CloseMenu()
 end
+--- 显示原始宝物页。
+--- 执行端：仅客户端
 function BPWidget_TreasureBag:ShowOriginalTreasure()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) or self.bOriginalTreasureTab then return end
     self:SelectTab(true)
 end
 
+--- 显示成品宝物页。
+--- 执行端：仅客户端
+---@param bForceRefresh boolean|nil 是否跳过缓存重新请求列表
 function BPWidget_TreasureBag:ShowTreasure(bForceRefresh)
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
@@ -288,7 +336,7 @@ function BPWidget_TreasureBag:ShowTreasure(bForceRefresh)
     local Pending = self.PendingTreasure
     local Now = UGCGameSystem.GetTimeSeconds(PC)
     if not bForceRefresh then
-        if Pending and Now - Pending.LastProgress < StealXConfig.Treasure.PageTimeout then return end
+        if Pending and Now - Pending.LastProgress < GameData.TreasurePageTimeout then return end
         if not Pending and not bSwitching then return end
     end
     PC.TreasureBagView = self
@@ -300,6 +348,13 @@ function BPWidget_TreasureBag:ShowTreasure(bForceRefresh)
 end
 
 -- 分页期间不改动已显示的格子、容量和手持状态。关闭或发起新请求后丢弃旧响应。
+--- 接收并合并成品分页。
+---@param Request number 客户端请求序号
+---@param First number 本页起始槽位
+---@param NextSlot number 下一页起始槽位
+---@param Rows table 宝物展示条目列表
+---@param Used number 成品背包已占用的格数
+---@param QuickRevision number 快捷栏数据版本号
 function BPWidget_TreasureBag:ReceiveTreasurePage(Request, First, NextSlot, Rows, Used, QuickRevision)
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local Pending = self.PendingTreasure
@@ -346,6 +401,9 @@ function BPWidget_TreasureBag:ReceiveTreasurePage(Request, First, NextSlot, Rows
         self:HideDetail()
     end
 end
+--- 切换宝物分类。
+--- 执行端：仅客户端
+---@param bOriginalTreasure boolean 是否为原始宝物
 function BPWidget_TreasureBag:SelectTab(bOriginalTreasure)
     if UGCGameSystem.IsServer() then return end
     self:HideDetail()
@@ -357,6 +415,8 @@ function BPWidget_TreasureBag:SelectTab(bOriginalTreasure)
     self.Image_TreasureSelected:SetVisibility(bOriginalTreasure and V.Collapsed or V.HitTestInvisible)
 end
 
+--- 刷新背包容量显示。
+--- 执行端：仅客户端
 function BPWidget_TreasureBag:RefreshCapacity()
     if UGCGameSystem.IsServer() then return end
     local Used = self.TreasureUsed
@@ -371,6 +431,11 @@ function BPWidget_TreasureBag:RefreshCapacity()
     self.TextBlock_Capacity:SetText(Text)
 end
 
+--- 比较两条背包展示记录。
+--- 执行端：仅客户端
+---@param A table|nil 待比较的第一条宝物记录
+---@param B table|nil 待比较的第二条宝物记录
+---@return boolean 两条记录的显示数据是否一致
 function BPWidget_TreasureBag.SameRow(A, B)
     return A ~= nil and B ~= nil and A.BagSlot == B.BagSlot and A.TypeID == B.TypeID
         and A.QuickRevision == B.QuickRevision and A.Scale == B.Scale and A.Hidden == B.Hidden and A.TraitMask == B.TraitMask
@@ -378,6 +443,9 @@ function BPWidget_TreasureBag.SameRow(A, B)
 end
 
 -- 只对显示行排序，BagSlot 始终保留服务端存档下标。
+--- 按分类填充背包格子。
+--- 执行端：仅客户端
+---@param bOriginal boolean 是否为原始宝物
 function BPWidget_TreasureBag:FillSlots(bOriginal)
     if UGCGameSystem.IsServer() or not self.bSlotsReady then return end
     local Slots = bOriginal and self.OriginalSlots or self.TreasureSlots
@@ -400,6 +468,8 @@ function BPWidget_TreasureBag:FillSlots(bOriginal)
     end
 end
 
+--- 切换背包菜单显示状态。
+--- 执行端：仅客户端
 function BPWidget_TreasureBag:SwitchMenu()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
@@ -409,6 +479,8 @@ function BPWidget_TreasureBag:SwitchMenu()
     PC.YXWidgetMangerComponent:ShowUIByName(Target)
 end
 
+--- 关闭背包菜单。
+--- 执行端：仅客户端
 function BPWidget_TreasureBag:CloseMenu()
     if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
     local PC = UGCGameSystem.GetLocalPlayerController()

@@ -10,7 +10,13 @@
 ---@field DefaultSceneRoot USceneComponent
 --Edit Below--
 local BP_Treasure_Base = {}
-local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
+
+local IncomeTextInterval = 1  -- 金币飘字重播及距离检查间隔（秒）。只影响显示，不改变金币结算。
+local ResultRetryInterval = 0.1  -- 鉴定结果界面等待同步数据时，两次重试之间的间隔（秒）。
+local ResultRetryLimit = 10  -- 鉴定结果界面最多重试次数（次，非负整数），0 表示不重试。
+local DisplayCheckDelay = 3  -- 客户端收到展台名称后，延迟多久记录附着和渲染检查日志（秒）。
+local RecentRenderWindow = 0.5  -- 记录日志时向前回看的时间窗口（秒），用于判断展品最近是否渲染过。
+
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 
 -- 归属玩家 Key（鉴定者，0 = 未知）：仅服务端写入，不参与复制
@@ -35,19 +41,21 @@ BP_Treasure_Base.TreasureState = 0
 -- 持有者玩家 Key（0 = 无人持有；复制属性）
 BP_Treasure_Base.HolderKey = 0
 -- 被抱在头顶时相对角色原点的 Z 偏移（角色原点在胶囊体中心，原点上方约 130 是头顶）
-BP_Treasure_Base.CarryOffsetZ = StealXConfig.Treasure.CarryOffsetZ
+BP_Treasure_Base.CarryOffsetZ = 100
 
 -- 展台名称仅用于核对复制后的附着目标，空串表示未陈列。
 BP_Treasure_Base.DisplayTableName = ""
 
-local CoinItemID = StealXConfig.Treasure.CoinItemID
-local SettlementSeconds = StealXConfig.Treasure.SettlementSeconds
-local IncomeTextHeight = StealXConfig.Treasure.IncomeTextHeight
-local IncomeTextRange = StealXConfig.Treasure.IncomeTextRange -- 厘米，只控制客户端金币飘字
-local IncomeTextScale = StealXConfig.Treasure.IncomeTextScale
-local IncomeTextColor = StealXConfig.Treasure.IncomeTextColor
+local CoinItemID = GameData.CoinItemID
+local SettlementSeconds = 5  -- 每件展品独立发放金币的间隔（秒）。调大只会延迟到账，取回时仍补结算。
+local IncomeTextHeight = 220  -- 飘字起点相对展品原点的竖直偏移（厘米），正值向上。
+local IncomeTextRange = 2000 -- 厘米，只控制客户端金币飘字
+local IncomeTextScale = 1.0  -- 金币飘字的基础缩放（倍）。1 为原始大小，还会随镜头距离缩放。
+local IncomeTextColor = { R = 1, G = 0.65, B = 0.02, A = 1 }
 BP_Treasure_Base.IncomeTextData = ""
 
+--- 停止金币飘字刷新并释放现有标签。
+---@param Actor BP_Treasure_Base_C 成品宝物实例
 local function StopIncomeText(Actor)
     if UGCGameSystem.IsServer() then return end
     if Actor.IncomeTextTimer then
@@ -60,6 +68,8 @@ local function StopIncomeText(Actor)
     end
 end
 
+--- 解析所属玩家和金额，启动本机收益飘字。
+---@param Data string 由玩家标识和每秒收益组成的同步文本
 function BP_Treasure_Base:ApplyIncomeText(Data)
     if UGCGameSystem.IsServer() then return end
     StopIncomeText(self)
@@ -69,7 +79,7 @@ function BP_Treasure_Base:ApplyIncomeText(Data)
     local PC = UGCGameSystem.GetLocalPlayerController()
     if not UGCObjectUtility.IsObjectValid(PC) or UGCGameSystem.GetPlayerKeyByPlayerController(PC) ~= OwnerKey then return end
     local Text = "+" .. Amount .. "金币"
-    self.IncomeTextTimer = UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.IncomeTextInterval, function()
+    self.IncomeTextTimer = UGCTimerUtility.CreateLuaTimer(IncomeTextInterval, function()
         if not UGCObjectUtility.IsObjectValid(self) or not self.IncomeTextTimer then return end
         if not UGCObjectUtility.IsObjectValid(PC) or UGCGameSystem.GetPlayerKeyByPlayerController(PC) ~= OwnerKey then
             StopIncomeText(self)
@@ -96,12 +106,15 @@ function BP_Treasure_Base:ApplyIncomeText(Data)
     end, true)
 end
 
+--- 广播新的展品收益显示数据。
 function BP_Treasure_Base:OnRep_IncomeTextData()
     if UGCGameSystem.IsServer() then return end
     if self.IncomeTextChanged then self.IncomeTextChanged:Broadcast(self.IncomeTextData) end
 end
 
 -- 同步属性可能先于 BeginPlay 到达，登记时补齐当前手持和材质状态。
+--- 将成品及已有持有状态登记到本局索引。
+--- 执行端：双端可用
 function BP_Treasure_Base:TryRegisterFinishedTreasure()
     local State = UGCGameSystem.GetGameState()
     if UE.IsValid(State) and State.RegisterFinishedTreasure then
@@ -112,13 +125,15 @@ function BP_Treasure_Base:TryRegisterFinishedTreasure()
         end
         return
     end
-    self.RegistryRetry = UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.RegistryRetry, function()
+    self.RegistryRetry = UGCTimerUtility.CreateLuaTimer(GameData.TreasureRegistryRetry, function()
         if not UE.IsValid(self) or not self.RegistryRetry then return end
         self.RegistryRetry = nil
         self:TryRegisterFinishedTreasure()
     end, false)
 end
 
+--- 初始化成品外观、手持索引和收益显示。
+--- 执行端：双端可用
 function BP_Treasure_Base:ReceiveBeginPlay()
     BP_Treasure_Base.SuperClass.ReceiveBeginPlay(self)
     self:TryRegisterFinishedTreasure()
@@ -136,6 +151,8 @@ function BP_Treasure_Base:ReceiveBeginPlay()
     end
 end
 
+--- 注销成品并清理展台、收益及特效资源。
+--- 执行端：双端可用
 function BP_Treasure_Base:ReceiveEndPlay()
     if self.RegistryRetry then
         UGCTimerUtility.RemoveLuaTimer(self.RegistryRetry)
@@ -169,7 +186,12 @@ end
 
 --- 声明需要网络复制的属性（服务端写、客户端收）
 --- 执行端：双端可用（引擎在类注册时调用）
----@return string 复制属性名列表
+---@return string 同步属性名 TreasureAppearance
+---@return string 同步属性名 TreasureScale
+---@return string 同步属性名 TreasureState
+---@return string 同步属性名 HolderKey
+---@return string 同步属性名 DisplayTableName
+---@return string 同步属性名 IncomeTextData
 function BP_Treasure_Base:GetReplicatedProperties()
     return "TreasureAppearance", "TreasureScale", "TreasureState", "HolderKey",
         "DisplayTableName", "IncomeTextData"
@@ -181,12 +203,20 @@ function BP_Treasure_Base:GetAvailableServerRPCs()
     return
 end
 
+--- 设置成品的同步外观数据。
+--- 执行端：仅服务端
+---@param TypeID number 宝物类型编号
+---@param Hidden number 隐藏款标志，1 表示隐藏款
+---@param TraitMask number 天然词条位掩码
+---@param MutationMask number 后天变异位掩码
 function BP_Treasure_Base:SetTreasureAppearance(TypeID, Hidden, TraitMask, MutationMask)
     if not UGCGameSystem.IsServer() then return end
     self.TreasureAppearance = { TypeID = TypeID, Hidden = Hidden, TraitMask = TraitMask or 0, MutationMask = MutationMask or 0, Income = self.CoinsPerSecond }
     self:ApplyTreasureAppearance()
 end
 
+--- 停止旋转、材质过渡、彩虹和变异特效。
+--- 执行端：仅客户端
 function BP_Treasure_Base:StopTreasureTrait()
     if UGCGameSystem.IsServer() then return end
     if UE.IsValid(self.YXMutationComponent) then self.YXMutationComponent:ClearEffects() end
@@ -201,6 +231,10 @@ function BP_Treasure_Base:StopTreasureTrait()
     self.RainbowMaterial = nil
 end
 
+--- 根据天然词条和后天变异应用材质与特效。
+--- 执行端：仅客户端
+---@param TraitMask number 天然词条位掩码
+---@param MutationMask number 后天变异位掩码
 function BP_Treasure_Base:ApplyTreasureTrait(TraitMask, MutationMask)
     if UGCGameSystem.IsServer() then return end
     local Set = GameData.GetTreasureTraits(TraitMask)
@@ -242,6 +276,8 @@ function BP_Treasure_Base:ApplyTreasureTrait(TraitMask, MutationMask)
     if UE.IsValid(self.TreasureRegistry) then self.TreasureRegistry:SetRainbowMaterial(self, Material) end
 end
 
+--- 按同步的外观信息刷新网格和词条表现。
+--- 执行端：双端可用（双端设置模型，客户端额外应用词条特效）
 function BP_Treasure_Base:ApplyTreasureAppearance()
     local Data = self.TreasureAppearance
     if not Data or not Data.TypeID then return end
@@ -253,6 +289,8 @@ function BP_Treasure_Base:ApplyTreasureAppearance()
     if Mesh then self:ApplyTreasureTrait(Data.TraitMask, Data.MutationMask) end
 end
 
+--- 收到外观变化后刷新模型与鉴定结果。
+--- 执行端：仅客户端
 function BP_Treasure_Base:OnRep_TreasureAppearance()
     if UGCGameSystem.IsServer() then return end
     self:ApplyTreasureAppearance()
@@ -264,7 +302,7 @@ end
 --- 写入缩放值并立即在本端生效；没配或填了 0/负数按 1（缩放 0 会让宝物隐形、碰撞退化）
 --- 执行端：仅服务端
 ---@param Scale number 缩放值
----@return boolean 恒为 true
+---@return boolean 是否完成服务端设置与缩放
 function BP_Treasure_Base:SetTreasureScale(Scale)
     if not UGCGameSystem.IsServer() then
         return false
@@ -282,7 +320,7 @@ end
 --- 应用 XYZ 统一缩放（服务端/客户端都会调用）
 --- 执行端：双端可用
 ---@param Scale number 缩放值（非正按 1 处理）
----@return boolean 恒为 true
+---@return boolean 应用完成时返回 true
 function BP_Treasure_Base:ApplyTreasureScale(Scale)
     local S = tonumber(Scale)
     if S == nil or S <= 0 then
@@ -302,7 +340,7 @@ end
 
 --- 取归属玩家 Key（0 = 未知）
 --- 执行端：双端可用（当前只有服务端写入）
----@return number 归属玩家 Key
+---@return number 归属玩家 Key，0 表示未知
 function BP_Treasure_Base:GetOwnerKey()
     return tonumber(self.OwnerKey) or 0
 end
@@ -310,19 +348,32 @@ end
 -- ⭐ 携带 / 陈列（状态由服务端推进，走复制属性同步）⭐
 -- 宝物不能随手放下：唯一的去处是展台（交互按钮「展示」）
 
+--- 判断成品是否处于手持状态。
+--- 执行端：双端可用
+---@return boolean 成品是否处于手持状态
 function BP_Treasure_Base:IsHeld()
     return self.TreasureState == self.STATE_HELD
 end
 
+--- 判断成品是否已摆上展台。
+--- 执行端：双端可用
+---@return boolean 成品是否已摆上展台
 function BP_Treasure_Base:IsPlaced()
     return self.TreasureState == self.STATE_PLACED
 end
 
+--- 同时核对手持状态和持有者标识。
+--- 执行端：双端可用
+---@param PlayerKey number 玩家标识
+---@return boolean 指定玩家是否正持有该成品
 function BP_Treasure_Base:IsHeldByKey(PlayerKey)
     local Holder = tonumber(self.HolderKey) or 0
     return self:IsHeld() and Holder ~= 0 and Holder == tonumber(PlayerKey)
 end
 
+--- 按累计展示秒数补发尚未到账的金币。
+---@param Treasure BP_Treasure_Base_C 成品宝物实例
+---@param Income table 记录起算时间和已结算金额的收益数据
 local function SettleIncome(Treasure, Income)
     if not UGCGameSystem.IsServer() then return end
     -- 按累计整秒扣除实际到账数，避免定时器漂移和取回时重复结算。
@@ -342,6 +393,7 @@ local function SettleIncome(Treasure, Income)
     end
 end
 
+--- 启动单件展品的收益结算与飘字同步。
 function BP_Treasure_Base:StartIncome()
     if not UGCGameSystem.IsServer() then return end
     local Key = self:GetOwnerKey()
@@ -356,6 +408,7 @@ function BP_Treasure_Base:StartIncome()
     end, true)
 end
 
+--- 停止定期发放并补结算已产生的收益。
 function BP_Treasure_Base:StopIncome()
     if not UGCGameSystem.IsServer() then return end
     local Income = self.DisplayIncome
@@ -366,6 +419,8 @@ function BP_Treasure_Base:StopIncome()
     SettleIncome(self, Income)
 end
 
+--- 取消鉴定结果控件的延迟刷新。
+--- 执行端：仅客户端
 function BP_Treasure_Base:StopResultRetry()
     if UGCGameSystem.IsServer() then return end
     if self.ResultRetryTimer then
@@ -375,6 +430,8 @@ function BP_Treasure_Base:StopResultRetry()
 end
 
 -- 状态与外观可能分批到达，先填充实际数据再显示，避免闪出设计器示例。
+--- 填充鉴定结果控件，数据未齐时限次重试。
+--- 执行端：仅客户端
 function BP_Treasure_Base:RefreshAuthenticateResult()
     if UGCGameSystem.IsServer() then return end
     local Component = self.Widget
@@ -390,9 +447,9 @@ function BP_Treasure_Base:RefreshAuthenticateResult()
             return
         end
         -- 世界空间控件有时晚于初始复制创建。
-        if not self.ResultRetryTimer and (self.ResultRetryCount or 0) < StealXConfig.Treasure.ResultRetryLimit then
+        if not self.ResultRetryTimer and (self.ResultRetryCount or 0) < ResultRetryLimit then
             self.ResultRetryCount = (self.ResultRetryCount or 0) + 1
-            self.ResultRetryTimer = UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.ResultRetryInterval, function()
+            self.ResultRetryTimer = UGCTimerUtility.CreateLuaTimer(ResultRetryInterval, function()
                 if not UE.IsValid(self) then return end
                 self.ResultRetryTimer = nil
                 self:RefreshAuthenticateResult()
@@ -408,6 +465,8 @@ function BP_Treasure_Base:RefreshAuthenticateResult()
 end
 
 -- 复制属性可能分批到达。只刷新表现，客户端不改动服务器复制的世界坐标。
+--- 同步手持索引、尺寸和模型可见性。
+--- 执行端：双端可用
 function BP_Treasure_Base:RefreshPresentation()
     if UE.IsValid(self.TreasureRegistry) then self.TreasureRegistry:UpdateHeldTreasure(self) end
     self:ApplyTreasureScale(self.TreasureScale)
@@ -426,6 +485,8 @@ function BP_Treasure_Base:RefreshPresentation()
     end
 end
 
+--- 通知游客展品状态变化并刷新本机表现。
+--- 执行端：仅客户端
 function BP_Treasure_Base:OnRep_TreasureState()
     if UGCGameSystem.IsServer() then return end
     if self.VisitTargetChanged then
@@ -434,12 +495,18 @@ function BP_Treasure_Base:OnRep_TreasureState()
     self:RefreshPresentation()
 end
 
+--- 持有者同步后更新手持索引和显示。
+--- 执行端：仅客户端
 function BP_Treasure_Base:OnRep_HolderKey()
     if UGCGameSystem.IsServer() then return end
     self:RefreshPresentation()
 end
 
 -- 等待附着和移动复制落地，再看网格实际位置与近期渲染记录。
+--- 记录展品附着目标、底面位置和渲染状态。
+--- 执行端：双端可用
+---@param Treasure BP_Treasure_Base_C 成品宝物实例
+---@param Name string 展台名称
 local function LogDisplay(Treasure, Name)
     local Mesh = Treasure.StaticMesh
     if not Mesh or not UGCObjectUtility.IsObjectValid(Mesh) then return end
@@ -448,13 +515,15 @@ local function LogDisplay(Treasure, Name)
     if not Center or not Extent then return end
     local Rendered = "server"
     if not UGCGameSystem.IsServer() then
-        Rendered = tostring(Treasure:WasRecentlyRendered(StealXConfig.Treasure.RecentRenderWindow))
+        Rendered = tostring(Treasure:WasRecentlyRendered(RecentRenderWindow))
     end
     ugcprint(string.format("[BP_Treasure_Base] 展台=%s 父=%s 网格底面=(%.1f,%.1f,%.1f) 可见=%s 近期渲染=%s",
         Name, Parent and UGCObjectUtility.GetObjectName(Parent) or "nil",
         Center.X, Center.Y, Center.Z - Extent.Z, tostring(Mesh:IsVisible()), Rendered))
 end
 
+--- 展台名称变化后通知游客并安排附着检查。
+--- 执行端：仅客户端
 function BP_Treasure_Base:OnRep_DisplayTableName()
     if UGCGameSystem.IsServer() then return end
     self:CancelDisplayCheck()
@@ -463,7 +532,7 @@ function BP_Treasure_Base:OnRep_DisplayTableName()
         self.VisitTargetChanged:Broadcast(self:IsPlaced(), Name)
     end
     if Name and Name ~= "" then
-        self.DisplayCheck = UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.DisplayCheckDelay, function()
+        self.DisplayCheck = UGCTimerUtility.CreateLuaTimer(DisplayCheckDelay, function()
             if not UGCObjectUtility.IsObjectValid(self) then return end
             self.DisplayCheck = nil
             if self:IsPlaced() and self.DisplayTableName == Name then
@@ -473,6 +542,8 @@ function BP_Treasure_Base:OnRep_DisplayTableName()
     end
 end
 
+--- 取消待执行的展台检查。
+--- 执行端：仅客户端
 function BP_Treasure_Base:CancelDisplayCheck()
     if UGCGameSystem.IsServer() then return end
     if self.DisplayCheck then
@@ -482,6 +553,8 @@ function BP_Treasure_Base:CancelDisplayCheck()
 end
 
 -- 仅释放仍属于自己的槽位，防止旧宝物销毁时清掉新展品。
+--- 停止收益并释放仍指向本件成品的展台。
+--- 执行端：仅服务端
 function BP_Treasure_Base:ReleaseDisplay()
     if not UGCGameSystem.IsServer() then return end
     self:StopIncome()
@@ -494,6 +567,8 @@ function BP_Treasure_Base:ReleaseDisplay()
 end
 
 -- 销毁时可能已解除附着，记录成功抱起的角色，放置和销毁只扣一次。
+--- 撤销本件成品对角色搬运姿势的占用。
+--- 执行端：仅服务端
 function BP_Treasure_Base:ReleaseCarryPose()
     if not UGCGameSystem.IsServer() then return end
     -- 换抱会先绑定新宝物，旧对象销毁时不能清掉新宝物的收回按钮。
@@ -511,6 +586,9 @@ function BP_Treasure_Base:ReleaseCarryPose()
 end
 
 -- 从背包抱出和从展台取回都走这里，只有当前玩家本人存档里的成品可以收回。
+--- 查找对应存档条目并绑定持有者背包格。
+--- 执行端：仅服务端
+---@param Key number 持有者的玩家标识
 function BP_Treasure_Base:BindHeldBagTreasure(Key)
     if not UGCGameSystem.IsServer() then return end
     local Entry = self.ArchiveEntry
@@ -529,6 +607,11 @@ function BP_Treasure_Base:BindHeldBagTreasure(Key)
 end
 
 -- 展台取回必须与当前占用者一致。
+--- 尝试将成品附着到角色并更新存档。
+--- 执行端：仅服务端
+---@param Pawn UGCPlayerPawn_C 目标玩家角色
+---@param Table AActor|nil 取下成品的来源展台，从背包拿出时可为空
+---@return boolean 是否成功拿起成品
 function BP_Treasure_Base:PickUpByPawn(Pawn, Table)
     if not UGCGameSystem.IsServer() then return false end
     if not Pawn or not UGCObjectUtility.IsObjectValid(Pawn) or self:IsHeld() then return false end
@@ -579,6 +662,10 @@ function BP_Treasure_Base:PickUpByPawn(Pawn, Table)
     return true
 end
 
+--- 保存成品对应的展台编号。
+---@param TableID number 展台编号，0 表示未摆放
+---@param bPlacing boolean 是否正在摆上展台
+---@return boolean 是否成功写入展示状态
 function BP_Treasure_Base:SaveDisplayTableID(TableID, bPlacing)
     if not UGCGameSystem.IsServer() then return false end
     if not self.ArchiveEntry then return true end
@@ -589,6 +676,12 @@ function BP_Treasure_Base:SaveDisplayTableID(TableID, bPlacing)
 end
 
 -- 先验证双方网格，再解除附着。旋转和缩放生效后，用世界包围盒底面中心对齐台面。
+--- 将成品摆到指定台面并开始计算收益。
+--- 执行端：仅服务端
+---@param Table AActor 领地展台实例
+---@param Top FVector 目标世界坐标（厘米）
+---@param bRestoring boolean|nil 是否从存档恢复摆放
+---@return boolean 摆放及必要的存档更新是否成功
 function BP_Treasure_Base:PlaceOnTable(Table, Top, bRestoring)
     if not UGCGameSystem.IsServer() then return false end
     if bRestoring then

@@ -5,29 +5,35 @@
 --Edit Below--
 ---@type DisplayTest_C
 local DisplayTest = {}
-local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
+local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 
 -- 摆放点相对「台面顶部」的额外高度（cm）：宝物陷进台面填正数、悬空填负数
-DisplayTest.DisplayOffsetZ = StealXConfig.Territory.TestDisplayOffsetZ
+DisplayTest.DisplayOffsetZ = 0
 
+--- 向当前对局登记展台。
+--- 执行端：双端可用
 function DisplayTest:ReceiveBeginPlay()
     DisplayTest.SuperClass.ReceiveBeginPlay(self)
     self:TryRegisterStand()
 end
 
+--- 等待对局管理对象就绪后注册展台。
+--- 执行端：双端可用
 function DisplayTest:TryRegisterStand()
     local State = UGCGameSystem.GetGameState()
     if UE.IsValid(State) and State.RegisterDisplayTable then
         State:RegisterDisplayTable(self)
         return
     end
-    self.StandRetry = UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.RegistryRetry, function()
+    self.StandRetry = UGCTimerUtility.CreateLuaTimer(GameData.TreasureRegistryRetry, function()
         if not UE.IsValid(self) or not self.StandRetry then return end
         self.StandRetry = nil
         self:TryRegisterStand()
     end, false)
 end
 
+--- 注销展台并清除重试和边界缓存。
+--- 执行端：双端可用
 function DisplayTest:ReceiveEndPlay()
     if self.StandRetry then
         UGCTimerUtility.RemoveLuaTimer(self.StandRetry)
@@ -51,6 +57,8 @@ end
 --]]
 
 -- [Editor Generated Lua] function define Begin:
+--- 初始化展台碰撞事件绑定。
+--- 执行端：双端可用
 function DisplayTest:LuaInit()
 	if self.bInitDoOnce then
 		return;
@@ -65,16 +73,35 @@ function DisplayTest:LuaInit()
 	-- [Editor Generated Lua] BindingEvent End;
 end
 
+--- 接收展台开始重叠事件，当前未处理。
+--- 执行端：双端可用
+---@param OverlappedComponent UPrimitiveComponent 触发重叠事件的碰撞组件
+---@param OtherActor AActor 与碰撞区域重叠的对象
+---@param OtherComp UPrimitiveComponent 对方的碰撞组件
+---@param OtherBodyIndex number 对方碰撞体索引
+---@param bFromSweep boolean 是否由扫掠移动触发
+---@param SweepResult FHitResult 扫掠命中信息
+---@return nil 保留的事件回调
 function DisplayTest:Box_OnComponentBeginOverlap(OverlappedComponent, OtherActor, OtherComp, OtherBodyIndex, bFromSweep, SweepResult)
 	return nil;
 end
 
+--- 接收展台结束重叠事件，当前未处理。
+--- 执行端：双端可用
+---@param OverlappedComponent UPrimitiveComponent 触发重叠事件的碰撞组件
+---@param OtherActor AActor 与碰撞区域重叠的对象
+---@param OtherComp UPrimitiveComponent 对方的碰撞组件
+---@param OtherBodyIndex number 对方碰撞体索引
+---@return nil 保留的事件回调
 function DisplayTest:Box_OnComponentEndOverlap(OverlappedComponent, OtherActor, OtherComp, OtherBodyIndex)
 	return nil;
 end
 
 -- [Editor Generated Lua] function define End;
 
+--- 获取用于计算摆放高度的台面网格。
+--- 执行端：双端可用
+---@return UStaticMeshComponent|nil 展台台面组件
 function DisplayTest:GetDisplayMesh()
     return self.StaticMesh
 end

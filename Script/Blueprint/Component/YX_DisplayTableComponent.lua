@@ -2,11 +2,18 @@
 --Edit Below--
 local YX_DisplayTableComponent = {}
 
+--- 读取本局已登记的正式和测试展台。
+--- 执行端：双端可用
+---@return AActor[] 共享展台列表，调用方只读
 function YX_DisplayTableComponent:GetDisplayTableList()
     local State = UGCGameSystem.GetGameState()
     return UE.IsValid(State) and State.DisplayStands or {}
 end
 
+--- 按展台记录或直接附着关系查找展品。
+--- 执行端：双端可用（服务端读取展台记录，客户端查询附着的展品）
+---@param Table AActor 领地展台实例
+---@return BP_Treasure_Base_C|nil 当前已摆放的成品，空台返回 nil
 function YX_DisplayTableComponent:GetDisplayedTreasure(Table)
     if UGCGameSystem.IsServer() then
         local Treasure = Table.DisplayedTreasure
@@ -26,6 +33,10 @@ function YX_DisplayTableComponent:GetDisplayedTreasure(Table)
 end
 
 -- 只取可见台面的世界包围盒，排除交互 Box。无有效尺寸时保留手持状态。
+--- 根据台面包围盒和高度偏移计算摆放点。
+--- 执行端：双端可用
+---@param Table AActor 领地展台实例
+---@return FVector|nil 台面顶部世界坐标（厘米），网格不可用时为空
 function YX_DisplayTableComponent:GetDisplayLocation(Table)
     local Mesh = Table:GetDisplayMesh()
     if not Mesh or not UGCObjectUtility.IsObjectValid(Mesh) then return nil end
@@ -35,6 +46,10 @@ function YX_DisplayTableComponent:GetDisplayLocation(Table)
 end
 
 -- 两种预摆展台都按世界轴判定。运行时移动或缩放后调用此方法更新。
+--- 重新计算展台碰撞盒的世界轴边界。
+--- 执行端：双端可用
+---@param Stand AActor 领地展台实例
+---@return table|nil 各轴最小值和最大值（厘米），组件无效时为空
 function YX_DisplayTableComponent:RefreshDisplayBounds(Stand)
     Stand.DisplayBounds = nil
     local Box = Stand.Box
@@ -51,6 +66,11 @@ function YX_DisplayTableComponent:RefreshDisplayBounds(Stand)
     return Stand.DisplayBounds
 end
 
+--- 检查角色位置是否落在展台的三维交互范围内。
+--- 执行端：双端可用
+---@param Stand AActor 领地展台实例
+---@param PawnLoc FVector 角色世界坐标（厘米）
+---@return boolean 角色位置是否落在展台的三维交互范围内
 function YX_DisplayTableComponent:IsPawnInsideBox(Stand, PawnLoc)
     if not PawnLoc then return false end
     local Bounds = Stand.DisplayBounds or self:RefreshDisplayBounds(Stand)
@@ -61,6 +81,9 @@ function YX_DisplayTableComponent:IsPawnInsideBox(Stand, PawnLoc)
 end
 
 -- 服务端取已认领的基地，客户端按同步的归属查找。未分配或归属尚未同步时不允许摆放。
+--- 查找并核对本玩家可用于摆放的领地。
+--- 执行端：双端可用
+---@return BP_Territory_Base_C|nil 已认领且归属匹配的领地
 function YX_DisplayTableComponent:GetPlacementTerritory()
     local PC = self:GetOwner()
     if not UE.IsValid(PC) or not UE.IsValid(PC.YXTerritoryComponent) then return end
@@ -77,7 +100,8 @@ end
 
 --- 本玩家脚下（Box 内）最近的展台，摆放时只选自己基地内的空展台。
 --- 执行端：双端可用
----@return AActor|nil 站着的展台，没站在展台里返回 nil
+---@param bForPlacement boolean 是否只查找可摆放的展台
+---@return AActor|nil 命中的展台，摆放时仅返回自有领地的空台
 function YX_DisplayTableComponent:FindNearbyDisplayTable(bForPlacement)
     local PC = self:GetOwner()
     local Pawn = PC and UGCGameSystem.GetPlayerPawnByPlayerController(PC)

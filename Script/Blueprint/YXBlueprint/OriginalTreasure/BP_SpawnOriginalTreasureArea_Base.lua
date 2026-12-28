@@ -4,7 +4,6 @@
 ---@field AreaID int32
 --Edit Below--
 local BP_SpawnOriginalTreasureArea_Base = {}
-local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 
 -- 原始宝物生成点位：按点位 AreaID 在宝物表里筛出同 AreaID 的行，按 DropWeight 加权随机抽取一种原始宝物，
@@ -21,11 +20,11 @@ BP_SpawnOriginalTreasureArea_Base.OriginalTreasureClassPath = 'Asset/Blueprint/Y
 
 -- 生成位置相对点位原点的 Z 偏移：点位贴地摆放时保持 0；
 -- 原始宝物模型原点不在底部（会陷地或悬空）时微调此值
-BP_SpawnOriginalTreasureArea_Base.SpawnOffsetZ = StealXConfig.OriginalTreasure.SpawnOffsetZ
+BP_SpawnOriginalTreasureArea_Base.SpawnOffsetZ = 0
 
 --- 原始宝物蓝图类（缓存一次，避免每次生成都 LoadClass）
 --- 执行端：双端可用
----@return UClass|nil 加载失败返回 nil
+---@return UClass|nil 已加载的蓝图类
 function BP_SpawnOriginalTreasureArea_Base:GetOriginalTreasureClass()
     if self.OriginalTreasureClass ~= nil then
         return self.OriginalTreasureClass
@@ -45,7 +44,7 @@ end
 --- 原始宝物的状态就是唯一真相，删掉会让玩家手里的原始宝物凭空消失。这类原始宝物顺带放弃跟踪
 --- 只跟踪本源自己生成的原始宝物，关卡里手摆的原始宝物不受影响
 --- 执行端：仅服务端
----@return number 实际清理掉的原始宝物数量
+---@return number 本次清理的件数
 function BP_SpawnOriginalTreasureArea_Base:ClearSpawnedOriginalTreasures()
     local OriginalTreasureList = self.SpawnedOriginalTreasures
     self.SpawnedOriginalTreasures = {}
@@ -72,7 +71,7 @@ end
 --- 按点位 AreaID 加权随机选取一种原始宝物，在点位位置生成一件原始宝物
 --- 刷新语义：生成成功后清掉本点位上一轮留下的原始宝物（详见 ClearSpawnedOriginalTreasures）
 --- 执行端：仅服务端
----@return BP_OriginalTreasure_Base|nil 生成的原始宝物，失败返回 nil
+---@return BP_OriginalTreasure_Base_C|nil 生成的宝物，失败时返回 nil
 function BP_SpawnOriginalTreasureArea_Base:SpawnOriginalTreasureByAreaID()
     if not UGCGameSystem.IsServer() then
         return nil
@@ -127,6 +126,10 @@ function BP_SpawnOriginalTreasureArea_Base:SpawnOriginalTreasureByAreaID()
 end
 
 -- ⭐ 落点结算（对外接口，仅服务端）⭐
+--- 根据掉落区域或门卫归还标志处理宝物。
+---@param Item BP_OriginalTreasure_Base_C 待回收的原始宝物
+---@param bGuardianRecovery boolean|nil 是否由门卫回收触发
+---@return boolean 是否完成落点处理
 function BP_SpawnOriginalTreasureArea_Base:ResolveDroppedOriginalTreasure(Item, bGuardianRecovery)
     if not UGCGameSystem.IsServer() then return false end
     local Area = self.AreaActor

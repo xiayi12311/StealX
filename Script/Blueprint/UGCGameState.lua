@@ -9,11 +9,18 @@ local UGCGameState = {}
 local Delegate = require("common.Delegate")
 UGCGameSystem.UGCRequire('Script.Common.ue_enum_custom')
 UGCGameSystem.UGCRequire('Script.Common.YX_Res')
-local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
+UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 UGCGameSystem.UGCRequire('Script.Common.VectorHelper')
 UGCGameSystem.UGCRequire('Script.Common.UGCGameData')
 UGCGameSystem.UGCRequire('Script.Common.BigNumber')
 UGCGameSystem.UGCRequire('Script.Common.PerformanceMonitor')
+
+local RainbowInterval = 0.05  -- 天然彩虹材质的刷新间隔（秒）。0.05 即每秒约 20 次，调小更平滑。
+local RainbowSpeed = 2  -- 天然彩虹颜色的相位速度（弧度/秒）。正值越大变色越快，0 固定颜色。
+local RainbowCenter = 0.5  -- 天然彩虹各颜色通道的中心强度（无单位）。
+local RainbowAmplitude = 0.5  -- 通道上下变化的幅度（无单位），建议不超过中心强度。
+local AppraisalProgressInterval = 0.1  -- 统一刷新附近鉴定标牌的间隔（秒）。不影响服务端鉴定完成时间。
+
 
 -- 数字显示配置由本局 GameState 持有，只缓存 Lua 值。蓝图或表尚未就绪时留给后续刷新重试。
 function UGCGameState:GetNumberDisplayConfig()
@@ -130,6 +137,9 @@ function UGCGameState:SetPawnIgnoreSpecialVolume(Pawn, bIgnore)
 end
 
 -- 每局、每端各自维护稠密列表。交换末项删除，交互查询只读此列表。
+--- 登记场景中的原始宝物。
+--- 执行端：双端可用
+---@param Actor BP_OriginalTreasure_Base_C 原始宝物实例
 function UGCGameState:RegisterOriginalTreasure(Actor)
     if self.bTreasureClosing then return end
     self.OriginalTreasures = self.OriginalTreasures or {}
@@ -141,6 +151,9 @@ function UGCGameState:RegisterOriginalTreasure(Actor)
     self.TreasureRevision = (self.TreasureRevision or 0) + 1
 end
 
+--- 移除原始宝物登记。
+--- 执行端：双端可用
+---@param Actor BP_OriginalTreasure_Base_C 原始宝物实例
 function UGCGameState:UnregisterOriginalTreasure(Actor)
     local Index = self.OriginalTreasureIndices and self.OriginalTreasureIndices[Actor]
     if not Index then return end
@@ -154,6 +167,8 @@ function UGCGameState:UnregisterOriginalTreasure(Actor)
     self.TreasureRevision = self.TreasureRevision + 1
 end
 
+--- 停止鉴定展示刷新。
+--- 执行端：双端可用
 function UGCGameState:StopAppraisalDisplay()
     if self.AppraisalDisplayTimer then
         UGCTimerUtility.RemoveLuaTimer(self.AppraisalDisplayTimer)
@@ -163,6 +178,10 @@ function UGCGameState:StopAppraisalDisplay()
 end
 
 -- 专服只负责鉴定结算。主机和客户端仅在有鉴定任务时刷新标牌。
+--- 更新宝物的鉴定展示状态。
+--- 执行端：双端可用
+---@param Actor BP_OriginalTreasure_Base_C 原始宝物实例
+---@param bActive boolean 是否启用鉴定展示
 function UGCGameState:SetAppraisalActive(Actor, bActive)
     if self.bTreasureClosing then return end
     if not bActive then
@@ -181,15 +200,18 @@ function UGCGameState:SetAppraisalActive(Actor, bActive)
     self.AppraisalDisplays = self.AppraisalDisplays or {}
     self.AppraisalDisplays[Actor] = true
     if not self.AppraisalDisplayTimer then
-        self.AppraisalDisplayTimer = UGCTimerUtility.CreateLuaTimer(StealXConfig.OriginalTreasure.ProgressInterval, function()
+        self.AppraisalDisplayTimer = UGCTimerUtility.CreateLuaTimer(AppraisalProgressInterval, function()
             if UE.IsValid(self) and self.AppraisalDisplayTimer then self:RefreshAppraisalDisplays() end
         end, true)
         if not self.AppraisalDisplayTimer then
-            ugcprint("[UGCGameState] 鉴定标牌定时器创建失败，刷新间隔=" .. tostring(StealXConfig.OriginalTreasure.ProgressInterval))
+            ugcprint("[UGCGameState] 鉴定标牌定时器创建失败，刷新间隔=" .. tostring(AppraisalProgressInterval))
         end
     end
 end
 
+--- 查找观察鉴定进度的角色。
+--- 执行端：双端可用（客户端取本地角色，主机取房主角色）
+---@return UGCPlayerPawn_C|nil 当前观察者
 function UGCGameState:GetAppraisalViewer()
     if not UGCGameSystem.IsServer() then return UGCGameSystem.GetLocalPlayerPawn() end
     if not UE.IsValid(self.AppraisalHost) then
@@ -205,6 +227,8 @@ function UGCGameState:GetAppraisalViewer()
     if Key and Key > 0 then return UGCGameSystem.GetPlayerPawnByPlayerKey(Key) end
 end
 
+--- 刷新各宝物的鉴定展示。
+--- 执行端：双端可用（客户端和主机刷新，专服不启动刷新）
 function UGCGameState:RefreshAppraisalDisplays()
     local Pawn = self:GetAppraisalViewer()
     local Origin = UE.IsValid(Pawn) and UGCActorComponentUtility.GetActorLocation(Pawn)
@@ -220,6 +244,9 @@ function UGCGameState:RefreshAppraisalDisplays()
 end
 
 -- 展台预摆，注册时去重，销毁时移出。两个展台蓝图共用这份列表。
+--- 登记领地展台。
+--- 执行端：双端可用
+---@param Stand AActor 领地展台实例
 function UGCGameState:RegisterDisplayTable(Stand)
     if self.bTreasureClosing or Stand.DisplayRegistry == self then return end
     self.DisplayStands = self.DisplayStands or {}
@@ -227,6 +254,9 @@ function UGCGameState:RegisterDisplayTable(Stand)
     Stand.DisplayRegistry = self
 end
 
+--- 移除展台登记。
+--- 执行端：双端可用
+---@param Stand AActor 领地展台实例
 function UGCGameState:UnregisterDisplayTable(Stand)
     for I, Item in ipairs(self.DisplayStands or {}) do
         if Item == Stand then
@@ -238,6 +268,9 @@ function UGCGameState:UnregisterDisplayTable(Stand)
 end
 
 -- 成品按实例登记。换抱时新旧宝物可能短暂同属一个玩家，注销只清自己的索引。
+--- 登记成品宝物。
+--- 执行端：双端可用
+---@param Actor BP_Treasure_Base_C 成品宝物实例
 function UGCGameState:RegisterFinishedTreasure(Actor)
     if self.bTreasureClosing then return end
     self.FinishedTreasures = self.FinishedTreasures or {}
@@ -246,6 +279,10 @@ function UGCGameState:RegisterFinishedTreasure(Actor)
     self:UpdateHeldTreasure(Actor)
 end
 
+--- 更新手持宝物索引。
+--- 执行端：双端可用
+---@param Actor BP_Treasure_Base_C 成品宝物实例
+---@param bRemoving boolean 是否移除手持记录
 function UGCGameState:UpdateHeldTreasure(Actor, bRemoving)
     if not self.FinishedTreasures or not self.FinishedTreasures[Actor] then return end
     local Old = Actor.IndexedHolderKey
@@ -270,6 +307,8 @@ function UGCGameState:UpdateHeldTreasure(Actor, bRemoving)
 end
 
 -- 所有彩虹使用相同相位，一轮只生成一个颜色。
+--- 停止彩虹材质刷新定时器。
+--- 执行端：仅客户端
 function UGCGameState:StopRainbowTimer()
     if UGCGameSystem.IsServer() then return end
     if self.RainbowTimer then
@@ -279,11 +318,13 @@ function UGCGameState:StopRainbowTimer()
     self.RainbowColor = nil
 end
 
+--- 刷新已登记的彩虹材质。
+--- 执行端：仅客户端
 function UGCGameState:RefreshRainbowMaterials()
     if UGCGameSystem.IsServer() then return end
-    local T = UGCGameSystem.GetTimeSeconds(self) * StealXConfig.Treasure.RainbowSpeed
+    local T = UGCGameSystem.GetTimeSeconds(self) * RainbowSpeed
     local Phase = 2 * math.pi / 3
-    local Center, Amplitude = StealXConfig.Treasure.RainbowCenter, StealXConfig.Treasure.RainbowAmplitude
+    local Center, Amplitude = RainbowCenter, RainbowAmplitude
     self.RainbowColor = KismetMathLibrary.MakeColor(
         Center + Amplitude * math.sin(T), Center + Amplitude * math.sin(T + Phase),
         Center + Amplitude * math.sin(T + 2 * Phase), 1)
@@ -297,6 +338,10 @@ function UGCGameState:RefreshRainbowMaterials()
     if not next(self.RainbowMaterials) then self:StopRainbowTimer() end
 end
 
+--- 更新宝物的彩虹材质登记。
+--- 执行端：仅客户端
+---@param Actor BP_Treasure_Base_C 成品宝物实例
+---@param Material UMaterialInstanceDynamic|nil 彩虹动态材质，传 nil 时取消登记
 function UGCGameState:SetRainbowMaterial(Actor, Material)
     if UGCGameSystem.IsServer() or self.bTreasureClosing then return end
     if not UE.IsValid(Material) then
@@ -313,11 +358,13 @@ function UGCGameState:SetRainbowMaterial(Actor, Material)
         return
     end
     self:RefreshRainbowMaterials()
-    self.RainbowTimer = UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.RainbowInterval, function()
+    self.RainbowTimer = UGCTimerUtility.CreateLuaTimer(RainbowInterval, function()
         if UE.IsValid(self) and self.RainbowTimer then self:RefreshRainbowMaterials() end
     end, true)
 end
 
+--- 结束游戏并清理刷新任务。
+--- 执行端：双端可用
 function UGCGameState:ReceiveEndPlay()
     self.bTreasureClosing = true
     if not UGCGameSystem.IsServer() then self:StopRainbowTimer() end

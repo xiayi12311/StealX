@@ -14,10 +14,18 @@ local UGCPlayerPawn = {
     RopeTerrainId = 0, -- 专服确认进入的体素，0 表示地表。
     RopeAnimState = 0, -- 0 脱离，1 悬停，2 升降，3 绳顶腾空上升（仅姿势）
 }
-local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
 local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
+local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
 local WorldGuideCompletion = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.WorldGuideCompletion")
+
+local CarryBlendThreshold = 5  -- 搬运动画重新采样的速度变化阈值（厘米/秒）。调大可减少小幅动作变化。
+local CarrySideSpeed = 360  -- 搬运动画左右横移的采样速度上限（厘米/秒，填正值），左右共用。
+local CarryBackSpeed = 373  -- 搬运动画后退的采样速度上限（厘米/秒，填正值），代码自动取负方向。
+local CarryForwardSpeed = 480  -- 搬运动画前进的采样速度上限（厘米/秒），抱着宝物上跑步机时固定使用该值。
+local MutationStoneOffsetZ = -7  -- 手持变异石模型相对挂点的竖直偏移（厘米）。负值下移，正值上移。
+local OrientationCheckFrames = 10  -- 未上机时检查角色朝向及手持变异石状态的间隔（帧，正整数）。上机时仍每帧对齐。
+
 
 
 -- 铲子击退暂用守卫当前的参数，和挖掘等级、力量无关。
@@ -216,7 +224,7 @@ function UGCPlayerPawn:UpdateRopeFacing(controller,turn,dt)
 end
 
 --- 按视角模式写移动朝向属性（唯一的属性写入点）
----@param IsFPP boolean
+---@param IsFPP boolean 是否使用第一人称视角
 function UGCPlayerPawn:ApplyMoveOrientationMode(IsFPP)
     self.MoveOrientAppliedFPP = IsFPP
 
@@ -251,6 +259,7 @@ function UGCPlayerPawn:ApplyMoveOrientationMode(IsFPP)
     self.bIsEightWayUniformSpeedEnabled = not IsFPP
 end
 
+--- 初始化移动朝向。
 function UGCPlayerPawn:InitMoveOrientationMode()
     self:ApplyMoveOrientationMode(UGCPlayerPawnSystem.GetIsFPP(self) == true)
 end
@@ -273,6 +282,8 @@ function UGCPlayerPawn:EnsureMoveOrientationMode()
 end
 
 --- 服务端保留机器引用，只把水平朝向同步给客户端。
+--- 执行端：仅服务端
+---@param Machine BP_RunningMachine_Base_C 训练设备实例
 function UGCPlayerPawn:SetFacingMachine(Machine)
     if not UGCGameSystem.IsServer() then return end
     self.FacingMachine = Machine
@@ -281,6 +292,8 @@ function UGCPlayerPawn:SetFacingMachine(Machine)
     self:AlignToRunningMachine()
 end
 
+--- 将角色朝向对齐跑步机。
+--- 执行端：双端可用
 function UGCPlayerPawn:AlignToRunningMachine()
     if self.RunningMachineYaw < 0 then return end
     if self.FacingMachine and UGCObjectUtility.IsObjectValid(self.FacingMachine) then
@@ -334,7 +347,7 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
 
     -- 跑步期间每帧校准，平时按配置的帧间隔检查池复用或视角切换。
     self.MoveOrientCheckTick = (self.MoveOrientCheckTick or 0) + 1
-    if self.RunningMachineYaw >= 0 or self.MoveOrientCheckTick >= StealXConfig.RunningMachine.OrientationCheckFrames then
+    if self.RunningMachineYaw >= 0 or self.MoveOrientCheckTick >= OrientationCheckFrames then
         self.MoveOrientCheckTick = 0
         if UGCGameSystem.IsServer() and self.HeldMutationRow then
             local PC = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
@@ -428,6 +441,10 @@ function UGCPlayerPawn:OnRep_RopeTerrainId()
     end
 end
 
+--- 判断当前是否允许手持变异石。
+--- 执行端：仅服务端
+---@param State UGCPlayerState_C 所属玩家状态
+---@return boolean 当前是否允许手持变异石
 function UGCPlayerPawn:CanHoldMutationStone(State)
     if not UGCGameSystem.IsServer() then return false end
     local Training = self.YXDumbbellTrainingComponent
@@ -436,6 +453,8 @@ function UGCPlayerPawn:CanHoldMutationStone(State)
         and not (UE.IsValid(Training) and Training:IsTraining())
 end
 
+--- 收起手持变异石。
+--- 执行端：仅服务端
 function UGCPlayerPawn:StowMutationStone()
     if not UGCGameSystem.IsServer() then return end
     self.MutationHolsterUntil = nil
@@ -443,6 +462,8 @@ function UGCPlayerPawn:StowMutationStone()
     self.HeldMutationSerial = 0
 end
 
+--- 移除手持变异石模型。
+--- 执行端：仅客户端
 function UGCPlayerPawn:ClearMutationStoneModel()
     if UGCGameSystem.IsServer() then return end
     if UE.IsValid(self.MutationStoneModel) then
@@ -451,6 +472,8 @@ function UGCPlayerPawn:ClearMutationStoneModel()
     self.MutationStoneModel = nil
 end
 
+--- 按同步序号更新变异石展示。
+--- 执行端：仅客户端
 function UGCPlayerPawn:OnRep_HeldMutationSerial()
     if UGCGameSystem.IsServer() then return end
     if self.HeldMutationSerial == 0 then return self:ClearMutationStoneModel() end
@@ -470,16 +493,18 @@ function UGCPlayerPawn:OnRep_HeldMutationSerial()
         return
     end
     -- 水晶球模型原点在底部，中心高约 7 cm。
-    Model:K2_SetRelativeLocation(Vector.New(0, 0, StealXConfig.Mutation.StoneOffsetZ), false, nil, true)
+    Model:K2_SetRelativeLocation(Vector.New(0, 0, MutationStoneOffsetZ), false, nil, true)
     self.MutationStoneModel = Prop
 end
 
+--- 刷新同步的跑步轨迹。
 function UGCPlayerPawn:OnRep_RunningTrackID()
     if UGCGameSystem.IsServer() then return end
     if self.RunningTrackChanged then self.RunningTrackChanged:Broadcast(self.RunningTrackID) end
 end
 
 -- 仅供本文件使用。远端玩家不一定公开 PlayerState，拖尾按可见角色上的 ID 更新。
+--- 更新角色跑步拖尾。
 function UGCPlayerPawn:RefreshRunningTrail()
     if UGCGameSystem.IsServer() then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
@@ -487,21 +512,31 @@ function UGCPlayerPawn:RefreshRunningTrail()
     if UE.IsValid(Runner) and Runner:IsPawnRunning(self) then Runner:UpdateRunningTrail(self, true) end
 end
 
+--- 按手持成品数量刷新动作。
+--- 执行端：仅客户端
 function UGCPlayerPawn:OnRep_HeldTreasureCount()
     if UGCGameSystem.IsServer() then return end
     self:ApplyCarryAnim()
 end
 
+--- 调整手持成品计数。
+--- 执行端：仅服务端
+---@param Delta number 计数变化量
 function UGCPlayerPawn:ChangeHeldTreasureCount(Delta)
     if not UGCGameSystem.IsServer() then return end
     self.HeldTreasureCount = math.max(0, self.HeldTreasureCount + Delta)
     self:ApplyCarryPoseBlock()
 end
 
+--- 判断是否需要抱持姿势。
+--- 执行端：双端可用
+---@return boolean 是否需要抱持姿势
 function UGCPlayerPawn:NeedsCarryPose()
     return self.bCarryingOriginalTreasure == true or self.HeldTreasureCount > 0
 end
 
+--- 按同步角度对齐跑步机。
+--- 执行端：仅客户端
 function UGCPlayerPawn:OnRep_RunningMachineYaw()
     if UGCGameSystem.IsServer() then return end
     self:InitMoveOrientationMode()
@@ -557,6 +592,8 @@ function UGCPlayerPawn:ChangeState(CurState)
 end
 
 -- 状态变化和强制死亡共用，控制器对同一次死亡只调用一次。
+--- 死亡时清理角色交互状态。
+--- 执行端：仅服务端
 function UGCPlayerPawn:CleanupOnDeath()
     if not UGCGameSystem.IsServer() then return end
     self.RopeTerrainId = 0
@@ -569,6 +606,7 @@ function UGCPlayerPawn:CleanupOnDeath()
 end
 
 -- 搬运原始宝物的表现：原始宝物广播「持有者变更」全局消息（双端），Pawn 只按自己的 Key 决定换不换动作
+--- 初始化抱持动画。
 function UGCPlayerPawn:InitCarryAnim()
     if not UGCGameSystem.IsServer() then
         self.RopeClimbChanged = UGCDelegateUtility.CreateLuaDelegate()
@@ -582,6 +620,11 @@ function UGCPlayerPawn:InitCarryAnim()
 end
 
 -- 原始宝物广播了持有者变更：只看新旧持有者是不是自己，是就换动作
+--- 持有者变化时更新抱持表现。
+--- 执行端：双端可用
+---@param _ any 未使用的事件参数
+---@param NewHolderKey number 新持有者的玩家标识，0 表示无人持有
+---@param PreviousHolderKey number 上一位持有者的玩家标识
 function UGCPlayerPawn:OnOriginalTreasureHolderChanged(_, NewHolderKey, PreviousHolderKey)
     if not UGCObjectUtility.IsObjectValid(self) then return end
     local New = tonumber(NewHolderKey) or 0
@@ -612,6 +655,7 @@ function UGCPlayerPawn:OnOriginalTreasureHolderChanged(_, NewHolderKey, Previous
     end
 end
 -- 搬运中禁掉蹲/趴（仅服务端）：单节点混合空间只有站立采样，姿态必须锁在站立；跳跃不限制
+--- 应用抱持姿势限制。
 function UGCPlayerPawn:ApplyCarryPoseBlock()
     if not UGCGameSystem.IsServer() then return end
     local bCarrying = self:NeedsCarryPose()
@@ -628,6 +672,10 @@ end
 
 local OriginalTreasureHandSocket = "WeaponSocket_L"
 
+--- 切换原始宝物模型的绝对旋转。
+--- 执行端：仅客户端
+---@param Model USceneComponent 宝物模型组件
+---@param Absolute boolean 是否使用世界绝对旋转
 function UGCPlayerPawn.SetOriginalTreasureAbsoluteRotation(Model, Absolute)
     if UGCGameSystem.IsServer() then return end
     local Location = Model.bAbsoluteLocation
@@ -635,6 +683,13 @@ function UGCPlayerPawn.SetOriginalTreasureAbsoluteRotation(Model, Absolute)
     Model:SetAbsolute(Location == true or Location == 1, Absolute, Scale == true or Scale == 1)
 end
 
+--- 记录原始宝物挂接调试信息。
+--- 执行端：仅客户端
+---@param Stage string 当前挂接阶段
+---@param Model USceneComponent 宝物模型组件
+---@param Parent USceneComponent 父组件
+---@param Socket string 挂接插槽名
+---@param Result any 挂接操作结果
 function UGCPlayerPawn.LogOriginalTreasureAttachment(Stage, Model, Parent, Socket, Result)
     local Ok, ActualParent, ActualSocket = pcall(function()
         return Model:GetAttachParent(), Model:GetAttachSocketName()
@@ -646,6 +701,10 @@ function UGCPlayerPawn.LogOriginalTreasureAttachment(Stage, Model, Parent, Socke
 end
 
 -- 只移动模型，原始宝物的根组件仍留在服务端同步的位置。
+--- 将原始宝物挂接到手部。
+--- 执行端：仅客户端
+---@param OriginalTreasure BP_OriginalTreasure_Base_C 原始宝物实例
+---@param bPuttingDown boolean 是否处于放下动作中
 function UGCPlayerPawn:AttachOriginalTreasureToHand(OriginalTreasure, bPuttingDown)
     if UGCGameSystem.IsServer() then return end
     if not UE.IsValid(OriginalTreasure) or not UE.IsValid(OriginalTreasure.StaticMesh) then
@@ -682,6 +741,8 @@ function UGCPlayerPawn:AttachOriginalTreasureToHand(OriginalTreasure, bPuttingDo
     end
 end
 
+--- 清理手持原始宝物的表现。
+--- 执行端：仅客户端
 function UGCPlayerPawn:ClearOriginalTreasureHoldVisual()
     if UGCGameSystem.IsServer() then return end
     self.OriginalTreasureHoldRequest = nil
@@ -693,6 +754,8 @@ function UGCPlayerPawn:ClearOriginalTreasureHoldVisual()
     if self.HandOriginalTreasure then self:RestoreHandOriginalTreasure() end
 end
 
+--- 恢复手中的原始宝物模型。
+--- 执行端：仅客户端
 function UGCPlayerPawn:RestoreHandOriginalTreasure()
     if UGCGameSystem.IsServer() then return end
     local Hand = self.HandOriginalTreasure
@@ -720,6 +783,11 @@ function UGCPlayerPawn:RestoreHandOriginalTreasure()
     end
 end
 
+--- 播放抱起原始宝物的动画。
+--- 执行端：仅客户端
+---@param Key string 原始宝物交互动画键
+---@param OriginalTreasure BP_OriginalTreasure_Base_C 原始宝物实例
+---@return number|nil 动画时长（秒）
 function UGCPlayerPawn:StartOriginalTreasureHoldAnim(Key, OriginalTreasure)
     if UGCGameSystem.IsServer() then return end
     if self.RopeAnimOn or not UE.IsValid(self.Mesh) then return end
@@ -753,6 +821,8 @@ function UGCPlayerPawn:StartOriginalTreasureHoldAnim(Key, OriginalTreasure)
     return Duration
 end
 
+--- 停止抱起动画。
+--- 执行端：仅客户端
 function UGCPlayerPawn:StopOriginalTreasureHoldAnim()
     if UGCGameSystem.IsServer() then return end
     if not self.OriginalTreasureHoldAnim then return end
@@ -761,6 +831,8 @@ function UGCPlayerPawn:StopOriginalTreasureHoldAnim()
 end
 
 -- 爬绳期间仍记录持有原始宝物变化，退出时按最新状态恢复。
+--- 应用或还原抱持动画。
+---@param ForceRestore boolean 是否强制还原原有动画
 function UGCPlayerPawn:ApplyCarryAnim(ForceRestore)
     self:ApplyCarryPoseBlock()
     if UGCGameSystem.IsServer() then return end
@@ -817,6 +889,7 @@ function UGCPlayerPawn:ApplyCarryAnim(ForceRestore)
 end
 
 -- 搬运中按速度变化喂混合空间输入
+--- 根据当前手持状态刷新动画。
 function UGCPlayerPawn:UpdateCarryAnim()
     if UGCGameSystem.IsServer() then return end
     if not self.CarryAnimOn then return end
@@ -836,9 +909,9 @@ function UGCPlayerPawn:UpdateCarryAnim()
             Mesh:SetPlayRate(Rate)
         end
         local LastInput = self.CarryBlendInput
-        if LastInput == nil or math.abs(StealXConfig.Treasure.CarryForwardSpeed - LastInput.Y) >= StealXConfig.Treasure.CarryBlendThreshold then
-            self.CarryBlendInput = {X = 0, Y = StealXConfig.Treasure.CarryForwardSpeed}
-            AnimInst:SetBlendSpaceInput(Vector.New(0, StealXConfig.Treasure.CarryForwardSpeed, 0))
+        if LastInput == nil or math.abs(CarryForwardSpeed - LastInput.Y) >= CarryBlendThreshold then
+            self.CarryBlendInput = {X = 0, Y = CarryForwardSpeed}
+            AnimInst:SetBlendSpaceInput(Vector.New(0, CarryForwardSpeed, 0))
         end
         return
     end
@@ -853,10 +926,10 @@ function UGCPlayerPawn:UpdateCarryAnim()
     local X = Vel.X * Right.X + Vel.Y * Right.Y + Vel.Z * Right.Z
     local Y = Vel.X * Forward.X + Vel.Y * Forward.Y + Vel.Z * Forward.Z
     local Last = self.CarryBlendInput
-    if Last ~= nil and math.abs(X - Last.X) < StealXConfig.Treasure.CarryBlendThreshold
-        and math.abs(Y - Last.Y) < StealXConfig.Treasure.CarryBlendThreshold then return end
-    X = math.max(-StealXConfig.Treasure.CarrySideSpeed, math.min(StealXConfig.Treasure.CarrySideSpeed, X))
-    Y = math.max(-StealXConfig.Treasure.CarryBackSpeed, math.min(StealXConfig.Treasure.CarryForwardSpeed, Y))
+    if Last ~= nil and math.abs(X - Last.X) < CarryBlendThreshold
+        and math.abs(Y - Last.Y) < CarryBlendThreshold then return end
+    X = math.max(-CarrySideSpeed, math.min(CarrySideSpeed, X))
+    Y = math.max(-CarryBackSpeed, math.min(CarryForwardSpeed, Y))
     self.CarryBlendInput = {X = X, Y = Y}
     AnimInst:SetBlendSpaceInput(Vector.New(X, Y, 0))
 end

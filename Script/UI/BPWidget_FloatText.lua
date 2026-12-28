@@ -3,23 +3,29 @@
 ---@field TextBlock_FloatText UTextBlock
 --Edit Below--
 local BPWidget_FloatText = { bInitDoOnce = false }
-local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
+
+local FallbackHeight = 100  -- 调用方未传起点高度时相对锚点的竖直偏移（厘米）。
+
 -- 飘字整体缩放（1=原始大小，1.5=放大50%，0.8=缩小20%）
-BPWidget_FloatText.TextScale = StealXConfig.FloatText.TextScale
+BPWidget_FloatText.TextScale = 0.5
 -- 飘字上升高度（屏幕像素）：与横向扩散共用同一进度系数，轨迹是直线（V 形的一条臂）
 -- 如果 BP 里的动画本身已带上升位移，改成 0 避免位移叠加
-BPWidget_FloatText.RiseHeight = StealXConfig.FloatText.RiseHeight
+BPWidget_FloatText.RiseHeight = 150
 -- 相机距离缩放：以 RefCameraDistance 为基准做反比缩放——拉远变小、拉近变大
 -- RefCameraDistance 建议设成「默认视角下的相机距离(cm)」，此时飘字正好是原始大小
-BPWidget_FloatText.RefCameraDistance = StealXConfig.FloatText.RefCameraDistance
+BPWidget_FloatText.RefCameraDistance = 400
 -- 缩放夹取上下限：避免拉到极近时糊脸、拉到极远时小到看不清
-BPWidget_FloatText.MinDistanceScale = StealXConfig.FloatText.MinDistanceScale
-BPWidget_FloatText.MaxDistanceScale = StealXConfig.FloatText.MaxDistanceScale
+local DefaultMinDistanceScale = 0.5
+BPWidget_FloatText.MinDistanceScale = DefaultMinDistanceScale
+local DefaultMaxDistanceScale = 2
+BPWidget_FloatText.MaxDistanceScale = DefaultMaxDistanceScale  -- 近处飘字的最大距离缩放（倍），不小于最小距离缩放。
 -- 调试开关：首条飘字打印一次当前相机距离，用于校准 RefCameraDistance（校准完可置 false）
-BPWidget_FloatText.LogCameraDistanceOnce = StealXConfig.FloatText.bLogCameraDistanceOnce
+BPWidget_FloatText.LogCameraDistanceOnce = true
 -- BP 动画缺失时的兜底时长（秒）
-BPWidget_FloatText.DefaultDuration = StealXConfig.FloatText.DefaultDuration
+BPWidget_FloatText.DefaultDuration = 1
 
+--- 初始化飘字控件。
+--- 执行端：仅客户端
 function BPWidget_FloatText:Construct()
     if self.bInitDoOnce then
         return
@@ -36,6 +42,10 @@ function BPWidget_FloatText:Construct()
     self.FinishedCallback = nil
 end
 
+--- 按帧更新飘字。
+--- 执行端：仅客户端
+---@param MyGeometry FGeometry 控件当前布局信息
+---@param InDeltaTime number 距上一帧的时间（秒）
 function BPWidget_FloatText:Tick(MyGeometry, InDeltaTime)
     if not self.bPlaying then
         return
@@ -51,17 +61,26 @@ function BPWidget_FloatText:Tick(MyGeometry, InDeltaTime)
     self:UpdatePosition()
 end
 
+--- 清理飘字控件。
+--- 执行端：仅客户端
 function BPWidget_FloatText:Destruct()
     self.bPlaying = false
 end
 
 -- 由 YXFloatTextComponent 调用：绑定锚点并开始播放
 -- InOwner: 锚点Actor；InHeightOffset: 锚点高度(cm)；InSpreadOffsetX: V 形扩散的横向终点偏移(屏幕像素，0=垂直向上)
+--- 设置飘字锚点、偏移和结束回调。
+--- 执行端：仅客户端
+---@param InOwner AActor 飘字跟随的场景对象
+---@param InHeightOffset number 飘字高度偏移（厘米）
+---@param InSpreadOffsetX number 飘字横向终点偏移（屏幕像素）
+---@param InText string 飘字内容
+---@param InFinishedCallback function|nil 飘字结束时调用的函数
 function BPWidget_FloatText:InitFloatText(InOwner, InHeightOffset, InSpreadOffsetX, InText, InFinishedCallback)
     if UGCGameSystem.IsServer() then return end
     self.bHiddenByCamera = false
     self.FloatOwner = InOwner
-    self.HeightOffset = InHeightOffset or StealXConfig.FloatText.FallbackHeight
+    self.HeightOffset = InHeightOffset or FallbackHeight
     self.SpreadOffsetX = InSpreadOffsetX or 0
     self.FinishedCallback = InFinishedCallback
     self.Elapsed = 0
@@ -82,6 +101,9 @@ function BPWidget_FloatText:InitFloatText(InOwner, InHeightOffset, InSpreadOffse
     self:UpdatePosition()
 end
 
+--- 设置飘字内容。
+--- 执行端：仅客户端
+---@param InText string 飘字内容
 function BPWidget_FloatText:SetText(InText)
     if self.TextBlock_FloatText then
         self.TextBlock_FloatText:SetText(tostring(InText or ""))
@@ -99,6 +121,8 @@ end
 --        （两者共用一个系数 → 轨迹是直线，从角色身上往外散开成 V 形）
 --        ↓
 --   SetPositionInViewport
+--- 刷新飘字屏幕位置。
+--- 执行端：仅客户端
 function BPWidget_FloatText:UpdatePosition()
     local Owner = self.FloatOwner
     if Owner == nil or (Owner.IsValid and not Owner:IsValid()) then
@@ -150,6 +174,10 @@ function BPWidget_FloatText:UpdatePosition()
 end
 
 -- 相机距离 → 缩放系数：以 RefCameraDistance 为基准反比缩放（拉远变小、拉近变大），并夹取上下限
+--- 按相机距离计算显示比例。
+--- 执行端：仅客户端
+---@param CameraDistance number 目标到相机的距离（厘米）
+---@return number 飘字缩放倍数
 function BPWidget_FloatText:CalcDistanceScale(CameraDistance)
     if CameraDistance == nil or CameraDistance <= 0 then
         return 1
@@ -159,8 +187,8 @@ function BPWidget_FloatText:CalcDistanceScale(CameraDistance)
         return 1
     end
     local Scale = Ref / CameraDistance
-    local MinScale = self.MinDistanceScale or StealXConfig.FloatText.MinDistanceScale
-    local MaxScale = self.MaxDistanceScale or StealXConfig.FloatText.MaxDistanceScale
+    local MinScale = self.MinDistanceScale or DefaultMinDistanceScale
+    local MaxScale = self.MaxDistanceScale or DefaultMaxDistanceScale
     if Scale < MinScale then
         return MinScale
     end
@@ -171,6 +199,9 @@ function BPWidget_FloatText:CalcDistanceScale(CameraDistance)
 end
 
 -- 与交互按钮相同，以本局时间作为同帧缓存键。只共享镜头数据，逐个投影锚点。
+--- 获取飘字投影使用的相机。
+--- 执行端：仅客户端
+---@return UObject|nil 当前相机
 function BPWidget_FloatText:GetFloatCamera()
     if UGCGameSystem.IsServer() then return end
     local State = UGCGameSystem.GetGameState()
@@ -196,6 +227,11 @@ function BPWidget_FloatText:GetFloatCamera()
     return Camera
 end
 
+--- 判断世界坐标是否位于相机后方。
+--- 执行端：仅客户端
+---@param WorldLocation FVector 目标世界坐标（厘米）
+---@return boolean 是否在相机后方
+---@return number|nil 与相机的距离（厘米）
 function BPWidget_FloatText:IsBehindCamera(WorldLocation)
     if UGCGameSystem.IsServer() then return false, nil end
     local Camera = self:GetFloatCamera()
@@ -208,6 +244,8 @@ function BPWidget_FloatText:IsBehindCamera(WorldLocation)
 end
 
 -- 播放结束，通知组件回收
+--- 完成飘字并触发回调。
+--- 执行端：仅客户端
 function BPWidget_FloatText:Finish()
     if not self.bPlaying then
         return
@@ -221,6 +259,8 @@ function BPWidget_FloatText:Finish()
 end
 
 -- 组件强制回收时调用（同屏超限淘汰 / 组件销毁）
+--- 停止飘字播放。
+--- 执行端：仅客户端
 function BPWidget_FloatText:StopFloat()
     self.bPlaying = false
     self.FinishedCallback = nil

@@ -12,6 +12,14 @@
 local BP_OriginalTreasure_Base = {}
 local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 
+local DropContactGap = 1  -- 落地空间检测时，检测盒底与地面预留的距离（厘米，非负），不改变实际落点。
+local DropMaxSlope = 45  -- 允许放置的最大地面坡度（度，建议大于等于 0 且小于 90）。0 只允许水平面。
+local FallbackPawnHalfHeight = 88  -- 读取不到角色站立半高时，用于估算脚底位置的半高（厘米）。
+local FallbackHalfSize = { X = 20, Y = 20, Z = 25 }  -- 取不到模型包围盒时的半尺寸（厘米）。X、Y 为水平半长和半宽，Z 为半高，随后再乘宝物缩放。
+local DefaultAppraisalTime = 10  -- 宝物表未配置有效鉴定时间时使用的基础时长（秒）。表内填 0 仍按 0 计算。
+local FarCheckInterval = 0.3  -- 远处标牌再次检查距离前至少等待的时间（秒）。调大后，靠近时标牌可能稍晚出现。
+
+
 -- 服务端管理原始宝物的状态、尺寸和鉴定时间，客户端通过复制属性更新外观和进度。
 --
 -- 原始宝物状态流转：
@@ -46,31 +54,32 @@ BP_OriginalTreasure_Base.TreasureClassPath = 'Asset/Blueprint/YXBlueprint/Treasu
 -- 教授蓝图类路径（改蓝图位置时同步改这里）
 BP_OriginalTreasure_Base.ProfesserClassPath = 'Asset/Blueprint/YXBlueprint/Audience/BP_Professer_Base.BP_Professer_Base_C'
 -- 鉴定开始时在原始宝物周围环绕生成的教授数量（<=0 表示不生成）
-BP_OriginalTreasure_Base.ProfesserCount = StealXConfig.OriginalTreasure.ProfesserCount
+BP_OriginalTreasure_Base.ProfesserCount = 1
 -- 环绕基准半径（cm）：原始宝物缩放为 1 时教授与原始宝物的水平距离
 -- 实际半径 = 基准半径 × sqrt(原始宝物当前 Actor 缩放)
 -- 用开方而不是线性：原始宝物放大时教授只拉开一半幅度，大原始宝物也不会显得离得太远
-BP_OriginalTreasure_Base.ProfesserRadius = StealXConfig.OriginalTreasure.ProfesserRadius
+local DefaultProfesserRadius = 150
+BP_OriginalTreasure_Base.ProfesserRadius = DefaultProfesserRadius
 -- 起始角是否随机：为 true 时整个环绕随机转一个角度（每次鉴定时教授站位不同），
 -- 多个教授之间仍保持等角分布、不会互相重叠；为 false 时固定从原始宝物的 +X 侧开始
-BP_OriginalTreasure_Base.ProfesserRandomAngle = StealXConfig.OriginalTreasure.bRandomProfessorAngle
+BP_OriginalTreasure_Base.ProfesserRandomAngle = true
 -- 教授的 XYZ 统一缩放
-BP_OriginalTreasure_Base.ProfesserScale = StealXConfig.OriginalTreasure.ProfesserScale
+BP_OriginalTreasure_Base.ProfesserScale = 1
 -- 朝向：BP_Professer_Base 模型的正面是蓝图的 **+Y 轴**，
 -- 所以让教授面向原始宝物 = 让 Actor 的 +Y 指向原始宝物（Yaw = 环绕角 + 90）
 -- 朝向修正（度）：模型正面不是蓝图 +Y 时微调；0 = 正好面向原始宝物
-BP_OriginalTreasure_Base.ProfesserYawOffset = StealXConfig.OriginalTreasure.ProfesserYawOffset
+BP_OriginalTreasure_Base.ProfesserYawOffset = 0
 
 -- 放下时原始宝物相对“角色脚下地面”的额外抬高：0 = 原始宝物原点贴地；
 -- 若原始宝物模型的网格原点不在底部（放地上会陷进地面或仍略悬空），微调此值即可
-BP_OriginalTreasure_Base.DropGroundOffsetZ = StealXConfig.OriginalTreasure.DropGroundOffsetZ
-BP_OriginalTreasure_Base.CarryOffsetZ = StealXConfig.OriginalTreasure.CarryOffsetZ
+BP_OriginalTreasure_Base.DropGroundOffsetZ = 0
+BP_OriginalTreasure_Base.CarryOffsetZ = 100  -- 手持原始宝物相对角色原点的竖直偏移（厘米），独立于成品手持高度。
 
 -- 普通放下和受击时先查脚下，不合适再平移射线起点。单位均为 cm。
-BP_OriginalTreasure_Base.DropSearchRadius = StealXConfig.OriginalTreasure.DropSearchRadius
-BP_OriginalTreasure_Base.DropTraceDepth = StealXConfig.OriginalTreasure.DropTraceDepth
-BP_OriginalTreasure_Base.DropMaxHeightDelta = StealXConfig.OriginalTreasure.DropMaxHeightDelta
-local DropMinNormalZ = math.cos(math.rad(StealXConfig.OriginalTreasure.DropMaxSlope)) - 1e-6  -- 容忍坡度边界的浮点误差
+BP_OriginalTreasure_Base.DropSearchRadius = 50
+BP_OriginalTreasure_Base.DropTraceDepth = 300  -- 从候选点向下探测地面的基础深度（厘米）。过小可能漏掉低处地面。
+BP_OriginalTreasure_Base.DropMaxHeightDelta = 150  -- 候选地面相对脚底允许的高度差（厘米）。调大可接受更大的落差。
+local DropMinNormalZ = math.cos(math.rad(DropMaxSlope)) - 1e-6  -- 容忍坡度边界的浮点误差
 local DropDirections = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
 
 -- 复制属性（服务端与客户端都需要初始值）
@@ -133,6 +142,8 @@ function BP_OriginalTreasure_Base:ReceiveBeginPlay()
 end
 
 -- 预摆宝物可能先于 GameState 就绪。只在启动阶段重试，成功后由本局列表维护。
+--- 向当前对局注册实例，未就绪时延迟重试。
+--- 执行端：双端可用
 function BP_OriginalTreasure_Base:TryRegisterTreasure()
     local State = UGCGameSystem.GetGameState()
     if UE.IsValid(State) and State.RegisterOriginalTreasure then
@@ -141,7 +152,7 @@ function BP_OriginalTreasure_Base:TryRegisterTreasure()
         if self:IsIncubating() then State:SetAppraisalActive(self, true) end
         return
     end
-    self.RegistrationRetry = UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.RegistryRetry, function()
+    self.RegistrationRetry = UGCTimerUtility.CreateLuaTimer(GameData.TreasureRegistryRetry, function()
         if not UE.IsValid(self) or not self.RegistrationRetry then return end
         self.RegistrationRetry = nil
         self:TryRegisterTreasure()
@@ -149,6 +160,7 @@ function BP_OriginalTreasure_Base:TryRegisterTreasure()
 end
 
 --- 服务端切换状态、客户端初始复制和后续同步共用。
+--- 执行端：双端可用
 function BP_OriginalTreasure_Base:RefreshStatePresentation()
     if not UGCGameSystem.IsServer() then
         if self:IsFree() then self:QueueDropLocation() else self:ApplyAppraisalLocation() end
@@ -205,7 +217,16 @@ end
 
 --- 声明需要网络复制的属性（服务端写、客户端收）
 --- 执行端：双端可用（引擎在类注册时调用）
----@return string 复制属性名列表
+---@return string 同步属性名 OriginalTreasureState
+---@return string 同步属性名 IncubateClock
+---@return string 同步属性名 HolderKey
+---@return string 同步属性名 OriginalTreasureAppearanceTypeID
+---@return string 同步属性名 OriginalTreasureScale
+---@return string 同步属性名 IncubateOwnerKey
+---@return string 同步属性名 AppraisalLocation
+---@return string 同步属性名 ShakeSeq
+---@return string 同步属性名 bShowcaseActive
+---@return string 同步属性名 DropLocation
 function BP_OriginalTreasure_Base:GetReplicatedProperties()
     return "OriginalTreasureState", "IncubateClock", "HolderKey", "OriginalTreasureAppearanceTypeID", "OriginalTreasureScale",
         "IncubateOwnerKey", "AppraisalLocation", "ShakeSeq", "bShowcaseActive", "DropLocation"
@@ -214,6 +235,11 @@ end
 -- ⭐ 表数据 ⭐
 --- 新生成时随机尺寸，背包取出时恢复存档尺寸。
 --- 执行端：仅服务端
+---@param SavedScale number|nil 保存的尺寸倍率
+---@param TypeID number 宝物类型编号
+---@param SavedHidden number|nil 保存的隐藏款标志
+---@param SavedTraitMask number|nil 保存的天然词条位掩码
+---@return boolean|nil 服务端是否成功初始化，非服务端无返回值
 function BP_OriginalTreasure_Base:LoadConfig(SavedScale, TypeID, SavedHidden, SavedTraitMask)
     if not UGCGameSystem.IsServer() then
         return
@@ -249,6 +275,10 @@ end
 --- 原始宝物的 BeginPlay 早于外部对 TypeID 的赋值，光靠 BeginPlay 里的 LoadConfig 读不到配置
 --- 执行端：仅服务端
 ---@param TypeID number 原始宝物类型 ID（宝物表的 TypeID / ID）
+---@param SavedScale number|nil 保存的尺寸倍率
+---@param SavedHidden number|nil 保存的隐藏款标志
+---@param SavedTraitMask number|nil 保存的天然词条位掩码
+---@return boolean|nil 初始化结果，未执行时为空
 function BP_OriginalTreasure_Base:InitOriginalTreasureType(TypeID, SavedScale, SavedHidden, SavedTraitMask)
     if not UGCGameSystem.IsServer() then
         return
@@ -257,6 +287,10 @@ function BP_OriginalTreasure_Base:InitOriginalTreasureType(TypeID, SavedScale, S
     return self:LoadConfig(SavedScale, TypeID, SavedHidden, SavedTraitMask)
 end
 
+--- 根据配置设置鉴定前的模型。
+--- 执行端：双端可用
+---@param Config table 宝物配置行
+---@return boolean 是否成功应用网格
 function BP_OriginalTreasure_Base:ApplyOriginalTreasureMesh(Config)
     if not Config then
         if (tonumber(self.OriginalTreasureAppearanceTypeID) or 0) <= 0 then return false end
@@ -272,7 +306,7 @@ end
 --- 把网格的「底部中心」对到 Actor 原点
 --- 执行端：双端可用
 ---@param Mesh UStaticMesh 已换上的静态网格
----@return boolean 校正成功为 true
+---@return boolean 是否完成对齐并记录掉落检测尺寸
 function BP_OriginalTreasure_Base:AlignMeshToPivot(Mesh)
     if self.StaticMesh == nil then
         return false
@@ -312,7 +346,7 @@ end
 --- （缩放 0 会让原始宝物隐形、碰撞也退化，不能照搬）
 --- 执行端：仅服务端
 ---@param Scale number 尺寸表抽取的缩放值
----@return boolean 服务端设置成功时为 true
+---@return boolean 是否成功设置缩放
 function BP_OriginalTreasure_Base:SetOriginalTreasureScale(Scale)
     if not UGCGameSystem.IsServer() then
         return false
@@ -352,7 +386,7 @@ end
 -- ⭐ 状态 ⭐
 --- 切换原始宝物状态（Free / Held / Incubating），状态是同步属性，客户端会自动收到
 --- 执行端：仅服务端
----@param NewState number 目标状态（STATE_FREE / STATE_HELD / STATE_INCUBATING）
+---@param NewState number 目标状态，取本类定义的 STATE_* 常量
 function BP_OriginalTreasure_Base:SetState(NewState)
     if not UGCGameSystem.IsServer() then
         return
@@ -365,21 +399,21 @@ end
 
 --- 原始宝物是否处于 Free 状态（在地上，任何玩家可拾取）
 --- 执行端：双端可用
----@return boolean 是 Free 为 true
+---@return boolean 宝物是否处于可自由拾取状态
 function BP_OriginalTreasure_Base:IsFree()
     return self.OriginalTreasureState == self.STATE_FREE
 end
 
 --- 原始宝物是否处于 Held 状态（被玩家持有）
 --- 执行端：双端可用
----@return boolean 是 Held 为 true
+---@return boolean 宝物是否由玩家抱着
 function BP_OriginalTreasure_Base:IsHeld()
     return self.OriginalTreasureState == self.STATE_HELD
 end
 
 --- 原始宝物是否处于 Incubating 状态（鉴定中，放下后不可取回）
 --- 执行端：双端可用
----@return boolean 鉴定中为 true
+---@return boolean 宝物是否正在鉴定
 function BP_OriginalTreasure_Base:IsIncubating()
     return self.OriginalTreasureState == self.STATE_INCUBATING
 end
@@ -387,30 +421,37 @@ end
 --- 原始宝物是否处于 Hatched 状态（鉴定计时结束，等待主人点「完成鉴定」）
 --- 该状态的原始宝物不会被拾取、不会被放下逻辑打回 Free，也不会再次进入鉴定
 --- 执行端：双端可用
----@return boolean 鉴定完成为 true
+---@return boolean 倒计时是否结束且仍待玩家领取
 function BP_OriginalTreasure_Base:IsHatched()
     return self.OriginalTreasureState == self.STATE_HATCHED
 end
 
 -- 倒计时结束后仍可变异。点击完成鉴定开始展演时，状态可能暂时仍是 Hatched。
+--- 检查是否仍允许使用变异石。
+--- 执行端：双端可用
+---@return boolean 是否仍允许使用变异石
 function BP_OriginalTreasure_Base:CanReceiveMutation()
     return not self.bShowcaseActive and (self:IsIncubating() or self:IsHatched())
 end
 
 --- 原始宝物是否处于 Showcase 状态（展演中：宝物已生成、原始宝物已隐藏，等玩家收进展馆）
 --- 执行端：双端可用
----@return boolean 展演中为 true
+---@return boolean 是否处于鉴定结果展演状态
 function BP_OriginalTreasure_Base:IsShowcase()
     return self.OriginalTreasureState == self.STATE_SHOWCASE
 end
 
 -- ⭐ 属性同步回调 ⭐
+--- 根据同步状态更新客户端表现。
+--- 执行端：仅客户端
 function BP_OriginalTreasure_Base:OnRep_OriginalTreasureState()
     if UGCGameSystem.IsServer() then return end
     self:RefreshStatePresentation()
 end
 
 -- 状态和落点可能分批到达。只修正根组件，手部动画仍由 Pawn 负责恢复模型。
+--- 解除残留挂接并应用鉴定位置与朝向。
+--- 执行端：仅客户端
 function BP_OriginalTreasure_Base:ApplyAppraisalLocation()
     if UGCGameSystem.IsServer() then return end
     if not self:IsIncubating() and not self:IsHatched() and not self:IsShowcase() then return end
@@ -433,6 +474,7 @@ function BP_OriginalTreasure_Base:ApplyAppraisalLocation()
     self:K2_SetActorRotation(Rotation, true)
 end
 
+--- 发布当前落点并递增落点序号。
 function BP_OriginalTreasure_Base:SyncDropLocation()
     if not UGCGameSystem.IsServer() then return end
     local Pos = UGCActorComponentUtility.GetActorLocation(self)
@@ -443,6 +485,7 @@ function BP_OriginalTreasure_Base:SyncDropLocation()
 end
 
 -- 同帧的落点、持有者和状态回调只安排一次，等本帧附着同步结束后再处理。
+--- 将自由状态下的落点修正排到下一次回调。
 function BP_OriginalTreasure_Base:QueueDropLocation()
     if UGCGameSystem.IsServer() then return end
     if self.DropLocationTimer or not self:IsFree() or self.HolderKey ~= 0 then return end
@@ -455,6 +498,7 @@ function BP_OriginalTreasure_Base:QueueDropLocation()
     end, false)
 end
 
+--- 按最新同步落点修正自由宝物的位置。
 function BP_OriginalTreasure_Base:ApplyDropLocation()
     if UGCGameSystem.IsServer() then return end
     if not self:IsFree() or self.HolderKey ~= 0 then return end
@@ -478,6 +522,9 @@ function BP_OriginalTreasure_Base:ApplyDropLocation()
     local Actual = UGCActorComponentUtility.GetActorLocation(self)
     if not Actual then return end
     local MeshPos = UE.IsValid(self.StaticMesh) and self.StaticMesh:K2_GetComponentLocation()
+    --- 格式化三维坐标供落点日志使用。
+    ---@param V FVector|nil 用于输出日志的坐标（厘米）
+    ---@return string 保留两位小数的坐标，缺失时为 nil 文本
     local function XYZ(V)
         return V and string.format("(%.2f,%.2f,%.2f)", V.X, V.Y, V.Z) or "nil"
     end
@@ -486,11 +533,14 @@ function BP_OriginalTreasure_Base:ApplyDropLocation()
     if Moved and not UE.IsValid(Root:GetAttachParent()) then self.AppliedDropSequence = Pos.Seq end
 end
 
+--- 收到落点更新后安排位置修正。
 function BP_OriginalTreasure_Base:OnRep_DropLocation()
     if UGCGameSystem.IsServer() then return end
     self:QueueDropLocation()
 end
 
+--- 收到鉴定位置后更新模型并允许立即复查距离。
+--- 执行端：仅客户端
 function BP_OriginalTreasure_Base:OnRep_AppraisalLocation()
     if UGCGameSystem.IsServer() then return end
     self.NextDistanceCheck = nil
@@ -498,11 +548,14 @@ function BP_OriginalTreasure_Base:OnRep_AppraisalLocation()
 end
 
 --- 客户端交互组件按同步的归属筛选可鉴定、可收取的宝物。
+--- 执行端：仅客户端
 function BP_OriginalTreasure_Base:OnRep_IncubateOwnerKey()
     if UGCGameSystem.IsServer() then return end
     UGCGenericMessageSystem.BroadcastUserDefinedGlobalMessage("YX.OriginalTreasure.IncubateOwnerKeyChanged", self.IncubateOwnerKey, self)
 end
 
+--- 收到新计时数据后允许标牌立即复查距离。
+--- 执行端：仅客户端
 function BP_OriginalTreasure_Base:OnRep_IncubateClock()
     if UGCGameSystem.IsServer() then return end
     self.NextDistanceCheck = nil
@@ -529,7 +582,7 @@ end
 --- 是否被指定玩家持有
 --- 执行端：双端可用
 ---@param PlayerKey number 玩家 PlayerKey
----@return boolean 被该玩家持有为 true
+---@return boolean 指定玩家是否持有本件宝物
 function BP_OriginalTreasure_Base:IsHeldByKey(PlayerKey)
     local Holder = tonumber(self.HolderKey) or 0
 
@@ -538,15 +591,20 @@ end
 
 --- 是否已被某玩家占用（有持有者）；用于拾取判定的加固
 --- 执行端：双端可用
----@return boolean 有持有者为 true
+---@return boolean 是否已记录非零持有者
 function BP_OriginalTreasure_Base:IsOccupied()
     return (tonumber(self.HolderKey) or 0) ~= 0
 end
 
 -- 屏幕空间标牌只在鉴定中显示，按角色距离（厘米）限制可见范围。
-BP_OriginalTreasure_Base.WidgetShowDistance = StealXConfig.OriginalTreasure.WidgetShowDistance
+local DefaultWidgetShowDistance = 500
+BP_OriginalTreasure_Base.WidgetShowDistance = DefaultWidgetShowDistance
 
 -- 鉴定期间固定在同步落点；落点尚未同步时临时读取实际位置。
+--- 按角色与鉴定落点的三维距离判断标牌可见范围。
+--- 执行端：双端可用
+---@param PawnLocation FVector 角色世界坐标（厘米）
+---@return boolean 角色是否在标牌显示范围内
 function BP_OriginalTreasure_Base:IsLocalPawnNearOriginalTreasure(PawnLocation)
     if not PawnLocation then return false end
     local OriginalTreasureLocation = self.AppraisalLocation
@@ -559,13 +617,14 @@ function BP_OriginalTreasure_Base:IsLocalPawnNearOriginalTreasure(PawnLocation)
     local DX = PawnLocation.X - OriginalTreasureLocation.X
     local DY = PawnLocation.Y - OriginalTreasureLocation.Y
     local DZ = PawnLocation.Z - OriginalTreasureLocation.Z
-    local MaxDistance = tonumber(self.WidgetShowDistance) or StealXConfig.OriginalTreasure.WidgetShowDistance
+    local MaxDistance = tonumber(self.WidgetShowDistance) or DefaultWidgetShowDistance
 
     return (DX * DX + DY * DY + DZ * DZ) <= (MaxDistance * MaxDistance)
 end
 
 --- 显示/隐藏鉴定进度标牌（幂等：状态没变不重复设置）
 --- 仅由本地标牌更新流程调用。
+--- 执行端：双端可用
 ---@param bVisible boolean true = 显示标牌
 function BP_OriginalTreasure_Base:SetProgressWidgetVisible(bVisible)
     if self.bProgressWidgetVisible == bVisible or not UE.IsValid(self.Widget) then
@@ -578,6 +637,7 @@ end
 
 --- 把剩余时间与总时长推给标牌 UI（BPWidget_AuthenticateProgress:SetIncubateProgress）
 --- 供客户端和主机的本地标牌使用。
+--- 执行端：双端可用
 ---@param Remain number 剩余秒数
 ---@param Total number 鉴定总时长（秒）
 function BP_OriginalTreasure_Base:RefreshProgressWidget(Remain, Total)
@@ -597,6 +657,10 @@ function BP_OriginalTreasure_Base:RefreshProgressWidget(Remain, Total)
 end
 
 -- 远处降低距离复查频率，始终按服务端时间计算，不累积本地计时误差。
+--- 根据共享的玩家位置和服务器时间刷新鉴定标牌。
+--- 执行端：双端可用（客户端和主机刷新本地标牌）
+---@param Origin FVector 观察者世界坐标（厘米）
+---@param Now number 当前时间（秒）
 function BP_OriginalTreasure_Base:TickIncubateWidget(Origin, Now)
     -- 挂接复制可能晚于鉴定状态，保持原来的纠偏频率。
     if not UGCGameSystem.IsServer() and UE.IsValid(self:GetAttachParentActor()) then
@@ -609,7 +673,7 @@ function BP_OriginalTreasure_Base:TickIncubateWidget(Origin, Now)
         return
     end
     if not self:IsLocalPawnNearOriginalTreasure(Origin) then
-        self.NextDistanceCheck = Now + StealXConfig.OriginalTreasure.FarCheckInterval
+        self.NextDistanceCheck = Now + FarCheckInterval
         self:SetProgressWidgetVisible(false)
         return
     end
@@ -619,11 +683,18 @@ function BP_OriginalTreasure_Base:TickIncubateWidget(Origin, Now)
     self:RefreshProgressWidget(Remain, Clock.Total)
 end
 
+--- 广播持有者变更供搬运动画使用。
+--- 执行端：双端可用
+---@param NewHolderKey number 新持有者的玩家标识，0 表示无人持有
+---@param PreviousHolderKey number 上一位持有者的玩家标识
 function BP_OriginalTreasure_Base:NotifyHolderKeyChanged(NewHolderKey, PreviousHolderKey)
     UGCGenericMessageSystem.BroadcastUserDefinedGlobalMessage("YX.OriginalTreasure.HolderKeyChanged", NewHolderKey, PreviousHolderKey)
 end
 -- ⭐ 拾取/放下（仅服务端） ⭐
 -- 仅供本文件使用。拾取、换抱、归还背包、鉴定和销毁共用同一条移速更新路径。
+--- 按野外宝物的负重调整或恢复移动速度。
+---@param Controller UGCPlayerController_C 所属玩家控制器
+---@param bHeld boolean 是否正在抱持宝物
 function BP_OriginalTreasure_Base:UpdateCarrySpeed(Controller, bHeld)
     if not UGCGameSystem.IsServer() then return end
     local Runner = UE.IsValid(Controller) and Controller.YXRunningMachineComponent or nil
@@ -635,6 +706,9 @@ function BP_OriginalTreasure_Base:UpdateCarrySpeed(Controller, bHeld)
 end
 
 -- 在写入实际持有者后，通知涉及的两个玩家重新读取宝物持有状态。
+--- 更新持有者并处理新旧持有者的速度与表现。
+--- 执行端：仅服务端
+---@param NewHolderKey number 新持有者的玩家标识，0 表示无人持有
 function BP_OriginalTreasure_Base:SetHolderKey(NewHolderKey)
     if not UGCGameSystem.IsServer() then return end
     local PreviousHolderKey = tonumber(self.HolderKey) or 0
@@ -655,7 +729,7 @@ end
 --- 拾取后由 HolderKey 驱动各客户端的手持表现。
 --- 执行端：仅服务端
 ---@param Pawn UGCPlayerPawn 拾取者
----@return boolean 拾取成功为 true
+---@return boolean 是否拾取成功
 function BP_OriginalTreasure_Base:PickUpByPawn(Pawn)
     if not UGCGameSystem.IsServer() then
         return false
@@ -706,6 +780,9 @@ function BP_OriginalTreasure_Base:PickUpByPawn(Pawn)
 end
 
 -- 复用角色头顶携带的偏移和引擎附着同步，门卫不占用玩家 HolderKey。
+--- 尝试让门卫携带原始宝物。
+---@param Guardian BP_Guardian_Base_C 回收宝物的门卫
+---@return boolean 门卫是否成功接管
 function BP_OriginalTreasure_Base:CarryByGuardian(Guardian)
     if not UGCGameSystem.IsServer() then return false end
     if not self:IsFree() or self:IsOccupied() or not self.OriginalTreasureSpawnLocation then return false end
@@ -724,6 +801,8 @@ function BP_OriginalTreasure_Base:CarryByGuardian(Guardian)
     return true
 end
 
+--- 在指定位置解除门卫携带并结算归还。
+---@param Location FVector 目标世界坐标（厘米）
 function BP_OriginalTreasure_Base:ReleaseFromGuardian(Location)
     if not UGCGameSystem.IsServer() then return end
     if self.OriginalTreasureState ~= self.STATE_GUARDIAN then return end
@@ -734,6 +813,10 @@ function BP_OriginalTreasure_Base:ReleaseFromGuardian(Location)
 end
 
 -- 大厅写档后沿用当前附着和持有者，转为背包手持物。
+--- 绑定从背包抱出的原始宝物与对应格子。
+--- 执行端：仅服务端
+---@param PC UGCPlayerController_C 所属玩家控制器
+---@param Slot number 宝物背包槽位序号
 function BP_OriginalTreasure_Base:BindStoredOriginalTreasure(PC, Slot)
     if not UGCGameSystem.IsServer() then return end
     self.BagController = PC
@@ -750,6 +833,8 @@ function BP_OriginalTreasure_Base:BindStoredOriginalTreasure(PC, Slot)
     if SpawnArea then NewGuide.Notify("lost", self, SpawnArea) end
 end
 
+--- 解除本实例占用的手持背包格引用。
+--- 执行端：仅服务端
 function BP_OriginalTreasure_Base:ReleaseBagSlot()
     if not UGCGameSystem.IsServer() then return end
     local PC = self.BagController
@@ -761,6 +846,8 @@ function BP_OriginalTreasure_Base:ReleaseBagSlot()
 end
 
 -- 背包手持物只在场景中临时展示，不允许落地成为可被他人拾取的物品。
+--- 收回从背包取出的临时实例。
+--- 执行端：仅服务端
 function BP_OriginalTreasure_Base:ReturnToBag()
     if not UGCGameSystem.IsServer() or not self.BagSlot then return end
     self.bStoredInBag = true
@@ -770,12 +857,19 @@ function BP_OriginalTreasure_Base:ReturnToBag()
 end
 
 -- 仅供本文件使用。背包展示物和正在入包的宝物都不参与公开掉落。
+--- 检查当前持有的原始宝物能否掉落到场景中。
+---@return boolean 当前持有的原始宝物能否掉落到场景中
 function BP_OriginalTreasure_Base:CanDropInWorld()
     if not UGCGameSystem.IsServer() then return false end
     return self:IsHeld() and not self.BagSlot and not self.bStoredInBag and not self.bStoringInBag
 end
 
 -- 仅供本文件使用。地面、侧向通路和容纳空间共用忽略列表，避免重叠玩家挡住全部候选点。
+--- 搜索脚下、周边或绳底附近的安全落点。
+---@param Pawn UGCPlayerPawn_C 目标玩家角色
+---@param Origin FVector|nil 掉落搜索起点（厘米）
+---@param RopeBottom FVector|nil 绳索下探终点（厘米）
+---@return FVector|nil 落点世界坐标，找不到时尝试生成点或上次拾取位置
 function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
     if not UGCGameSystem.IsServer() then return end
     local Ignored = {Pawn, self}
@@ -787,7 +881,7 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
     end
     local Capsule = Pawn.CapsuleComponent
     local HalfHeight = UE.IsValid(Capsule) and Capsule:GetScaledCapsuleHalfHeight()
-        or UGCPawnAttrSystem.GetStandHalfHeight(Pawn) or StealXConfig.OriginalTreasure.FallbackPawnHalfHeight
+        or UGCPawnAttrSystem.GetStandHalfHeight(Pawn) or FallbackPawnHalfHeight
     local Hit = UGCObjectUtility.NewStruct("HitResult")
     local PawnClass = UGCObjectUtility.FindClass("Pawn")
     local Channel = ECollisionChannel.ECC_Pawn
@@ -795,10 +889,17 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
     local Yaw = Rotation and Rotation.Yaw or 0
     local Orientation = Rotator.New(0, Yaw, 0)
     local Cos, Sin = math.cos(math.rad(Yaw)), math.sin(math.rad(Yaw))
-    local Size = self.DropMeshHalfSize or StealXConfig.OriginalTreasure.FallbackHalfSize
+    local Size = self.DropMeshHalfSize or FallbackHalfSize
     local Scale = self.OriginalTreasureScale
     local Half = Vector.New(Size.X * Scale, Size.Y * Scale, Size.Z * Scale)
 
+    --- 检查候选位置的坡度、高差、遮挡与容纳空间。
+    ---@param From FVector 搜索起点的世界坐标（厘米）
+    ---@param X number 候选落点的世界 X 坐标（厘米）
+    ---@param Y number 候选落点的世界 Y 坐标（厘米）
+    ---@param LowestZ number 可接受的最低世界高度（厘米）
+    ---@param bOutside boolean 是否要求落点位于阻挡区外
+    ---@return FVector|nil 通过全部检测的落地坐标
     local function Candidate(From, X, Y, LowestZ, bOutside)
         local Start = Vector.New(X, Y, From.Z)
         local Finish = Vector.New(X, Y, math.min(From.Z - self.DropTraceDepth, LowestZ - 1))
@@ -825,13 +926,17 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
             if UGCSceneQueryUtility.QueryByLineWithChannel(Hit, self, From, Target, Ignored, Channel) then return end
         end
         -- 从接触容差上方扫到容差边界，避免把承托地面当作障碍物。
-        local CheckZ = CenterZ + StealXConfig.OriginalTreasure.DropContactGap
+        local CheckZ = CenterZ + DropContactGap
         local bBlocked = UGCSceneQueryUtility.QueryByBoxSingle(self, Vector.New(X, Y, CheckZ + 1),
             Vector.New(X, Y, CheckZ), ESceneQueryType.PlayerPawn, Half, Orientation, Ignored, true)
         if bBlocked then return end
         return Vector.New(X, Y, Z)
     end
 
+    --- 优先检查中心，再比较周边候选点的高差。
+    ---@param From FVector 搜索起点的世界坐标（厘米）
+    ---@param LowestZ number 可接受的最低世界高度（厘米）
+    ---@return FVector|nil 当前搜索起点附近最合适的落点
     local function Search(From, LowestZ)
         local Center = Candidate(From, From.X, From.Y, LowestZ, false)
         if Center then return Center end
@@ -866,6 +971,7 @@ end
 ---@param DropOrigin FVector|nil 服务端在放下或受击时记录的角色中心。
 ---@param RopeBottom FVector|nil 受击时所在绳索的下探终点。
 ---@param bSettleByArea boolean|nil 主动放下或门卫命中时按落点决定是否由门卫回收。
+---@return boolean 是否成功放下
 function BP_OriginalTreasure_Base:DropByPawn(Pawn, bForAppraisal, DropOrigin, RopeBottom, bSettleByArea)
     if not UGCGameSystem.IsServer() then return false end
     if bForAppraisal then
@@ -884,7 +990,7 @@ function BP_OriginalTreasure_Base:DropByPawn(Pawn, bForAppraisal, DropOrigin, Ro
     elseif UE.IsValid(Pawn) then
         local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
         if PawnLoc then
-            local HalfHeight = UGCPawnAttrSystem.GetStandHalfHeight(Pawn) or StealXConfig.OriginalTreasure.FallbackPawnHalfHeight
+            local HalfHeight = UGCPawnAttrSystem.GetStandHalfHeight(Pawn) or FallbackPawnHalfHeight
             Ground = Vector.New(PawnLoc.X, PawnLoc.Y, PawnLoc.Z - HalfHeight + (tonumber(self.DropGroundOffsetZ) or 0))
         end
     end
@@ -926,6 +1032,9 @@ function BP_OriginalTreasure_Base:DropByPawn(Pawn, bForAppraisal, DropOrigin, Ro
 end
 
 -- 由生成点按实际落点决定是否保留回收任务。
+--- 根据生成区和落点处理原地保留或归还。
+---@param bGuardianRecovery boolean|nil 是否由门卫回收触发
+---@return boolean 生成区是否成功处理掉落
 function BP_OriginalTreasure_Base:SettleDroppedOriginalTreasure(bGuardianRecovery)
     if not UGCGameSystem.IsServer() then
         return false
@@ -972,6 +1081,10 @@ end
 
 -- ⭐ 鉴定时的围观教授（仅服务端）：鉴定开始时在原始宝物周围环绕生成，鉴定结束/原始宝物销毁时清理 ⭐
 -- 本局按路径共享教授和成品类。失败不缓存，下次生成重试。
+--- 按资源路径读取本局缓存的蓝图类。
+--- 执行端：仅服务端
+---@param Path string 资源路径
+---@return UClass|nil 加载成功的蓝图类，失败时为空
 function BP_OriginalTreasure_Base:GetAppraisalClass(Path)
     if not UGCGameSystem.IsServer() then return end
     local State = self.TreasureState
@@ -990,6 +1103,9 @@ function BP_OriginalTreasure_Base:GetAppraisalClass(Path)
     return Class
 end
 
+--- 获取鉴定用教授蓝图类。
+--- 执行端：仅服务端
+---@return UClass|nil 教授类，加载失败时为空
 function BP_OriginalTreasure_Base:GetProfesserClass()
     if not UGCGameSystem.IsServer() then return end
     return self:GetAppraisalClass(self.ProfesserClassPath)
@@ -1054,7 +1170,7 @@ function BP_OriginalTreasure_Base:SpawnIncubateProfessers()
     end
 
     -- 开方衰减：原始宝物缩放 1 → 基准半径；原始宝物缩放 4 → 只拉开到 2 倍（而不是 4 倍）
-    local Radius = (tonumber(self.ProfesserRadius) or StealXConfig.OriginalTreasure.ProfesserRadius) * math.sqrt(OriginalTreasureScale)
+    local Radius = (tonumber(self.ProfesserRadius) or DefaultProfesserRadius) * math.sqrt(OriginalTreasureScale)
     -- 教授自身缩放不跟原始宝物变：他们是围观者，体型固定
     local Scale = tonumber(self.ProfesserScale) or 1
     local YawOffset = tonumber(self.ProfesserYawOffset) or 0
@@ -1119,6 +1235,9 @@ function BP_OriginalTreasure_Base:StartIncubate(OwnerKey)
 end
 
 -- 只重排计时，不重复生成教授或重置进度条。
+--- 按存档截止时间更新进度时钟并重排完成回调。
+--- 执行端：仅服务端
+---@param Now number 当前时间（秒）
 function BP_OriginalTreasure_Base:ScheduleAppraisal(Now)
     if not UGCGameSystem.IsServer() then return end
     if not self:IsIncubating() or not self.AppraisalEntry then return end
@@ -1156,7 +1275,7 @@ end
 
 --- 按生成时的尺寸修正宝物表 AuthenticateTime，最多为基础时间的 20 倍。
 --- 执行端：仅服务端
----@return number 鉴定总时长（秒）
+---@return number|nil 常速鉴定时长（秒），未折算夜间加速
 function BP_OriginalTreasure_Base:CalcIncubateTime()
     if not UGCGameSystem.IsServer() then
         return
@@ -1164,8 +1283,8 @@ function BP_OriginalTreasure_Base:CalcIncubateTime()
 
     local BaseTime = self.Config and tonumber(self.Config.AuthenticateTime)
     if not BaseTime or BaseTime < 0 then
-        ugcprint("[BP_OriginalTreasure_Base] AuthenticateTime 无效，基础时间按 " .. tostring(StealXConfig.OriginalTreasure.DefaultAppraisalTime) .. " 秒计算，TypeID=" .. tostring(self.TypeID))
-        BaseTime = StealXConfig.OriginalTreasure.DefaultAppraisalTime
+        ugcprint("[BP_OriginalTreasure_Base] AuthenticateTime 无效，基础时间按 " .. tostring(DefaultAppraisalTime) .. " 秒计算，TypeID=" .. tostring(self.TypeID))
+        BaseTime = DefaultAppraisalTime
     end
 
     local Scale = tonumber(self.OriginalTreasureScale) or 1
@@ -1203,6 +1322,9 @@ function BP_OriginalTreasure_Base:FinishIncubate()
         .. " OwnerKey=" .. tostring(self.IncubateOwnerKey))
 end
 
+--- 获取鉴定后成品宝物的蓝图类。
+--- 执行端：仅服务端
+---@return UClass|nil 成品类，加载失败时为空
 function BP_OriginalTreasure_Base:GetTreasureClass()
     if not UGCGameSystem.IsServer() then return end
     return self:GetAppraisalClass(self.TreasureClassPath)
@@ -1211,7 +1333,7 @@ end
 --- 生成宝物（类固定为 TreasureClassPath），并写入归属 OwnerKey
 --- 网格换不上不影响生成：宝物蓝图自带默认网格，先保证原始宝物能被兑现
 --- 执行端：仅服务端
----@return AActor|nil 生成的宝物，失败返回 nil
+---@return BP_Treasure_Base_C|nil 生成的成品，失败时为空
 function BP_OriginalTreasure_Base:SpawnTreasure()
     if not UGCGameSystem.IsServer() then
         return
@@ -1270,7 +1392,7 @@ end
 -- ⭐ 完成鉴定演出（ActorSequence 组件 ShakeAnim）⭐
 -- 摇晃时长（秒）：按 ShakeAnim 里序列的实际长度填（代码读不到序列长度），
 -- 到点后才销毁原始宝物并展示宝物；填 0 表示不等待、当帧直接出宝物
-BP_OriginalTreasure_Base.HatchShakeDuration = StealXConfig.OriginalTreasure.HatchShakeDuration
+BP_OriginalTreasure_Base.HatchShakeDuration = 1.2
 
 -- 摇晃播次（复制属性）：服务端自增，客户端在 OnRep_ShakeSeq 里各自 StartPlay 一次
 BP_OriginalTreasure_Base.ShakeSeq = 0
@@ -1278,18 +1400,20 @@ BP_OriginalTreasure_Base.ShakeSeq = 0
 -- 完成鉴定进行中（仅服务端）：演出期间挡住重复点击，避免连点生成两个宝物
 BP_OriginalTreasure_Base.bShowcaseActive = false
 
+--- 根据展演标志更新本机交互状态。
+--- 执行端：仅客户端
 function BP_OriginalTreasure_Base:OnRep_bShowcaseActive()
     if UGCGameSystem.IsServer() then return end
     UGCGenericMessageSystem.BroadcastUserDefinedGlobalMessage("YX.OriginalTreasure.ShowcaseChanged", self.bShowcaseActive, self)
 end
 
 -- 展演相机：把鉴定者视角切到原始宝物上自带的 Camera 组件（原始宝物 Actor 作为 ViewTarget），线性切换时长（秒）
-BP_OriginalTreasure_Base.ShowcaseBlendTime = StealXConfig.OriginalTreasure.ShowcaseBlendTime
+BP_OriginalTreasure_Base.ShowcaseBlendTime = 0.6
 
 --- 在本端播放摇晃演出（ShakeAnim 组件的 StartPlay）
 --- 每端各播一次：服务端在自增播次时直接调，客户端在 OnRep_ShakeSeq 里调
 --- 执行端：双端可用
----@return boolean 已触发播放为 true
+---@return boolean 是否成功启动动画
 function BP_OriginalTreasure_Base:PlayShakeAnim()
     local Comp = self.ShakeAnim
     if Comp == nil or not UE.IsValid(Comp) then
@@ -1319,7 +1443,7 @@ end
 --- 原始宝物留给「收入背包」收尾：点击后视角归位，切换结束才销毁
 --- 只有鉴定者会走到这里（交互按钮的可见性与服务端入口都按 IncubateOwnerKey 过滤）
 --- 执行端：仅服务端
----@return boolean 已开始完成鉴定流程为 true
+---@return boolean 是否成功启动揭晓流程
 function BP_OriginalTreasure_Base:CompleteAuthentication()
     if not UGCGameSystem.IsServer() then
         return false
@@ -1419,6 +1543,8 @@ function BP_OriginalTreasure_Base:FinishAuthenticationSequence()
 end
 
 --- 服务端记录实际切镜头的角色和控制器，死亡或离开时不依赖按 Key 重新查找。
+--- 执行端：仅服务端
+---@return boolean 是否成功发起镜头切换
 function BP_OriginalTreasure_Base:StartShowcaseView()
     if not UGCGameSystem.IsServer() then return false end
     local Key = tonumber(self.IncubateOwnerKey) or 0
@@ -1442,6 +1568,9 @@ function BP_OriginalTreasure_Base:StartShowcaseView()
     return true
 end
 
+--- 切换鉴定玩家的操作锁定。
+--- 执行端：仅服务端
+---@param bLock boolean 是否锁定玩家操作
 function BP_OriginalTreasure_Base:SetOwnerControlLock(bLock)
     if not UGCGameSystem.IsServer() then return end
     local PC = self.ShowcaseController
@@ -1452,6 +1581,7 @@ function BP_OriginalTreasure_Base:SetOwnerControlLock(bLock)
 end
 
 --- 正常结束和异常中断共用。只释放本次展演持有的视角和输入锁。
+--- 执行端：仅服务端
 function BP_OriginalTreasure_Base:ResetShowcase()
     if not UGCGameSystem.IsServer() then return end
     self:StopHatchTimer()
@@ -1474,6 +1604,9 @@ function BP_OriginalTreasure_Base:ResetShowcase()
 end
 
 -- 正常领取时直接抱起已写档的成品。中断或附着失败时只保留背包记录。
+--- 尝试在展演结束时让玩家抱起成品。
+--- 执行端：仅服务端
+---@return boolean 是否成功抱起成品
 function BP_OriginalTreasure_Base:TryCarryShowcaseTreasure()
     if not UGCGameSystem.IsServer() then return false end
     local PC, Pawn, Treasure = self.ShowcaseController, self.ShowcasePawn, self.HatchedTreasure
@@ -1497,6 +1630,8 @@ function BP_OriginalTreasure_Base:TryCarryShowcaseTreasure()
     return true
 end
 
+--- 保留背包记录并回收展演中的成品实例。
+--- 执行端：仅服务端
 function BP_OriginalTreasure_Base:StoreShowcaseTreasure()
     if not UGCGameSystem.IsServer() then return end
     local Treasure = self.HatchedTreasure
@@ -1508,6 +1643,8 @@ function BP_OriginalTreasure_Base:StoreShowcaseTreasure()
 end
 
 -- 回镜、死亡、断线共用。成品尚未生成时仍保留待领取状态。
+--- 完成展演收尾并清理原始宝物。
+--- 执行端：仅服务端
 function BP_OriginalTreasure_Base:FinishShowcase()
     if not UGCGameSystem.IsServer() then return end
     self:ResetShowcase()
@@ -1527,6 +1664,8 @@ function BP_OriginalTreasure_Base:StopShowcaseTimer()
 end
 
 --- 点击收入背包后抱起成品，回镜完成后释放操作。
+--- 执行端：仅服务端
+---@return boolean 是否成功受理结束请求
 function BP_OriginalTreasure_Base:EndShowcase()
     if not UGCGameSystem.IsServer() then return false end
     if not UE.IsValid(self) or not self:IsShowcase() or not self.CompletedEntry or self.bStoredInBag then return false end
