@@ -32,8 +32,8 @@ function UGCGameData.GetRunningMachineUpgrade(Level)
     local Row = UGCGameData.GetRunningMachineConfig(Level)
     if not Row or type(Level) ~= "number" then return nil, nil, "等级配置异常" end
     if not UGCGameData.GetRunningMachineConfig(Level + 1) then return nil, nil, "已满级" end
-    local Cost = tonumber(Row.UpgradeCoinCost)
-    if not Cost or Cost < 0 or Cost > 2147483647 or Cost % 1 ~= 0 then
+    local Cost = BigNumber.ParseConfig(Row.UpgradeCoinCost)
+    if not Cost then
         return nil, nil, "升级价格异常"
     end
     return Level + 1, Cost

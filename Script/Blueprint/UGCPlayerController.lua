@@ -510,14 +510,7 @@ function UGCPlayerController:C2S_UpgradeRunningMachine(ShownLevel, ShownCost)
     elseif not Machine:IsUpgradeInRange(UGCGameSystem.GetPlayerPawnByPlayerController(self)) then
         Message = "请靠近自己的跑步机立牌再升级"
     else
-        local Level, Cost, Reason = GameData.GetRunningMachineUpgrade(State.RunningMachineLevel)
-        if not Level then
-            Message = "跑步机" .. Reason
-        elseif ShownLevel ~= State.RunningMachineLevel or ShownCost ~= Cost then
-            Message = "升级信息已变化，请重新确认"
-        else
-            Message = self:PayForRunningMachineUpgrade(State, Level, Cost)
-        end
+        Message = State:TryUpgradeRunningMachine(ShownLevel, ShownCost)
     end
     ugcprint("[UGCPlayerController] 跑步机升级 PlayerKey=" .. tostring(Key) .. " " .. Message)
     if UE.IsValid(self.YXWidgetMangerComponent) then
@@ -525,29 +518,11 @@ function UGCPlayerController:C2S_UpgradeRunningMachine(ShownLevel, ShownCost)
     end
 end
 
-function UGCPlayerController:PayForRunningMachineUpgrade(State, Level, Cost)
-    if not UGCGameSystem.IsServer() then return end
-    local CoinID = GameData.CoinItemID
-    if not UGCBackpackSystemV2.CheckInitPersistCompleted(self) then return "背包尚未就绪" end
-    if (UGCBackpackSystemV2.GetItemCountV2(self, CoinID) or 0) < Cost then
-        return "金币不足，升级需要 " .. Cost .. " 金币"
+--- 背包界面和服务端共用。跑步时限制取出和换抱，仍可收回。
+function UGCPlayerController:GetTreasureCarryBlockReason(State, bReturn)
+    if not bReturn and UE.IsValid(State) and State.bRunningMachine then
+        return "请先离开跑步机再抱起宝物"
     end
-    local Paid = 0
-    if Cost > 0 then Paid = self:YXRemoveItem(CoinID, Cost) or 0 end
-    if Paid == Cost and State:SetRunningMachineLevel(Level) then
-        return "跑步机已升至 " .. Level .. " 级，消耗 " .. Cost .. " 金币"
-    end
-    -- 部分扣款或等级保存失败，只退实际扣除的金币。
-    if Paid > 0 then
-        local Refunded = self:YXAddItem(CoinID, Paid) or 0
-        if Refunded ~= Paid then
-            ugcprint("[UGCPlayerController] 跑步机升级退款异常 PlayerKey="
-                .. tostring(UGCGameSystem.GetPlayerKeyByPlayerController(self))
-                .. " Paid=" .. Paid .. " Refunded=" .. Refunded)
-            return "升级失败，金币未全部退回"
-        end
-    end
-    return "跑步机升级失败，请重试"
 end
 
 -- 客户端只指定选择，实际生成数据以所属 PlayerState 的存档为准。
@@ -575,7 +550,8 @@ function UGCPlayerController:C2S_CarryOriginalTreasure(Position, TypeID, Scale, 
         ugcprint("[UGCPlayerController] 背包格子数据不匹配 PlayerKey=" .. Key .. " Slot=" .. Position)
         return
     end
-    local Reason = OriginalTreasures:CarryBagTreasure(self, Position, Entry, bReturn)
+    local Reason = self:GetTreasureCarryBlockReason(State, bReturn)
+        or OriginalTreasures:CarryBagTreasure(self, Position, Entry, bReturn)
     if Reason then
         ugcprint("[UGCPlayerController] 拒绝背包操作 PlayerKey=" .. Key .. " 原因=" .. Reason)
         if UE.IsValid(self.YXWidgetMangerComponent) then self.YXWidgetMangerComponent:ShowTipsUI_Server(Reason) end
@@ -875,7 +851,8 @@ function UGCPlayerController:C2S_CarryTreasure(Slot, TypeID, Scale, Variant, bRe
         ugcprint("[UGCPlayerController] 成品背包数据不匹配 PlayerKey=" .. Key .. " Slot=" .. Slot)
         return
     end
-    local Reason = self.YX_TreasureComponent:CarryBagTreasure(State, Item, bReturn)
+    local Reason = self:GetTreasureCarryBlockReason(State, bReturn)
+        or self.YX_TreasureComponent:CarryBagTreasure(State, Item, bReturn)
     if Reason then
         ugcprint("[UGCPlayerController] 拒绝成品背包操作 PlayerKey=" .. Key .. " 原因=" .. Reason)
         if UE.IsValid(self.YXWidgetMangerComponent) then self.YXWidgetMangerComponent:ShowTipsUI_Server(Reason) end

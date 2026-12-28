@@ -23,7 +23,7 @@ function BPWidget_RunningMachinePanel:SetUpgradeLevel(Level)
 	self.UpgradeLevel, self.UpgradeCost = Level, Cost
 	if NextLevel then
 		self.TextBlock_LevelChange:SetText(string.format("%d级 → %d级", Level, NextLevel))
-		self.TextBlock_Upgrade:SetText(string.format("升级  %d 金币", Cost))
+		self.TextBlock_Upgrade:SetText("升级  " .. GameData.FormatCoins(Cost) .. " 金币")
 	else
 		self.TextBlock_LevelChange:SetText(string.format("%d级", Level))
 		self.TextBlock_Upgrade:SetText(Reason)

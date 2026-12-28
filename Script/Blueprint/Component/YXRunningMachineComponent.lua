@@ -324,7 +324,8 @@ end
 --- 执行端：双端可用（主机玩家由服务端直接调用，远程客户端由 MC_RunningAnim 调用）
 ---@param Pawn UGCPlayerPawn 目标角色
 ---@param bRunning boolean true 播放原地跑，false 还原动画蓝图
-function YXRunningMachineComponent:ApplyRunningAnim(Pawn, bRunning)
+---@param bRestorePose boolean|nil 抱持动作结束后重新接管网格，沿用已有的速率定时器
+function YXRunningMachineComponent:ApplyRunningAnim(Pawn, bRunning, bRestorePose)
     local State = nil
     if Pawn ~= nil then
         State = YXRunningMachineComponent.RunAnimStates[Pawn]
@@ -349,10 +350,10 @@ function YXRunningMachineComponent:ApplyRunningAnim(Pawn, bRunning)
         local Combined = UE.IsValid(Training) and Training:GetRunningAnimation() or nil
         local Sprint = Pawn.ExtraAnimList and Pawn.ExtraAnimList:Get("StandSprint")
         local Asset = UE.IsValid(Combined) and Combined or Sprint
-        if not UE.IsValid(Asset) or (State and State.Asset == Asset) then return end
+        if not UE.IsValid(Asset) or (State and State.Asset == Asset and not bRestorePose) then return end
 
         -- 两段跑步的步态周期相同。换片时保留脚步相位，重复快照不重置进度或重开定时器。
-        local Position = State and Mesh:GetPosition() or 0
+        local Position = State and not bRestorePose and Mesh:GetPosition() or 0
         if Asset == Combined then
             local CurlPosition = Training:EnterRunningPose()
             if not State and CurlPosition then Position = CurlPosition end
@@ -854,6 +855,22 @@ function YXRunningMachineComponent:TryStartRunning()
     -- 已经在这台上跑：忽略重复请求
     if self.ActiveMachine == Machine then
         return true
+    end
+
+    -- 确认上机后按背包原有流程收回手持物，未入包的野外宝物不参与。
+    local PC = self:GetOwner()
+    local OriginalSlot = PC.HeldOriginalTreasureSlot or 0
+    local Treasure = PC.HeldBagTreasureActor
+    local Reason
+    if OriginalSlot > 0 then
+        Reason = PC.YXOriginalTreasureComponent:CarryBagTreasure(PC, OriginalSlot, nil, true)
+    elseif UE.IsValid(Treasure) and Treasure.ArchiveState == PlayerState and Treasure.ArchiveEntry then
+        Reason = PC.YX_TreasureComponent:CarryBagTreasure(PlayerState, Treasure.ArchiveEntry, true)
+    end
+    if Reason then
+        ugcprint("[YXRunningMachineComponent] 上机收回宝物失败 PlayerKey="
+            .. tostring(UGCGameSystem.GetPlayerKeyByPlayerPawn(Pawn)) .. " 原因=" .. Reason)
+        return false
     end
 
     -- 换台：先停掉正在跑的那台

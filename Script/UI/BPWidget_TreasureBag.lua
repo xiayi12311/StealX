@@ -307,6 +307,11 @@ function BPWidget_TreasureBag:RequestCarry(Position, Data, bReturn)
     if UGCGameSystem.IsServer() then return end
     local PC = UGCGameSystem.GetLocalPlayerController()
     if not UE.IsValid(PC) or PC:IsTrapped() then return end
+    local Reason = PC:GetTreasureCarryBlockReason(UGCGameSystem.GetPlayerStateByPlayerController(PC), bReturn)
+    if Reason then
+        if UE.IsValid(PC.YXWidgetMangerComponent) then PC.YXWidgetMangerComponent:ShowTipsUI(Reason) end
+        return
+    end
     self.bQuickCarryAction = true
     self:HideDetail()
     if self.bOriginalTreasureTab then

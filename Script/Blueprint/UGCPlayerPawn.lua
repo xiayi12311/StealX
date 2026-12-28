@@ -885,6 +885,12 @@ function UGCPlayerPawn:ApplyCarryAnim(ForceRestore)
         Mesh:SetPlayRate(1)
     else
         Mesh:SetAnimationMode((EAnimationMode and EAnimationMode.AnimationBlueprint) or 0)
+        -- 上机广播可能先于收回宝物到达，结束抱持时按当前跑步状态恢复动作。
+        local PC = UGCGameSystem.GetLocalPlayerController()
+        local Runner = UE.IsValid(PC) and PC.YXRunningMachineComponent or nil
+        if UE.IsValid(Runner) and Runner:IsPawnRunning(self) then
+            Runner:ApplyRunningAnim(self, true, true)
+        end
     end
 end
 
