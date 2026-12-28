@@ -169,6 +169,16 @@ function YXOriginalTreasureComponent:FindMyHeldOriginalTreasure()
     return self:FindHeldOriginalTreasureByKey(MyKey)
 end
 
+-- 返回可掉落宝物、通行半径、模型顶端相对玩家中心的高度（厘米）。背包展示物不参与。
+function YXOriginalTreasureComponent:GetHeldPassageSize(Pawn)
+    if not UGCGameSystem.IsServer() then return end
+    if not UE.IsValid(Pawn) or Pawn ~= self:GetOwnerPawn() then return end
+    local Item = self:FindMyHeldOriginalTreasure()
+    if not UE.IsValid(Item) or Item:GetAttachParentActor() ~= Pawn or not Item:CanDropInWorld() then return end
+    local Radius, Height = Item:GetPassageRadius()
+    if Radius then return Item, Radius, Item.CarryOffsetZ+Height end
+end
+
 --- 查找被指定玩家持有的原始宝物
 --- 执行端：双端可用
 ---@param PlayerKey number 目标玩家的 PlayerKey
@@ -572,6 +582,8 @@ function YXOriginalTreasureComponent:TryPickOriginalTreasure()
     end
 
     if Nearest:PickUpByPawn(Pawn) then
+        -- 专服只对成功的野外拾取计次。同一次爬绳中捡回原物也要重新检查尺寸。
+        self.WorldPickupSerial = (self.WorldPickupSerial or 0) + 1
         ugcprint("[YXOriginalTreasureComponent] 拾取原始宝物成功")
         return true
     end

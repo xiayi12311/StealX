@@ -147,6 +147,7 @@ function Rope.Create(terrain, pawn, contact, triggerTransform, triggerExtent)
     actor.SdfRopeBottom = Vector.New(surface.X,surface.Y,bottom)
     actor.SdfRopeTriggerTransform, actor.SdfRopeTriggerExtent = triggerTransform,triggerExtent
     active[game.SdfRopeSerial] = actor
+    if terrain.bEnablePassageCheck then Query.RegisterPassage(terrain,game.SdfRopeSerial,contact) end
     return true,nil,actor
 end
 
@@ -181,6 +182,7 @@ function Rope.Unregister(actor)
     local serial = info and info.serial
     if active and serial and active[serial] == actor then
         active[serial] = nil
+        if actor.SdfRopeTerrain then Query.UnregisterPassage(actor.SdfRopeTerrain,serial) end
         Rope.Notify("removed",actor,serial)
     end
     actor.SdfRopeTerrain = nil
@@ -625,6 +627,8 @@ function Rope.TryEntry(terrain,entry)
         end
         reason = "created"
     end
+    local climbing = entry.pawn.YXRopeClimbingComponent
+    if UE.IsValid(climbing) then climbing.PassageRope = actor end
     Rope.Notify("rope",actor,entry.owner)
     Rope.LogEntry(terrain,entry,reason or "reused")
 end

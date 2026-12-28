@@ -106,6 +106,7 @@
 local BP_SdfTerrain = {}
 
 local Grid = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainGrid")
+local Passage = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainPassage")
 local Query = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainQuery")
 local Runtime = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainRuntime")
 local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
@@ -193,6 +194,8 @@ end
 local function ClearSdfWork(self)
     if self.SdfHitTimer then UGCGameSystem.ClearTimer(self, self.SdfHitTimer) end
     if self.SdfWorkTimer then UGCGameSystem.ClearTimer(self, self.SdfWorkTimer) end
+    if self.SdfPassageTimer then UGCGameSystem.ClearTimer(self, self.SdfPassageTimer) end
+    self.SdfPassageTimer, self.SdfPassageDelegate = nil, nil
     if self.SdfCrackTimer then UGCGameSystem.ClearTimer(self, self.SdfCrackTimer) end
     self.SdfCrackTimer, self.SdfCrackTimerDelegate = nil, nil
     self.SdfHitTimer, self.SdfHitTimerDelegate, self.SdfHitQueue = nil, nil, nil
@@ -358,7 +361,20 @@ function BP_SdfTerrain:UpdateSdfTerrain()
     if bIsServer then
         self:PublishSdfChanges(state)
         if self.SdfRopeEntries then Rope.UpdateEntries(self) end
+        if state.passage and state.passage.bPending then self:WakeSdfPassage(state) end
     end
+end
+
+-- 仅供专服使用。与渲染和碰撞队列分开，判定前未算完的部分由查询接口补齐。
+function BP_SdfTerrain:WakeSdfPassage(state)
+    if not UGCGameSystem.IsServer() then return end
+    if self.SdfPassageTimer or not state.passage.bPending then return end
+    self.SdfPassageTimer, self.SdfPassageDelegate = UGCGameSystem.SetTimer(self, function()
+        if self.SdfRuntime ~= state then return end
+        self.SdfPassageTimer, self.SdfPassageDelegate = nil, nil
+        Passage.Advance(state.passage)
+        self:WakeSdfPassage(state)
+    end, workFrameInterval, false)
 end
 
 -- 独立单次定时器，不在卡帧后补跑多份预算。队列排空时不再读钟或轮询。

@@ -13,6 +13,7 @@ local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local MutationHolsterGraceTime = 1  -- 取出变异石后等待武器收起的宽限时间（秒），避免切换期间误收回变异石。
 
 UGCPlayerController.QuickBarSnapshot = ""
+UGCPlayerController.PassageHint = {zone=0}
 UGCPlayerController.HeldOriginalTreasureSlot = 0
 -- 成品背包按页读取，快捷收回只需同步本人手持的这一格。
 UGCPlayerController.HeldBagTreasure = { Slot = 0 }
@@ -224,12 +225,23 @@ function UGCPlayerController:ReceiveEndPlay()
     end
     self.GuardianArrowPawn, self.GuardianArrowAreas = nil, nil
     self.GuardianChasers, self.GuardianChaseWarningChanged = nil, nil
+    self.PassageHintChanged = nil
     UGCPlayerController.SuperClass.ReceiveEndPlay(self)
 end
 
 function UGCPlayerController:GetReplicatedProperties()
     return "GuardianArrowState", "bGuardianChaseWarning", "NewPlayerGuideState", "WorldGuidePrivateCompleted",
-        "OriginalTreasureBag", "HeldOriginalTreasureSlot", "HeldBagTreasure", "TreasureAtlas", "QuickBarSnapshot"
+        "OriginalTreasureBag", "HeldOriginalTreasureSlot", "HeldBagTreasure", "TreasureAtlas", "QuickBarSnapshot", "PassageHint"
+end
+
+function UGCPlayerController:GetPassageHintChanged()
+    if not self.PassageHintChanged then self.PassageHintChanged = Delegate.New() end
+    return self.PassageHintChanged
+end
+
+function UGCPlayerController:OnRep_PassageHint()
+    if UGCGameSystem.IsServer() then return end
+    self:GetPassageHintChanged():Broadcast()
 end
 
 function UGCPlayerController:GetQuickBarChanged()
@@ -483,7 +495,46 @@ end
 
 function UGCPlayerController:GetAvailableServerRPCs()
     return "RPC_QuickBar", "RPC_RecoverTrap", "RPC_TrapHand", "GM_Function", "RPC_RequestSdfHistory", "RPC_SetStrengthTraining", "C2S_CarryOriginalTreasure",
-        "C2S_RequestTreasurePage", "C2S_CarryTreasure", "C2S_SellTreasure", "C2S_ConfirmMutation", "C2S_StowMutationStone"
+        "C2S_RequestTreasurePage", "C2S_CarryTreasure", "C2S_SellTreasure", "C2S_ConfirmMutation", "C2S_StowMutationStone",
+        "C2S_UpgradeRunningMachine"
+end
+
+-- 客户端报价仅用于拒绝过期点击，扣款和升级均使用服务端配置。
+function UGCPlayerController:C2S_UpgradeRunningMachine(ShownLevel, ShownCost)
+    if not UGCGameSystem.IsServer() then return end
+    local Key = UGCGameSystem.GetPlayerKeyByPlayerController(self)
+    local State = UGCGameSystem.GetPlayerStateByPlayerController(self)
+    local Territory = self.YXTerritoryComponent
+    local Machine = UE.IsValid(Territory) and Territory:GetOwnedRunningMachine() or nil
+    local Training = self.YXRunningMachineComponent
+    local Now = UE.IsValid(Training) and Training:GetServerTimeSeconds() or nil
+    if not Now or Now < (self.NextMachineUpgradeTime or 0) then
+        ugcprint("[UGCPlayerController] 拒绝跑步机升级，计时未就绪或点击过快 PlayerKey=" .. tostring(Key))
+        return
+    end
+    self.NextMachineUpgradeTime = Now + 0.3
+    local Message
+    if not Key or Key <= 0 or not UE.IsValid(State) or not State.bArchiveInited
+        or UGCGameSystem.GetPlayerKeyByPlayerState(State) ~= Key
+        or not UE.IsValid(Machine) or Machine.MachineOwnerKey ~= Key
+        or type(State.RunningMachineLevel) ~= "number" then
+        Message = "自己的跑步机尚未就绪"
+    elseif not Machine:IsUpgradeInRange(UGCGameSystem.GetPlayerPawnByPlayerController(self)) then
+        Message = "请靠近自己的跑步机立牌再升级"
+    else
+        Message = State:TryUpgradeRunningMachine(ShownLevel, ShownCost)
+    end
+    ugcprint("[UGCPlayerController] 跑步机升级 PlayerKey=" .. tostring(Key) .. " " .. Message)
+    if UE.IsValid(self.YXWidgetMangerComponent) then
+        self.YXWidgetMangerComponent:ShowTipsUI_Server(Message)
+    end
+end
+
+--- 背包界面和服务端共用。跑步时限制取出和换抱，仍可收回。
+function UGCPlayerController:GetTreasureCarryBlockReason(State, bReturn)
+    if not bReturn and UE.IsValid(State) and State.bRunningMachine then
+        return "请先离开跑步机再抱起宝物"
+    end
 end
 
 -- 客户端只指定选择，实际生成数据以所属 PlayerState 的存档为准。
@@ -511,7 +562,8 @@ function UGCPlayerController:C2S_CarryOriginalTreasure(Position, TypeID, Scale, 
         ugcprint("[UGCPlayerController] 背包格子数据不匹配 PlayerKey=" .. Key .. " Slot=" .. Position)
         return
     end
-    local Reason = OriginalTreasures:CarryBagTreasure(self, Position, Entry, bReturn)
+    local Reason = self:GetTreasureCarryBlockReason(State, bReturn)
+        or OriginalTreasures:CarryBagTreasure(self, Position, Entry, bReturn)
     if Reason then
         ugcprint("[UGCPlayerController] 拒绝背包操作 PlayerKey=" .. Key .. " 原因=" .. Reason)
         if UE.IsValid(self.YXWidgetMangerComponent) then self.YXWidgetMangerComponent:ShowTipsUI_Server(Reason) end
@@ -811,7 +863,8 @@ function UGCPlayerController:C2S_CarryTreasure(Slot, TypeID, Scale, Variant, bRe
         ugcprint("[UGCPlayerController] 成品背包数据不匹配 PlayerKey=" .. Key .. " Slot=" .. Slot)
         return
     end
-    local Reason = self.YX_TreasureComponent:CarryBagTreasure(State, Item, bReturn)
+    local Reason = self:GetTreasureCarryBlockReason(State, bReturn)
+        or self.YX_TreasureComponent:CarryBagTreasure(State, Item, bReturn)
     if Reason then
         ugcprint("[UGCPlayerController] 拒绝成品背包操作 PlayerKey=" .. Key .. " 原因=" .. Reason)
         if UE.IsValid(self.YXWidgetMangerComponent) then self.YXWidgetMangerComponent:ShowTipsUI_Server(Reason) end
@@ -883,6 +936,22 @@ function UGCPlayerController:HandleRopeInput(action,serial,attempt,input,turn)
     if not UGCGameSystem.IsServer() then return end
     local climbing = self:GetRopeComponent()
     if climbing then climbing:HandleRopeInput(action,serial,attempt,input,turn) end
+end
+
+-- S2C 仅在调试环境向当前爬绳者显示所选通路，不复制格点数据。
+function UGCPlayerController:RPC_ShowPassage(points,size,radius,result)
+    if UGCGameSystem.IsServer() or UGCGameSystem.IsDebug() ~= true then return end
+    if self ~= UGCGameSystem.GetLocalPlayerController() or type(points) ~= "string" then return end
+    local color = UGCObjectUtility.NewStruct("LinearColor")
+    color.R, color.G, color.B, color.A = 0, 1, 1, 1
+    local previous
+    for x,y,z,r in points:gmatch("([%d.-]+),([%d.-]+),([%d.-]+),([%d.]+)") do
+        local center = Vector.New(tonumber(x),tonumber(y),tonumber(z))
+        UGCDebugSystem.DrawDebugCircle(center,tonumber(r),color,6,Vector.New(1,0,0),Vector.New(0,1,0),false)
+        if previous then UGCDebugSystem.DrawDebugLine(previous,center,color,6) end
+        previous = center
+    end
+    UGCDebugSystem.PrintToScreen(string.format("宝物 %.1f cm / 洞口 %.1f cm  %s",size,radius,result),color,6)
 end
 
 -- S2C 开始通知只对专服发起攀爬时的 Pawn 生效。

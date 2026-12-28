@@ -27,6 +27,18 @@ function UGCGameData.GetRunningMachineConfig(Level)
     return RunningMachinesByLevel[Level or StealXConfig.RunningMachine.InitialLevel]
 end
 
+-- 立牌和服务端共用当前等级行的升级价；表中费用是字符串。
+function UGCGameData.GetRunningMachineUpgrade(Level)
+    local Row = UGCGameData.GetRunningMachineConfig(Level)
+    if not Row or type(Level) ~= "number" then return nil, nil, "等级配置异常" end
+    if not UGCGameData.GetRunningMachineConfig(Level + 1) then return nil, nil, "已满级" end
+    local Cost = BigNumber.ParseConfig(Row.UpgradeCoinCost)
+    if not Cost then
+        return nil, nil, "升级价格异常"
+    end
+    return Level + 1, Cost
+end
+
 -- 同一份宝物表同时供生成点按区域抽取、原始宝物按类型读取。只缓存成功加载的配置。
 local TreasureIndexes = {}
 

@@ -1049,6 +1049,29 @@ function UGCPlayerState:RefreshRunningMachineLevel()
     end
 end
 
+-- 按实时余额结算，未落盘的展台收益与新等级一起保存。
+function UGCPlayerState:TryUpgradeRunningMachine(ShownLevel, ShownCost)
+    if not UGCGameSystem.IsServer() then return end
+    if not self.bArchiveInited or self.bCoinsEnding or not self:GetCoins() then
+        return "金币存档尚未就绪"
+    end
+    local Level, Cost, Reason = GameData.GetRunningMachineUpgrade(self.RunningMachineLevel)
+    if not Level then return "跑步机" .. Reason end
+    if ShownLevel ~= self.RunningMachineLevel or ShownCost ~= Cost then
+        return "升级信息已变化，请重新确认"
+    end
+    local Price = GameData.FormatCoins(Cost)
+    if not self:HasCoins(Cost) then return "金币不足，升级需要 " .. Price .. " 金币" end
+    local Balance = BigNumber.Subtract(self.PlayerCoins, Cost)
+    if not Balance or not self:WriteBagChanges({[CoinArchiveKey] = Balance, RunningMachineLevel = Level}) then
+        return "跑步机升级保存失败，未扣除金币"
+    end
+    self.PlayerCoins, self.bCoinsDirty = Balance, false
+    self.RunningMachineLevel = Level
+    self:RefreshRunningMachineLevel()
+    return "跑步机已升至 " .. Level .. " 级，消耗 " .. Price .. " 金币"
+end
+
 --- 更新跑步机等级。
 --- 执行端：仅服务端
 ---@param Level number 跑步机等级
