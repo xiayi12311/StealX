@@ -13,6 +13,7 @@ local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local MutationHolsterGraceTime = 1  -- 取出变异石后等待武器收起的宽限时间（秒），避免切换期间误收回变异石。
 
 UGCPlayerController.QuickBarSnapshot = ""
+UGCPlayerController.PassageHint = {zone=0}
 UGCPlayerController.HeldOriginalTreasureSlot = 0
 -- 成品背包按页读取，快捷收回只需同步本人手持的这一格。
 UGCPlayerController.HeldBagTreasure = { Slot = 0 }
@@ -224,12 +225,23 @@ function UGCPlayerController:ReceiveEndPlay()
     end
     self.GuardianArrowPawn, self.GuardianArrowAreas = nil, nil
     self.GuardianChasers, self.GuardianChaseWarningChanged = nil, nil
+    self.PassageHintChanged = nil
     UGCPlayerController.SuperClass.ReceiveEndPlay(self)
 end
 
 function UGCPlayerController:GetReplicatedProperties()
     return "GuardianArrowState", "bGuardianChaseWarning", "NewPlayerGuideState", "WorldGuidePrivateCompleted",
-        "OriginalTreasureBag", "HeldOriginalTreasureSlot", "HeldBagTreasure", "TreasureAtlas", "QuickBarSnapshot"
+        "OriginalTreasureBag", "HeldOriginalTreasureSlot", "HeldBagTreasure", "TreasureAtlas", "QuickBarSnapshot", "PassageHint"
+end
+
+function UGCPlayerController:GetPassageHintChanged()
+    if not self.PassageHintChanged then self.PassageHintChanged = Delegate.New() end
+    return self.PassageHintChanged
+end
+
+function UGCPlayerController:OnRep_PassageHint()
+    if UGCGameSystem.IsServer() then return end
+    self:GetPassageHintChanged():Broadcast()
 end
 
 function UGCPlayerController:GetQuickBarChanged()
@@ -924,6 +936,22 @@ function UGCPlayerController:HandleRopeInput(action,serial,attempt,input,turn)
     if not UGCGameSystem.IsServer() then return end
     local climbing = self:GetRopeComponent()
     if climbing then climbing:HandleRopeInput(action,serial,attempt,input,turn) end
+end
+
+-- S2C 仅在调试环境向当前爬绳者显示所选通路，不复制格点数据。
+function UGCPlayerController:RPC_ShowPassage(points,size,radius,result)
+    if UGCGameSystem.IsServer() or UGCGameSystem.IsDebug() ~= true then return end
+    if self ~= UGCGameSystem.GetLocalPlayerController() or type(points) ~= "string" then return end
+    local color = UGCObjectUtility.NewStruct("LinearColor")
+    color.R, color.G, color.B, color.A = 0, 1, 1, 1
+    local previous
+    for x,y,z,r in points:gmatch("([%d.-]+),([%d.-]+),([%d.-]+),([%d.]+)") do
+        local center = Vector.New(tonumber(x),tonumber(y),tonumber(z))
+        UGCDebugSystem.DrawDebugCircle(center,tonumber(r),color,6,Vector.New(1,0,0),Vector.New(0,1,0),false)
+        if previous then UGCDebugSystem.DrawDebugLine(previous,center,color,6) end
+        previous = center
+    end
+    UGCDebugSystem.PrintToScreen(string.format("宝物 %.1f cm / 洞口 %.1f cm  %s",size,radius,result),color,6)
 end
 
 -- S2C 开始通知只对专服发起攀爬时的 Pawn 生效。

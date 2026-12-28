@@ -305,6 +305,36 @@ function BP_OriginalTreasure_Base:ApplyOriginalTreasureMesh(Config)
     return true
 end
 
+-- 只读取模型本地包围盒，返回未乘实例缩放的半尺寸和原包围盒。
+function BP_OriginalTreasure_Base:ReadMeshBounds(Mesh)
+    if not UE.IsValid(Mesh) then return end
+    local Box = Mesh:GetBoundingBox()
+    if not Box or not Box.Min or not Box.Max then return end
+    return Vector.New((Box.Max.X - Box.Min.X) * 0.5,
+        (Box.Max.Y - Box.Min.Y) * 0.5, (Box.Max.Z - Box.Min.Z) * 0.5), Box
+end
+
+-- 通行尺寸仅取模型包围盒，排除标牌和交互组件。竖直通行取水平长边的一半。
+function BP_OriginalTreasure_Base:GetPassageRadius(Axis)
+    local Half = self.DropMeshHalfSize
+    -- 表里未配模型时仍显示蓝图自带网格。只缓存通行尺寸，不改变落地碰撞和枢轴。
+    if not Half and UE.IsValid(self.StaticMesh) then
+        local Mesh = self.StaticMesh.StaticMesh
+        if UE.IsValid(Mesh) then
+            if self.PassageFallbackMesh ~= Mesh or not self.PassageFallbackHalf then
+                self.PassageFallbackHalf = self:ReadMeshBounds(Mesh)
+                self.PassageFallbackMesh = Mesh
+            end
+            Half = self.PassageFallbackHalf
+        end
+    end
+    local Scale = self.OriginalTreasureScale
+    if not Half or not Scale or Scale <= 0 then return end
+    local Radius = Axis == 1 and math.max(Half.Y,Half.Z) or Axis == 2 and math.max(Half.X,Half.Z)
+        or math.max(Half.X,Half.Y)
+    if Radius > 0 then return Radius*Scale, 2*Half.Z*Scale end
+end
+
 --- 把网格的「底部中心」对到 Actor 原点
 --- 执行端：双端可用
 ---@param Mesh UStaticMesh 已换上的静态网格
@@ -314,8 +344,8 @@ function BP_OriginalTreasure_Base:AlignMeshToPivot(Mesh)
         return false
     end
 
-    local Box = Mesh:GetBoundingBox()
-    if Box == nil or Box.Min == nil or Box.Max == nil then
+    local Half, Box = self:ReadMeshBounds(Mesh)
+    if not Half then
         ugcprint("[BP_OriginalTreasure_Base] 取不到网格包围盒，跳过枢轴校正")
         return false
     end
@@ -325,8 +355,7 @@ function BP_OriginalTreasure_Base:AlignMeshToPivot(Mesh)
     local OffsetZ = -Box.Min.Z
 
     -- 保留模型本身的半尺寸，落地时再应用本件宝物的实际缩放，不计入头顶标牌。
-    self.DropMeshHalfSize = Vector.New((Box.Max.X - Box.Min.X) * 0.5,
-        (Box.Max.Y - Box.Min.Y) * 0.5, (Box.Max.Z - Box.Min.Z) * 0.5)
+    self.DropMeshHalfSize = Half
     self.GroundMeshOffset = Vector.New(OffsetX, OffsetY, OffsetZ)
     if not UE.IsValid(self.HandPawn) then
         self.StaticMesh:K2_SetRelativeLocation(self.GroundMeshOffset, false, nil, true)

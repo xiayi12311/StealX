@@ -1,5 +1,53 @@
 local Grid = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainGrid")
+local Passage = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainPassage")
 local Query = {}
+
+-- 洞口数据仅由专服维护。入口固定为对应轴上离绳索最近、能连到出口的格点。
+function Query.RegisterPassage(terrain, serial, point, axis)
+    if not UGCGameSystem.IsServer() then return end
+    local runtime = terrain and UE.IsValid(terrain) and terrain.SdfRuntime
+    local state = runtime and runtime.passage
+    axis = axis or 3
+    local a = state and state.axes[axis]
+    if not a or not point then return end
+    if state.bDynamic then
+        local game = UGCGameSystem.GetGameState()
+        local radius
+        if game and UE.IsValid(game) then radius = game:GetAreaTreasureRadius(runtime.soilAreaID,axis) end
+        Passage.SetAreaRadius(state,axis,radius)
+    end
+    local p = KismetMathLibrary.InverseTransformLocation(terrain:GetTransform(),point)
+    Passage.Register(state,axis,serial,{p.X,p.Y,p.Z})
+    local g = state.grid
+    return g.origin[axis]+a.levels[#a.levels]*g.spacing
+end
+
+function Query.UnregisterPassage(terrain, serial, axis)
+    if not UGCGameSystem.IsServer() then return end
+    local runtime = terrain and UE.IsValid(terrain) and terrain.SdfRuntime
+    if runtime then Passage.Unregister(runtime.passage,axis or 3,serial) end
+end
+
+-- 界面只读上一次完成的结果。跨区域大件需要更高阈值时排队补算，不能在刷新 UI 时同步跑完。
+function Query.PeekPassageRadius(terrain, serial, requiredRadius)
+    if not UGCGameSystem.IsServer() then return end
+    local runtime = UE.IsValid(terrain) and terrain.SdfRuntime
+    local state = runtime and runtime.passage
+    local axis = state and state.axes[3]
+    local rope = axis and axis.ropes[serial]
+    if not rope then return end
+    if state.bDynamic and requiredRadius and requiredRadius > axis.free then
+        Passage.SetLimit(state,axis,requiredRadius)
+    end
+    return rope.radius, rope.bFree
+end
+
+-- 返回世界厘米半径、是否整路免检。未绑定时半径为空，不能据此强制掉落。
+function Query.GetPassageRadius(terrain, serial, axis, requiredRadius)
+    if not UGCGameSystem.IsServer() then return end
+    local runtime = terrain and UE.IsValid(terrain) and terrain.SdfRuntime
+    if runtime then return Passage.Read(runtime.passage,axis or 3,serial,requiredRadius) end
+end
 
 -- 对外只提供查询结果，调用方不持有区块、格点或脏标记表。
 function Query.GetCellSize(terrain)

@@ -53,6 +53,10 @@ function YXRopeClimbingComponent:ResetClimbing(controller)
     if self.RopeController and UGCGameSystem.IsServer() then
         local pawn = self:GetOwner()
         if UE.IsValid(pawn) then pawn.RopeTerrainId = 0 end
+        self.PassageRope, self.PassageItem, self.PassageRefresh = nil,nil,nil
+        if UE.IsValid(self.RopeController) and self.RopeController.PassageHint and self.RopeController.PassageHint.zone ~= 0 then
+            self.RopeController.PassageHint = {zone=0}
+        end
     end
     self:ClearSdfRopeArrival()
     -- 换 Pawn 时结束旧控制器的轮次，不把旧角色的位置同步给新角色。
@@ -492,7 +496,17 @@ function YXRopeClimbingComponent:BeginSdfRopeArrival(serial,pawn,landing,terrain
     local arrival = {serial=serial,attempt=attempt,
         pawn=pawn,terrain=terrain,start=start,landing=landing}
     self.SdfRopeArrival = arrival
+    if terrain and UE.IsValid(terrain) and terrain.bEnablePassageCheck and terrain.bPassageAxisZ then
+        local actor = Rope.GetBySerial(serial)
+        if UE.IsValid(actor) then
+            self.PassageRope = actor
+            arrival.entryZ = Query.RegisterPassage(terrain,serial,actor.SdfRopeReturnPoint or ropePosition)
+        end
+    end
     self:BeginSdfRopeRise(arrival.serial,arrival.attempt,landing.Z,terrain,ropePosition.X,ropePosition.Y,input,riseSpeed)
+    if arrival.entryZ and self.SdfRopeArrival == arrival and self.SdfRopeRise then
+        self:CheckTreasurePassage(arrival,false)
+    end
     -- S2C 同时发送本轮所属的 Pawn，控制器切换后忽略迟到的开始消息。
     local controller = self.RopeController
     if self.SdfRopeArrival == arrival and UE.IsValid(controller) and UE.IsValid(pawn)
@@ -662,6 +676,60 @@ function YXRopeClimbingComponent:UpdateRopeJump(arrival,jump)
     end
 end
 
+-- 仅供专服返程使用。手持物变化时才查一次，避免每帧遍历场上的宝物。
+function YXRopeClimbingComponent:CheckTreasurePassage(arrival, bLeaving)
+    if not UGCGameSystem.IsServer() then return end
+    if not arrival or not arrival.entryZ then return end
+    local pawn, terrain, pc = arrival.pawn, arrival.terrain, self.RopeController
+    if not UE.IsValid(terrain) or not UE.IsValid(pawn) or not UE.IsValid(pc) then return end
+    local component = pc.YXOriginalTreasureComponent
+    if not UE.IsValid(component) then return end
+    -- 下降再拾取可能发生在两次上升检查之间，不能只依赖是否空手或 Actor 是否变化。
+    local serial = component.WorldPickupSerial
+    if arrival.bPassageChecked and arrival.pickupSerial == serial then return end
+    local bCarrying = pawn.bCarryingOriginalTreasure == true
+    if arrival.pickupSerial ~= serial or arrival.bCarrying ~= bCarrying or (arrival.item and
+        (not UE.IsValid(arrival.item) or arrival.item:GetAttachParentActor() ~= pawn)) then
+        arrival.pickupSerial, arrival.bCarrying, arrival.bPassageChecked = serial, bCarrying, false
+        arrival.item, arrival.itemRadius, arrival.itemHeight = component:GetHeldPassageSize(pawn)
+        if arrival.itemRadius then Query.GetPassageRadius(terrain,arrival.serial,3,arrival.itemRadius) end
+    end
+    local item = arrival.item
+    if not arrival.itemRadius or not UE.IsValid(item) or item:GetAttachParentActor() ~= pawn then return end
+    if not bLeaving then
+        local p = pawn:K2_GetActorLocation()
+        local top = Vector.New(p.X,p.Y,p.Z+arrival.itemHeight)
+        if KismetMathLibrary.InverseTransformLocation(terrain:GetTransform(),top).Z < arrival.entryZ then return end
+    end
+    if not item:CanDropInWorld() then return end
+    local size = item:GetPassageRadius()
+    if not size then return end
+    local radius,bFree,path,limit,areaMax = Query.GetPassageRadius(terrain,arrival.serial,3,size)
+    arrival.bPassageChecked = true
+    local result = not radius and "unbound" or bFree and "free" or "pass"
+    if radius and not bFree and size > radius then
+        -- 先按绳底寻找安全落点，再由宝物所属区域决定守卫是否回收。
+        local bDropped = component:ForceDropOriginalTreasure(pawn,pawn:K2_GetActorLocation(),true)
+        result = bDropped and "dropped" or "drop_failed"
+        if bDropped and UE.IsValid(pc.YXWidgetMangerComponent) then
+            pc.YXWidgetMangerComponent:ShowTipsUI_Server("宝物超过洞口大小，已掉落")
+        end
+    end
+    if UGCGameSystem.IsDebug() == true then
+        ugcprint(string.format("[OLA] type=event module=SdfPassage side=server event=check rope=%s attempt=%s treasure_cm=%.2f radius_cm=%.2f limit_cm=%.2f area_max_cm=%.2f result=%s",
+            tostring(arrival.serial),tostring(arrival.attempt),size,radius or -1,limit or 0,areaMax or 0,result))
+        if path then
+            local points = {}
+            for i=1,math.min(16,#path) do
+                local v = path[i]
+                local p = KismetMathLibrary.TransformLocation(terrain:GetTransform(),Vector.New(v[1],v[2],v[3]))
+                points[i] = string.format("%.1f,%.1f,%.1f,%.1f",p.X,p.Y,p.Z,v[4])
+            end
+            UnrealNetwork.CallUnrealRPC(pc,pc,"RPC_ShowPassage",table.concat(points,";"),size,radius or -1,result)
+        end
+    end
+end
+
 -- 传送可能清空加速度。专服从角色移动取输入，主控端用本地世界方向。
 local function ReadExitInput(pawn, controller, rise)
     local movement = pawn.STCharacterMovement
@@ -702,6 +770,7 @@ function YXRopeClimbingComponent:CompleteSdfRopeArrival(arrival,reason)
         self:ReleaseSdfRopeArrival(arrival)
         return
     end
+    if arrival.entryZ then self:CheckTreasurePassage(arrival,true) end
     local rise = self.SdfRopeRise
     if reason == "server_arrived" and rise then
         local velocity,result = Landing.PlanJump(arrival.terrain,pawn,pawn:K2_GetActorLocation(),landing,rise.riseSpeed)
@@ -986,6 +1055,50 @@ function YXRopeClimbingComponent:UpdateRopeInput(rise,pawn)
     net:SendToServerWithKey("C2S_RopeInput","move",rise.serial,rise.attempt,input,turn)
 end
 
+-- 仅供本组件在专服使用。分帧计算与上绳结算共用同一根绳，客户端只接收自己可见的整数半径。
+function YXRopeClimbingComponent:UpdatePassageHint(dt,pc,pawn)
+    local zone = pawn.RopeTerrainId or 0
+    local old = pc.PassageHint
+    if zone <= 0 then
+        self.PassageRope, self.PassageItem, self.PassageRefresh = nil,nil,nil
+        if old and old.zone ~= 0 then pc.PassageHint = {zone=0} end
+        return
+    end
+    self.PassageRefresh = (self.PassageRefresh or 0)-dt
+    if self.PassageRefresh > 0 then return end
+    self.PassageRefresh = arrivalCheckInterval
+    local actor = self.PassageRope
+    local info = UE.IsValid(actor) and actor.SdfRopeInfo
+    if not info or info.zone ~= zone then
+        self.PassageRope, self.PassageItem = nil,nil
+        if old and old.zone ~= 0 then pc.PassageHint = {zone=0} end
+        return
+    end
+    -- 换宝物、掉落或入包后不能沿用旧物尺寸。只在持有对象变化时重新查背包组件。
+    local size
+    if pawn.bCarryingOriginalTreasure and (pc.HeldOriginalTreasureSlot or 0) == 0 then
+        local item = self.PassageItem
+        if UE.IsValid(item) and item:GetAttachParentActor() == pawn and item:CanDropInWorld() then
+            size = item:GetPassageRadius()
+        elseif UE.IsValid(pc.YXOriginalTreasureComponent) then
+            self.PassageItem,size = pc.YXOriginalTreasureComponent:GetHeldPassageSize(pawn)
+        end
+    else
+        self.PassageItem = nil
+    end
+    local radius,bFree = Query.PeekPassageRadius(actor.SdfRopeTerrain,info.serial,size)
+    if not radius then
+        if old and old.zone ~= 0 then pc.PassageHint = {zone=0} end
+        return
+    end
+    local treasure = size and math.ceil(size) or 0
+    local hole = math.floor(radius)
+    if size and size <= radius then hole = math.max(hole,treasure) end
+    if bFree then hole = 0 end
+    if old and old.zone == zone and old.hole == hole and old.treasure == treasure and old.bFree == bFree then return end
+    pc.PassageHint = {zone=zone,hole=hole,treasure=treasure,bFree=bFree}
+end
+
 -- 复用 Pawn Tick。远端模拟角色只消费动画复制，不重复扫描或驱动移动。
 function YXRopeClimbingComponent:UpdateClimbing(dt,controller)
     local pawn = self:GetOwner()
@@ -1003,6 +1116,9 @@ function YXRopeClimbingComponent:UpdateClimbing(dt,controller)
         return
     end
     self:BindController(controller)
+    if UGCGameSystem.IsServer() and (self.PassageRope or (controller.PassageHint and controller.PassageHint.zone ~= 0)) then
+        self:UpdatePassageHint(dt,controller,pawn)
+    end
     if self.PeerRefresh then self:RefreshRopePeers(pawn,dt) end
     local arrival = self.SdfRopeArrival
     local jump = self.SdfRopeJump
@@ -1096,6 +1212,10 @@ function YXRopeClimbingComponent:UpdateClimbing(dt,controller)
     end
     -- 客户端始终接受反向和跳跃输入，结束由服务端确认。
     if not UGCGameSystem.IsServer() then return end
+    local active = self.SdfRopeArrival
+    if active and active.entryZ then
+        self:CheckTreasurePassage(active,false)
+    end
     if bBlocked then
         -- 只查实际停留点的胶囊。长帧中计划位移触及地形，不能证明玩家已爬到那里。
         if not rise.bounds or not Query.MayIntersectVerticalSweep(rise.bounds,pawn:K2_GetActorLocation(),0) then return end
