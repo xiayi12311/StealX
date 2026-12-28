@@ -167,6 +167,23 @@ function UGCGameState:UnregisterOriginalTreasure(Actor)
     self.TreasureRevision = self.TreasureRevision + 1
 end
 
+-- 仅专服在登记通路或上绳时查询本区实际刷出的原始宝物，包含被带离出生点的野外宝物。
+function UGCGameState:GetAreaTreasureRadius(AreaID, Axis)
+    if not UGCGameSystem.IsServer() or not AreaID or AreaID <= 0 then return end
+    local Largest
+    for _,Item in ipairs(self.OriginalTreasures or {}) do
+        if Item and UE.IsValid(Item) and not Item.BagSlot and not Item.bStoredInBag and not Item.bStoringInBag then
+            local Spawn = Item.OriginalTreasureSpawnArea
+            if Spawn and UE.IsValid(Spawn) and Spawn.AreaID == AreaID then
+                local Radius = Item:GetPassageRadius(Axis)
+                if not Radius then return end
+                Largest = math.max(Largest or 0, Radius)
+            end
+        end
+    end
+    return Largest
+end
+
 --- 停止鉴定展示刷新。
 --- 执行端：双端可用
 function UGCGameState:StopAppraisalDisplay()

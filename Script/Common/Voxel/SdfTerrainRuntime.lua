@@ -1,4 +1,5 @@
 local Grid = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainGrid")
+local Passage = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainPassage")
 local Surface = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainSurface")
 local Mesh = UGCGameSystem.UGCRequire("Script.Common.Voxel.VoxelMineMesh")
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
@@ -139,6 +140,18 @@ function Runtime.Create(actor)
         digFaces=bRenderMeshes and Runtime.GetDigFaces(actor, grid),
         materials={}, bRenderMeshes=bRenderMeshes, textureTile=textureTile, schedule=Runtime.CreateSchedule(actor),
         brushRadiusMultiplier=brushRadiusMultiplier}
+    if bIsServer and actor.bEnablePassageCheck == true then
+        local passage = Passage.Create(grid,scale.X,actor,function() return Runtime.TimingNow(actor) end)
+        state.passage = passage
+        if passage and UGCGameSystem.IsDebug() == true then
+            passage.bDebug = actor.bDebugPassage == true
+            if actor.bMonitorPassage == true then
+                passage.monitor = PerformanceMonitor.New(actor,{bEnabled=true,module="SdfPassage",
+                    target=UGCObjectUtility.GetObjectName(actor), metrics={sample=true,regions=true,distance=true,
+                        links=true,paths=true,bind=true,sync=true}})
+            end
+        end
+    end
     if actor.bEnableSdfTiming ~= true or UGCGameSystem.IsDebug() ~= true then return state end
     state.timingOptions = {
         bHit=actor.bMonitorSdfHit ~= false,
@@ -1189,6 +1202,7 @@ function Runtime.ApplyGridEdit(state, operation, profile)
         counts.classChangedSamples = (counts.classChangedSamples or 0) + edit.classChangedSamples
     end
     if state.bIsServer then
+        if state.passage then Passage.Invalidate(state.passage,edit) end
         for _, chunk in ipairs(edit.chunks) do state.collisionDirty[chunk.key] = true end
         if profile and profile.bHit and operation.swing then
             local result = edit.changedSamples > 0 and "samples_changed"
@@ -2135,6 +2149,7 @@ end
 
 -- 保留原组件和保护区域，丢弃旧命中、预测和调度队列，只重交已改变的网格与碰撞。
 function Runtime.Reset(old)
+    Passage.Destroy(old.passage)
     Runtime.CancelCracks(old)
     Runtime.SetTimingEnabled(old, false)
     local state = Runtime.Create(old.actor)
@@ -2157,6 +2172,7 @@ end
 
 function Runtime.Destroy(state)
     if not state then return end
+    Passage.Destroy(state.passage)
     Runtime.CancelCracks(state)
     Runtime.SetTimingEnabled(state, false)
     for _, target in pairs(state.targets) do

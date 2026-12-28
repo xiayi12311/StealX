@@ -83,6 +83,7 @@ Script/Common/ue_struct_custom.lua
 Script/Common/UGCGameData.lua
 Script/Common/VectorHelper.lua
 Script/Common/Voxel/SdfTerrainGrid.lua
+Script/Common/Voxel/SdfTerrainPassage.lua
 Script/Common/Voxel/SdfTerrainQuery.lua
 Script/Common/Voxel/SdfTerrainRuntime.lua
 Script/Common/Voxel/SdfTerrainSurface.lua
