@@ -15,6 +15,7 @@ local UGCPlayerPawn = {
     RopeAnimState = 0, -- 0 脱离，1 悬停，2 升降，3 绳顶腾空上升（仅姿势）
 }
 local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
 local WorldGuideCompletion = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.WorldGuideCompletion")
 
@@ -194,7 +195,7 @@ function UGCPlayerPawn:ReceiveBeginPlay()
 
     UGCAttributeSystem.AddGameAttributeChangedDelegate(self, "UGCGeneralMoveSpeedScale", function()
         local Value = UGCAttributeSystem.GetGameAttributeValue(self, "UGCGeneralMoveSpeedScale") or 0
-        self.STCharacterMovement.MaxAcceleration = 8192 * Value
+        self.STCharacterMovement.MaxAcceleration = StealXConfig.RunningMachine.BaseAcceleration * Value
     end)
 end
 
@@ -331,9 +332,9 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
         self:EndShovelStagger()
     end
 
-    -- 跑步期间每帧校准，平时每 10 帧检查池复用或视角切换。
+    -- 跑步期间每帧校准，平时按配置的帧间隔检查池复用或视角切换。
     self.MoveOrientCheckTick = (self.MoveOrientCheckTick or 0) + 1
-    if self.RunningMachineYaw >= 0 or self.MoveOrientCheckTick >= 10 then
+    if self.RunningMachineYaw >= 0 or self.MoveOrientCheckTick >= StealXConfig.RunningMachine.OrientationCheckFrames then
         self.MoveOrientCheckTick = 0
         if UGCGameSystem.IsServer() and self.HeldMutationRow then
             local PC = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
@@ -469,7 +470,7 @@ function UGCPlayerPawn:OnRep_HeldMutationSerial()
         return
     end
     -- 水晶球模型原点在底部，中心高约 7 cm。
-    Model:K2_SetRelativeLocation(Vector.New(0, 0, -7), false, nil, true)
+    Model:K2_SetRelativeLocation(Vector.New(0, 0, StealXConfig.Mutation.StoneOffsetZ), false, nil, true)
     self.MutationStoneModel = Prop
 end
 
@@ -835,9 +836,9 @@ function UGCPlayerPawn:UpdateCarryAnim()
             Mesh:SetPlayRate(Rate)
         end
         local LastInput = self.CarryBlendInput
-        if LastInput == nil or math.abs(480 - LastInput.Y) >= 5 then
-            self.CarryBlendInput = {X = 0, Y = 480}
-            AnimInst:SetBlendSpaceInput(Vector.New(0, 480, 0))
+        if LastInput == nil or math.abs(StealXConfig.Treasure.CarryForwardSpeed - LastInput.Y) >= StealXConfig.Treasure.CarryBlendThreshold then
+            self.CarryBlendInput = {X = 0, Y = StealXConfig.Treasure.CarryForwardSpeed}
+            AnimInst:SetBlendSpaceInput(Vector.New(0, StealXConfig.Treasure.CarryForwardSpeed, 0))
         end
         return
     end
@@ -852,9 +853,10 @@ function UGCPlayerPawn:UpdateCarryAnim()
     local X = Vel.X * Right.X + Vel.Y * Right.Y + Vel.Z * Right.Z
     local Y = Vel.X * Forward.X + Vel.Y * Forward.Y + Vel.Z * Forward.Z
     local Last = self.CarryBlendInput
-    if Last ~= nil and math.abs(X - Last.X) < 5 and math.abs(Y - Last.Y) < 5 then return end
-    X = math.max(-360, math.min(360, X))
-    Y = math.max(-373, math.min(480, Y))
+    if Last ~= nil and math.abs(X - Last.X) < StealXConfig.Treasure.CarryBlendThreshold
+        and math.abs(Y - Last.Y) < StealXConfig.Treasure.CarryBlendThreshold then return end
+    X = math.max(-StealXConfig.Treasure.CarrySideSpeed, math.min(StealXConfig.Treasure.CarrySideSpeed, X))
+    Y = math.max(-StealXConfig.Treasure.CarryBackSpeed, math.min(StealXConfig.Treasure.CarryForwardSpeed, Y))
     self.CarryBlendInput = {X = X, Y = Y}
     AnimInst:SetBlendSpaceInput(Vector.New(X, Y, 0))
 end

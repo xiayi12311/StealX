@@ -41,6 +41,7 @@
 ---@field WrapBox_Treasure UWrapBox
 --Edit Below--
 local BPWidget_TreasureBag = { MenuName = "TreasureBag", OtherMenuName = "Shop" }
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local TreasureTablePath = GameData.TreasureTablePath
 local ItemClassPath = "Asset/UI/BPWidget_TreasureBagItem.BPWidget_TreasureBagItem_C"
@@ -287,7 +288,7 @@ function BPWidget_TreasureBag:ShowTreasure(bForceRefresh)
     local Pending = self.PendingTreasure
     local Now = UGCGameSystem.GetTimeSeconds(PC)
     if not bForceRefresh then
-        if Pending and Now - Pending.LastProgress < 3 then return end
+        if Pending and Now - Pending.LastProgress < StealXConfig.Treasure.PageTimeout then return end
         if not Pending and not bSwitching then return end
     end
     PC.TreasureBagView = self

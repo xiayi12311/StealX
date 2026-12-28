@@ -5,6 +5,7 @@
 ---@field TextBlock_Name UTextBlock
 --Edit Below--
 local BPWidget_TreasureAtlasItem = {}
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 
 function BPWidget_TreasureAtlasItem:Construct()
@@ -36,9 +37,9 @@ function BPWidget_TreasureAtlasItem:SetTreasure(ID, Row, bUnlocked, Atlas)
     self.Image_Icon:SetBrushFromTexture(Icon, false)
     -- 黑色消除原图 RGB，保留透明轮廓，与中性底色混合得到灰色剪影。
     if not bUnlocked then
-        self.Image_Base:SetColorAndOpacity({R=0.28, G=0.28, B=0.28, A=1})
+        self.Image_Base:SetColorAndOpacity(StealXConfig.Treasure.AtlasLockedBase)
     end
-    self.Image_Icon:SetColorAndOpacity(bUnlocked and {R=1, G=1, B=1, A=1} or {R=0, G=0, B=0, A=0.72})
+    self.Image_Icon:SetColorAndOpacity(bUnlocked and StealXConfig.Treasure.AtlasUnlockedIcon or StealXConfig.Treasure.AtlasLockedIcon)
     self.Image_Icon:SetVisibility(ESlateVisibility.HitTestInvisible)
 end
 

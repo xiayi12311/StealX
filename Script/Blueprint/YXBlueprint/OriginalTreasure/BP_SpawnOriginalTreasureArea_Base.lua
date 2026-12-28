@@ -4,6 +4,7 @@
 ---@field AreaID int32
 --Edit Below--
 local BP_SpawnOriginalTreasureArea_Base = {}
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 
 -- 原始宝物生成点位：按点位 AreaID 在宝物表里筛出同 AreaID 的行，按 DropWeight 加权随机抽取一种原始宝物，
@@ -20,7 +21,7 @@ BP_SpawnOriginalTreasureArea_Base.OriginalTreasureClassPath = 'Asset/Blueprint/Y
 
 -- 生成位置相对点位原点的 Z 偏移：点位贴地摆放时保持 0；
 -- 原始宝物模型原点不在底部（会陷地或悬空）时微调此值
-BP_SpawnOriginalTreasureArea_Base.SpawnOffsetZ = 0
+BP_SpawnOriginalTreasureArea_Base.SpawnOffsetZ = StealXConfig.OriginalTreasure.SpawnOffsetZ
 
 --- 原始宝物蓝图类（缓存一次，避免每次生成都 LoadClass）
 --- 执行端：双端可用

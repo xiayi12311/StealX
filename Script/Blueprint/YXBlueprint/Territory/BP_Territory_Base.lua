@@ -8,6 +8,7 @@
 ---@field RunningMachine BP_RunningMachine_Base_C
 --Edit Below--
 local BP_Territory_Base = {}
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 
 -- 领地 Actor（场景中预摆放）：代表一块可被某个玩家认领的领地。
 -- 归属（OwnerKey：0 = 未认领，其余为玩家 Key）通过属性同步给客户端；
@@ -29,6 +30,9 @@ function BP_Territory_Base:ReceiveBeginPlay()
 end
 
 function BP_Territory_Base:ReceiveEndPlay()
+    self.DisplayTableList = nil
+    self.DisplayTableSet = nil
+    self.TerritoryBounds = nil
     BP_Territory_Base.SuperClass.ReceiveEndPlay(self)
 end
 
@@ -60,27 +64,48 @@ function BP_Territory_Base:IsOwnedByKey(PlayerKey)
     return Owner ~= 0 and Owner == tonumber(PlayerKey)
 end
 
--- 展台归属只认本基地 DisplayTables 中的实例。不同基地可复用同一套 TableID。
-function BP_Territory_Base:GetConfiguredDisplayTables()
-    local List = {}
+-- 预摆展台按实例建立索引。引用未到齐时仅返回当前可用项，下次查询重试。
+function BP_Territory_Base:RefreshDisplayTables()
+    local List, Set = {}, {}
     local Tables = self.DisplayTables
-    if not Tables then return List end
-    for I = 1, Tables:Num() do
+    local Count = Tables and Tables:Num() or 0
+    for I = 1, Count do
         local Stand = Tables:Get(I)
-        if UE.IsValid(Stand) then List[#List + 1] = Stand end
+        if UE.IsValid(Stand) then
+            List[#List + 1] = Stand
+            Set[Stand] = true
+        end
     end
-    return List
+    self.DisplayTableList = List
+    self.DisplayTableSet = Count > 0 and #List == Count and Set or nil
+    return List, Set
+end
+
+-- 返回只读共享列表，避免每轮交互重新读取蓝图数组和分配 Lua 表。
+function BP_Territory_Base:GetConfiguredDisplayTables()
+    if not self.DisplayTableSet then
+        self:RefreshDisplayTables()
+    else
+        for _, Stand in ipairs(self.DisplayTableList) do
+            if not UE.IsValid(Stand) then
+                self:RefreshDisplayTables()
+                break
+            end
+        end
+    end
+    return self.DisplayTableList
 end
 
 function BP_Territory_Base:HasDisplayTable(Stand)
-    for _, Candidate in ipairs(self:GetConfiguredDisplayTables()) do
-        if Candidate == Stand then return true end
-    end
-    return false
+    if not UE.IsValid(Stand) then return false end
+    if self.DisplayTableSet then return self.DisplayTableSet[Stand] == true end
+    local _, Set = self:RefreshDisplayTables()
+    return Set[Stand] == true
 end
 
 -- 归属同步回调（客户端）
 function BP_Territory_Base:OnRep_OwnerKey()
+    if UGCGameSystem.IsServer() then return end
     ugcprint("[BP_Territory_Base] OnRep_OwnerKey " .. tostring(self.OwnerKey))
 end
 
@@ -90,7 +115,8 @@ function BP_Territory_Base:ClaimByKey(PlayerKey)
         return false
     end
 
-    if PlayerKey == nil then
+    PlayerKey = tonumber(PlayerKey)
+    if not PlayerKey or PlayerKey <= 0 or PlayerKey % 1 ~= 0 then
         return false
     end
 
@@ -98,7 +124,10 @@ function BP_Territory_Base:ClaimByKey(PlayerKey)
         return false
     end
 
-    self.OwnerKey = tonumber(PlayerKey)
+    self.OwnerKey = PlayerKey
+    if UE.IsValid(self.RunningMachine) then
+        self.RunningMachine.MachineOwnerKey = self.OwnerKey
+    end
     ugcprint("[BP_Territory_Base] 领地被认领 OwnerKey=" .. tostring(self.OwnerKey))
 
     return true
@@ -111,6 +140,11 @@ function BP_Territory_Base:Release()
     end
 
     self.OwnerKey = 0
+    if UE.IsValid(self.RunningMachine) then
+        self.RunningMachine:SetBeltRunning(false)
+        self.RunningMachine:SetMachineLevel(StealXConfig.RunningMachine.InitialLevel)
+        self.RunningMachine.MachineOwnerKey = 0
+    end
 end
 
 -- ⭐ 范围判定 ⭐
@@ -118,18 +152,16 @@ end
 -- 判定用盒子的「水平投影（X/Y 足迹）」：以盒子的世界位置为中心，半尺寸 = BoxExtent × 盒子缩放；
 -- Z 高度不参与判定（领地视为地面区域，原始宝物落在脚下、玩家原点在胶囊中心都能稳定判定）；
 -- 不处理盒子的旋转（领地按世界轴对齐）。不处理 Z 也能避免把盒子压扁（Z 缩放为 0）时判定失效。
-function BP_Territory_Base:IsPointInside(Location)
-    if Location == nil or Location.X == nil then
-        return false
-    end
-
+-- 预摆领地首次查询时计算。运行时调整位置、缩放或尺寸后需主动刷新。
+function BP_Territory_Base:RefreshTerritoryBounds()
+    self.TerritoryBounds = nil
     local Box = self.Box
-    if Box == nil then
+    if not UE.IsValid(Box) then
         return false
     end
 
     local BoxExtent = Box.BoxExtent
-    if BoxExtent == nil or BoxExtent.X == nil then
+    if BoxExtent == nil or BoxExtent.X == nil or BoxExtent.Y == nil then
         return false
     end
 
@@ -139,7 +171,7 @@ function BP_Territory_Base:IsPointInside(Location)
     end
 
     local BoxLoc, _, BoxScale = UGCMathUtility.BreakTransform(BoxTransform)
-    if BoxLoc == nil or BoxLoc.X == nil then
+    if BoxLoc == nil or BoxLoc.X == nil or BoxLoc.Y == nil then
         return false
     end
 
@@ -152,10 +184,19 @@ function BP_Territory_Base:IsPointInside(Location)
 
     local HalfX = math.abs(BoxExtent.X) * SX
     local HalfY = math.abs(BoxExtent.Y) * SY
-    local DX = math.abs(Location.X - BoxLoc.X)
-    local DY = math.abs(Location.Y - BoxLoc.Y)
+    self.TerritoryBounds = {
+        MinX = BoxLoc.X - HalfX, MaxX = BoxLoc.X + HalfX,
+        MinY = BoxLoc.Y - HalfY, MaxY = BoxLoc.Y + HalfY,
+    }
+    return self.TerritoryBounds
+end
 
-    return DX <= HalfX and DY <= HalfY
+function BP_Territory_Base:IsPointInside(Location)
+    if not Location or Location.X == nil or Location.Y == nil then return false end
+    local Bounds = self.TerritoryBounds or self:RefreshTerritoryBounds()
+    if not Bounds then return false end
+    return Location.X >= Bounds.MinX and Location.X <= Bounds.MaxX
+        and Location.Y >= Bounds.MinY and Location.Y <= Bounds.MaxY
 end
 
 -- [Editor Generated Lua] function define Begin:
@@ -168,17 +209,7 @@ function BP_Territory_Base:LuaInit()
 	-- [Editor Generated Lua] BindingProperty End;
 	
 	-- [Editor Generated Lua] BindingEvent Begin:
-	self.Box.OnComponentBeginOverlap:Add(self.Box_OnComponentBeginOverlap, self);
-	self.Box.OnComponentEndOverlap:Add(self.Box_OnComponentEndOverlap, self);
 	-- [Editor Generated Lua] BindingEvent End;
-end
-
-function BP_Territory_Base:Box_OnComponentBeginOverlap(OverlappedComponent, OtherActor, OtherComp, OtherBodyIndex, bFromSweep, SweepResult)
-	return nil;
-end
-
-function BP_Territory_Base:Box_OnComponentEndOverlap(OverlappedComponent, OtherActor, OtherComp, OtherBodyIndex)
-	return nil;
 end
 
 -- [Editor Generated Lua] function define End;

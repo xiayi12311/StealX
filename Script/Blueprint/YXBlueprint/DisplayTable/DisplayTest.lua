@@ -5,27 +5,38 @@
 --Edit Below--
 ---@type DisplayTest_C
 local DisplayTest = {}
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 
 -- 摆放点相对「台面顶部」的额外高度（cm）：宝物陷进台面填正数、悬空填负数
-DisplayTest.DisplayOffsetZ = 0
+DisplayTest.DisplayOffsetZ = StealXConfig.Territory.TestDisplayOffsetZ
 
---[[
 function DisplayTest:ReceiveBeginPlay()
     DisplayTest.SuperClass.ReceiveBeginPlay(self)
+    self:TryRegisterStand()
 end
---]]
 
---[[
-function DisplayTest:ReceiveTick(DeltaTime)
-    DisplayTest.SuperClass.ReceiveTick(self, DeltaTime)
+function DisplayTest:TryRegisterStand()
+    local State = UGCGameSystem.GetGameState()
+    if UE.IsValid(State) and State.RegisterDisplayTable then
+        State:RegisterDisplayTable(self)
+        return
+    end
+    self.StandRetry = UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.RegistryRetry, function()
+        if not UE.IsValid(self) or not self.StandRetry then return end
+        self.StandRetry = nil
+        self:TryRegisterStand()
+    end, false)
 end
---]]
 
---[[
 function DisplayTest:ReceiveEndPlay()
-    DisplayTest.SuperClass.ReceiveEndPlay(self) 
+    if self.StandRetry then
+        UGCTimerUtility.RemoveLuaTimer(self.StandRetry)
+        self.StandRetry = nil
+    end
+    if UE.IsValid(self.DisplayRegistry) then self.DisplayRegistry:UnregisterDisplayTable(self) end
+    self.DisplayBounds = nil
+    DisplayTest.SuperClass.ReceiveEndPlay(self)
 end
---]]
 
 --[[
 function DisplayTest:GetReplicatedProperties()

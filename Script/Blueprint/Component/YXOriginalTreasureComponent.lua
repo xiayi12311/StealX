@@ -1,6 +1,7 @@
 ---@class YXOriginalTreasureComponent_C:ActorComponent
 --Edit Below--
 local YXOriginalTreasureComponent = {}
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 
 -- 宝物鉴定系统组件（挂在 PlayerController 上）：负责拾取/放下/触发鉴定/完成鉴定/鉴定展演。
 -- 鉴定展演（完成鉴定的相机演出）是纯客户端表现：点按钮 → 相机移到原始宝物的 +Y 前方看向原始宝物 →
@@ -13,21 +14,18 @@ local YXOriginalTreasureComponent = {}
 local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
 
 -- 可调参数
-YXOriginalTreasureComponent.PickRange = 300          -- 拾取距离（以玩家为圆心）
-
--- 原始宝物列表缓存有效期（秒）：交互 UI 与描边都会高频查询，合并成一次全场景检索
-YXOriginalTreasureComponent.OriginalTreasureListCacheInterval = 0.2
+YXOriginalTreasureComponent.PickRange = StealXConfig.OriginalTreasure.PickRange          -- 拾取距离（以玩家为圆心）
 
 -- 同一玩家两次原始宝物操作的最小间隔（秒）：C2S 均可被客户端刷，服务端按此节流
-YXOriginalTreasureComponent.ActionInterval = 0.2
+YXOriginalTreasureComponent.ActionInterval = StealXConfig.OriginalTreasure.ActionInterval
 
 -- 原始宝物蓝图类路径（运行时用于查找场景中的原始宝物；改原始宝物蓝图位置时同步改这里）
 YXOriginalTreasureComponent.OriginalTreasureClassPath = 'Asset/Blueprint/YXBlueprint/OriginalTreasure/BP_OriginalTreasure_Base.BP_OriginalTreasure_Base_C'
 
 -- 最近可拾取原始宝物的白色描边（仅客户端）
-YXOriginalTreasureComponent.OutlineThickness = 3                          -- 描边粗细
-YXOriginalTreasureComponent.OutlineColor = {A = 1, B = 1, G = 1, R = 1}   -- 白色
-YXOriginalTreasureComponent.OutlineInterval = 0.2                         -- 检索最近原始宝物的间隔（秒）
+YXOriginalTreasureComponent.OutlineThickness = StealXConfig.OriginalTreasure.OutlineThickness                          -- 描边粗细
+YXOriginalTreasureComponent.OutlineColor = StealXConfig.OriginalTreasure.OutlineColor   -- 白色
+YXOriginalTreasureComponent.OutlineInterval = StealXConfig.OriginalTreasure.OutlineInterval                         -- 检索最近原始宝物的间隔（秒）
 
 --- 引擎回调：客户端初始化描边状态并启动「最近可拾取原始宝物」的描边刷新定时器
 --- 执行端：双端可用（描边定时器仅在客户端创建）
@@ -61,7 +59,6 @@ function YXOriginalTreasureComponent:ReceiveEndPlay()
     self.PendingShowcaseOriginalTreasure = nil
     self.PendingShowcaseUntil = nil
     self.OriginalTreasureTargets = nil
-    self.OriginalTreasureListCache = nil
     self:CleanupOutline()
     self:ClearOutline()
     YXOriginalTreasureComponent.SuperClass.ReceiveEndPlay(self)
@@ -207,7 +204,7 @@ function YXOriginalTreasureComponent:PassActionInterval(bReturn)
     -- 刚抱起就点击收回也应生效，连续收回请求仍单独限频。
     local TimeField = bReturn and "LastBagReturnTime" or "LastActionTime"
     local Last = tonumber(self[TimeField])
-    if Last ~= nil and Now - Last < (tonumber(self.ActionInterval) or 0.2) then
+    if Last ~= nil and Now - Last < (tonumber(self.ActionInterval) or StealXConfig.OriginalTreasure.ActionInterval) then
         return false
     end
 
@@ -231,39 +228,26 @@ function YXOriginalTreasureComponent:GetOriginalTreasureClass()
     return self.OriginalTreasureClass
 end
 
---- 直接向场景查询所有原始宝物 Actor（不再依赖原始宝物主动注册到 GameState）
---- 带短缓存：交互 UI(0.1s) 与描边(0.2s) 高频调用，合并成一次全场景检索
---- 执行端：双端可用
----@return table|nil 原始宝物 Actor 列表，类加载失败返回 nil
+--- 只读本局已注册列表，生成和销毁直接更新，无需等待短缓存过期。
 function YXOriginalTreasureComponent:GetOriginalTreasureList()
-    local Now = UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())
-    if Now ~= nil and self.OriginalTreasureListCache ~= nil
-        and (Now - (tonumber(self.OriginalTreasureListCacheTime) or -1000)) < (tonumber(self.OriginalTreasureListCacheInterval) or 0.2) then
-        return self.OriginalTreasureListCache
-    end
-
-    local OriginalTreasureClass = self:GetOriginalTreasureClass()
-    if OriginalTreasureClass == nil then
-        return nil
-    end
-
-    local OriginalTreasureList = UGCActorComponentUtility.GetAllActorsOfClass(UGCGameSystem.GetGameState(), OriginalTreasureClass)
-    self.OriginalTreasureListCache = OriginalTreasureList
-    self.OriginalTreasureListCacheTime = Now
-    return OriginalTreasureList
+    local State = UGCGameSystem.GetGameState()
+    if UE.IsValid(State) then return State.OriginalTreasures end
 end
 
 --- 客户端同帧共享按钮、长按和描边结果。服务端每次操作重新判定，只计算所需类别的距离。
 function YXOriginalTreasureComponent:GetOriginalTreasureTargets(Kind)
     local bServer = UGCGameSystem.IsServer()
+    local State = UGCGameSystem.GetGameState()
+    if not UE.IsValid(State) then return {} end
     local Pawn = self:GetOwnerPawn()
     local Serial = UE.IsValid(Pawn) and Pawn.HeldMutationSerial or 0
     local Now
     if not bServer then
         Kind = nil
-        Now = UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())
+        Now = UGCGameSystem.GetTimeSeconds(State)
         local Cached = self.OriginalTreasureTargets
         if Now and Cached and Cached.Time == Now and Cached.MutationSerial == Serial
+            and Cached.Revision == State.TreasureRevision
             and (not Cached.Active or UE.IsValid(Cached.Active))
             and (not Cached.Held or UE.IsValid(Cached.Held))
             and (not Cached.Free or UE.IsValid(Cached.Free))
@@ -274,18 +258,18 @@ function YXOriginalTreasureComponent:GetOriginalTreasureTargets(Kind)
         end
     end
 
-    local Targets = { Time = Now, MutationSerial = Serial }
+    local Targets = { Time = Now, MutationSerial = Serial, Revision = State.TreasureRevision }
     local MyKey = self:GetOwnerPlayerKey()
     if not MyKey and UE.IsValid(Pawn) then
         MyKey = UGCGameSystem.GetPlayerKeyByPlayerPawn(Pawn)
     end
     local Origin = Pawn and UGCActorComponentUtility.GetActorLocation(Pawn)
     local bCheckMutation = (not Kind or Kind == "Mutate") and Serial > 0
-    local Range = tonumber(self.PickRange) or 300
+    local Range = tonumber(self.PickRange) or StealXConfig.OriginalTreasure.PickRange
     local RangeSquared = Range * Range
     local Distances = {}
     local bCheckHeld = not Kind or Kind == "Free"
-    for _, OriginalTreasure in ipairs(self:GetOriginalTreasureList() or {}) do
+    for _, OriginalTreasure in ipairs(State.OriginalTreasures or {}) do
         if UGCObjectUtility.IsObjectValid(OriginalTreasure) then
             if bCheckHeld and not Targets.Held and MyKey and MyKey > 0 and OriginalTreasure:IsHeldByKey(MyKey) then
                 Targets.Held = OriginalTreasure
@@ -530,7 +514,6 @@ function YXOriginalTreasureComponent:CarryBagTreasure(PC, Position, Entry, bRetu
         return "抱起失败，物品仍在背包中"
     end
     PC.HeldOriginalTreasureSlot = Position
-    self.OriginalTreasureListCache = nil
 end
 
 -- ⭐ 拾取（仅服务端）：拾取附近最近的、未被持有的原始宝物 ⭐
@@ -832,7 +815,7 @@ end
 --   2) 原始宝物进入 Showcase 状态（宝物已出、原始宝物已隐藏）后显示「收入背包」
 
 -- 「演出中」抑制窗口（秒）：点完完成鉴定后这么久内不再显示「完成鉴定」
-YXOriginalTreasureComponent.ShowcaseSuppressTime = 5
+YXOriginalTreasureComponent.ShowcaseSuppressTime = StealXConfig.OriginalTreasure.ShowcaseSuppressTime
 
 function YXOriginalTreasureComponent:StartHatchShowcase()
     if UGCGameSystem.IsServer() then return end
@@ -843,7 +826,7 @@ function YXOriginalTreasureComponent:StartHatchShowcase()
 
     self.PendingShowcaseOriginalTreasure = OriginalTreasure
     local Now = tonumber(UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())) or 0
-    self.PendingShowcaseUntil = Now + (tonumber(self.ShowcaseSuppressTime) or 5)
+    self.PendingShowcaseUntil = Now + (tonumber(self.ShowcaseSuppressTime) or StealXConfig.OriginalTreasure.ShowcaseSuppressTime)
 end
 
 --- 是否仍在「已点完成鉴定、宝物还没出」的抑制窗口内
@@ -912,7 +895,7 @@ function YXOriginalTreasureComponent:TryEndHatchShowcase()
         local Pawn = self:GetOwnerPawn()
         local Origin = UE.IsValid(Pawn) and UGCActorComponentUtility.GetActorLocation(Pawn)
         local Loc = UGCActorComponentUtility.GetActorLocation(OriginalTreasure)
-        local Range = tonumber(self.PickRange) or 300
+        local Range = tonumber(self.PickRange) or StealXConfig.OriginalTreasure.PickRange
         if not Origin or not Loc or (Origin.X - Loc.X)^2 + (Origin.Y - Loc.Y)^2 + (Origin.Z - Loc.Z)^2 > Range * Range then
             self:InterruptShowcase()
             ugcprint("[YXOriginalTreasureComponent] 玩家已离开展演范围，恢复操作并保留宝物")

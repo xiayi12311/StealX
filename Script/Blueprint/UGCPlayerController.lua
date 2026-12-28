@@ -8,6 +8,7 @@
 ---@field YXRunningMachineComponent YXRunningMachineComponent_C
 --Edit Below--
 local UGCPlayerController = {}
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 UGCPlayerController.QuickBarSnapshot = ""
 UGCPlayerController.HeldOriginalTreasureSlot = 0
 -- 成品背包按页读取，快捷收回只需同步本人手持的这一格。
@@ -490,7 +491,7 @@ function UGCPlayerController:C2S_CarryOriginalTreasure(Position, TypeID, Scale, 
 end
 
 -- 成品只在打开「宝物」页签时按页读取，不把完整背包加入初始属性同步。
-local TreasurePageSize = 20
+local TreasurePageSize = StealXConfig.Treasure.PageSize
 
 function UGCPlayerController:GetTreasureBagState()
     if not UGCGameSystem.IsServer() then return end
@@ -535,7 +536,7 @@ function UGCPlayerController:UseMutationStone(ItemID)
         self:InterruptShovelSwing(Pawn)
         UGCWeaponManagerSystem.SwitchWeaponBySlot(Pawn, ESurviveWeaponPropSlot.SWPS_None, false)
     end
-    Pawn.MutationHolsterUntil = UGCGameSystem.GetTimeSeconds(Pawn) + 1
+    Pawn.MutationHolsterUntil = UGCGameSystem.GetTimeSeconds(Pawn) + StealXConfig.Mutation.HolsterGraceTime
     Pawn.HeldMutationRow = Row
     self:AdvanceMutationSerial(Pawn)
     self:ReportMutation(string.format("已手持%s变异石，靠近已开始鉴定的宝物，在点击完成鉴定前可变异。成功率%.0f%%，成败均消耗一枚", Row.MutationName, Row.Probability * 100))
@@ -929,7 +930,7 @@ function UGCPlayerController:GrantGMTreasure(InData, bOriginal)
     if InData[2] ~= nil then
         Hidden, TraitMask = GameData.DecodeTreasureVariant(Variant)
         if Hidden == nil then
-            return Report("Variant 无效，请填写最多 3 个不同词条的 Key 之和，隐藏款再加 1")
+            return Report("Variant 无效，请填写最多 " .. tostring(StealXConfig.Treasure.TraitLimit) .. " 个不同词条的 Key 之和，隐藏款再加 1")
         end
         if Hidden == 1 and not GameData.HasHiddenTreasure(Config) then
             return Report("该宝物未配置隐藏款，请使用偶数 Variant")

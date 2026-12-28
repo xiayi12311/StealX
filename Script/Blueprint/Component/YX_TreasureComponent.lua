@@ -5,30 +5,15 @@ local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 
 -- 宝物蓝图类路径（改宝物蓝图位置时同步改这里）
 YX_TreasureComponent.TreasureClassPath = 'Asset/Blueprint/YXBlueprint/Treasure/BP_Treasure_Base.BP_Treasure_Base_C'
-YX_TreasureComponent.TreasureCacheInterval = 0.2
-
---- 取场景内全部宝物（带 0.2s 缓存：交互 UI 每 0.1s 查一次）
---- 执行端：双端可用
----@return table|nil 宝物列表
+-- 兼容需要全量快照的调用，常规交互直接查询手持索引。
 function YX_TreasureComponent:GetTreasureList()
-    local Now = UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())
-    if Now ~= nil and self.TreasureListCache ~= nil
-        and (Now - (tonumber(self.TreasureListCacheTime) or -1000)) < (tonumber(self.TreasureCacheInterval) or 0.2) then
-        return self.TreasureListCache
+    local State = UGCGameSystem.GetGameState()
+    local List = {}
+    if UE.IsValid(State) and State.FinishedTreasures then
+        for Actor in pairs(State.FinishedTreasures) do
+            if UE.IsValid(Actor) then List[#List + 1] = Actor end
+        end
     end
-
-    local Class = self.TreasureClass
-    if not Class then
-        Class = UGCObjectUtility.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(self.TreasureClassPath))
-        self.TreasureClass = Class
-    end
-    if Class == nil then
-        return nil
-    end
-
-    local List = UGCActorComponentUtility.GetAllActorsOfClass(UGCGameSystem.GetGameState(), Class)
-    self.TreasureListCache = List
-    self.TreasureListCacheTime = Now
     return List
 end
 
@@ -112,12 +97,10 @@ end
 
 function YX_TreasureComponent:ReturnHeldOnDeath(Pawn)
     if not UGCGameSystem.IsServer() then return end
-    self.TreasureListCache = nil
     local Actor = self:FindMyHeldTreasure()
     if UE.IsValid(Actor) and Actor.ArchiveEntry and Actor.CarryPawn == Pawn
         and Actor.ArchiveState == UGCGameSystem.GetPlayerStateByPlayerController(self:GetOwner()) then
         UGCActorComponentUtility.DestroyActor(Actor)
-        self.TreasureListCache = nil
     end
 end
 
@@ -137,11 +120,9 @@ function YX_TreasureComponent:CarryBagTreasure(State, Item, bReturn)
     if bReturn then
         if not bHeld or Item.Actor.CarryPawn ~= Pawn then return "该宝物不在手中" end
         UGCActorComponentUtility.DestroyActor(Item.Actor)
-        self.TreasureListCache = nil
         return
     end
     if bHeld then return "宝物已在手中" end
-    self.TreasureListCache = nil
     local Held = self:FindMyHeldTreasure()
     if Originals:FindMyHeldOriginalTreasure() or (not Held and Pawn:NeedsCarryPose())
         or (Held and (Held.ArchiveState ~= State or Held.CarryPawn ~= Pawn)) then
@@ -156,7 +137,6 @@ function YX_TreasureComponent:CarryBagTreasure(State, Item, bReturn)
     Item.Actor = Actor
     Originals:TrackAppraisalActor(Actor)
     if Held then UGCActorComponentUtility.DestroyActor(Held) end
-    self.TreasureListCache = nil
 end
 
 --- 本玩家正抱着的宝物
@@ -169,17 +149,15 @@ function YX_TreasureComponent:FindMyHeldTreasure()
         return nil
     end
 
-    local List = self:GetTreasureList()
-    if List == nil then
-        return nil
+    local State = UGCGameSystem.GetGameState()
+    if not UE.IsValid(State) or not State.HeldTreasures then return nil end
+    local Held = State.HeldTreasures[MyKey]
+    if not Held then return nil end
+    -- 正常只有一件。换抱的同步窗口中优先返回最新的有效实例。
+    for I = #Held, 1, -1 do
+        local Treasure = Held[I]
+        if UE.IsValid(Treasure) and Treasure:IsHeldByKey(MyKey) then return Treasure end
     end
-
-    for _, Treasure in ipairs(List) do
-        if UGCObjectUtility.IsObjectValid(Treasure) and Treasure:IsHeldByKey(MyKey) then
-            return Treasure
-        end
-    end
-
     return nil
 end
 

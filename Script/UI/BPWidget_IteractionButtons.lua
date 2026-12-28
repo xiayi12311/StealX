@@ -19,6 +19,7 @@
 ---@field WidgetSwitcher_PickDrop UWidgetSwitcher
 --Edit Below--
 local BPWidget_IteractionButtons = { bInitDoOnce = false }
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 -- 交互按钮 UI：控制原始宝物的拾取、放下、鉴定与完成鉴定
 --   WidgetSwitcher_PickDrop：index 0 = 偷取(pick)，index 1 = 放下(drop)，index 2 = 鉴定(incubate)，
 --                            index 3 = 完成鉴定(finish hatch)，index 4 = 收入背包(put in)，
@@ -31,9 +32,9 @@ local BPWidget_IteractionButtons = { bInitDoOnce = false }
 --   背包手持物在领地外不可放下，野外手持物进入大厅自动入包；
 --   未持有且附近有可拾取的原始宝物 → 显示 偷取；都没有 → 折叠
 -- 交互状态刷新间隔（秒）
-BPWidget_IteractionButtons.RefreshInterval = 0.1
+BPWidget_IteractionButtons.RefreshInterval = StealXConfig.Treasure.RefreshInterval
 -- 长按进度刷新间隔（秒）
-BPWidget_IteractionButtons.ProgressInterval = 0.05
+BPWidget_IteractionButtons.ProgressInterval = StealXConfig.Treasure.ProgressInterval
 function BPWidget_IteractionButtons:Construct()
 	if UGCGameSystem.IsServer() then return end
 	self:LuaInit()

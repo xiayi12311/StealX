@@ -1,4 +1,5 @@
 UGCGameData = {}
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local RunningMachinesByLevel = {}
 
 -- ID 是行编号，训练收益和外观统一按 Level 取同一行。
@@ -14,14 +15,14 @@ function UGCGameData.GetRunningMachineConfig(Level)
             end
         end
     end
-    return RunningMachinesByLevel[Level or 1]
+    return RunningMachinesByLevel[Level or StealXConfig.RunningMachine.InitialLevel]
 end
 
 -- 同一份宝物表同时供生成点按区域抽取、原始宝物按类型读取。只缓存成功加载的配置。
 local TreasureIndexes = {}
 
 -- 鉴定进度按常速秒计。只折算当前夜晚剩余的时间，天亮后自动按常速推进。
-local NightAppraisalRate = 30
+local NightAppraisalRate = StealXConfig.OriginalTreasure.NightAppraisalRate
 
 function UGCGameData.AppraisalDuration(Work, NightSeconds)
     local FastSeconds = math.min(Work / NightAppraisalRate, NightSeconds)
@@ -50,7 +51,7 @@ UGCGameData.SpinTraitID = 4
 UGCGameData.MaterialTransitionTablePath = "Asset/Data/Table/YX_MaterialTransitionTable.YX_MaterialTransitionTable"
 
 local TraitOrder = {}
-local TraitLimit = 3
+local TraitLimit = StealXConfig.Treasure.TraitLimit
 local TraitSets = { [0] = { Prefix = "", Ratio = 1, Rows = {} } }
 
 -- MaterialID 用于配表和 GM，Key 写入存档，不能随表的行顺序变化。
@@ -170,7 +171,7 @@ end
 local MutationTablePath = "Asset/Data/Table/YX_MutationTable.YX_MutationTable"
 local MutationIndex
 local MutationSets = { [0] = { Rows = {}, Prefix = "", Ratio = 1 } }
-local MutationLimit = 3
+local MutationLimit = StealXConfig.Treasure.MutationLimit
 
 function UGCGameData.GetMutationIndex()
     if MutationIndex then return MutationIndex end
@@ -226,7 +227,7 @@ function UGCGameData.NextMutationMask(Mask, Row)
     local Current = UGCGameData.GetMutations(Mask)
     if not Current or not Row then return nil, "变异数据无效" end
     if math.floor(Mask / Row.Key) % 2 == 1 then return nil, "已拥有该变异" end
-    if #Current.Rows >= MutationLimit then return nil, "最多拥有三个后天变异" end
+    if #Current.Rows >= MutationLimit then return nil, "最多拥有" .. tostring(MutationLimit) .. "个后天变异" end
     return Mask + Row.Key
 end
 
@@ -240,7 +241,9 @@ function UGCGameData.TreasureIncome(Config, Scale, Mask, MutationMask)
     local Set = UGCGameData.GetTreasureTraits(Mask)
     local Mutations = UGCGameData.GetMutations(MutationMask)
     if not Set or not Mutations then return 0 end
-    local Size = Scale <= 5 and Scale ^ 1.85 or 19.6379 * (Scale / 5) ^ 1.2
+    local Rates = StealXConfig.Treasure
+    local Size = Scale <= Rates.IncomeSizeBreak and Scale ^ Rates.IncomeSizeExponent
+        or Rates.LargeIncomeBase * (Scale / Rates.IncomeSizeBreak) ^ Rates.LargeIncomeExponent
     return math.ceil((tonumber(Config.CoinsPerSecond) or 0) * Size * Set.Ratio * Mutations.Ratio)
 end
 
@@ -265,8 +268,8 @@ local TreasureAssets = {}
 UGCGameData.TreasureTablePath = "Asset/Data/Table/YX_TreasureTable.YX_TreasureTable"
 UGCGameData.TreasureSizeTablePath = "Asset/Data/Table/YX_TreasureSizeTable.YX_TreasureSizeTable"
 -- 两个背包各自的格子数，服务端入包校验和客户端预创建统一读取。
-UGCGameData.TreasureBagCapacity = 250
-UGCGameData.OriginalTreasureBagCapacity = 115
+UGCGameData.TreasureBagCapacity = StealXConfig.Treasure.TreasureBagCapacity
+UGCGameData.OriginalTreasureBagCapacity = StealXConfig.Treasure.OriginalTreasureBagCapacity
 
 -- 兼容编辑器复制引用、完整路径及工程相对路径。
 function UGCGameData.TreasureAssetPath(Path)
@@ -375,9 +378,10 @@ local AreaIndex
 UGCGameData.AreaTablePath = "Asset/Data/Table/YX_AreaTable.YX_AreaTable"
 
 -- 负重曲线统一用比例，策划表的百分数只在建立索引时换算一次。
-local MinSlow, DefaultMaxSlow = 0.04, 0.33
-local SmallSize, BendSize, MaxSize = 1, 6, 20
-local BendProgress, SlowExponent = 0.7, 1.2
+local LoadCurve = StealXConfig.OriginalTreasure
+local MinSlow, DefaultMaxSlow = LoadCurve.MinSlow, LoadCurve.DefaultMaxSlow
+local SmallSize, BendSize, MaxSize = LoadCurve.SmallSize, LoadCurve.BendSize, LoadCurve.MaxSize
+local BendProgress, SlowExponent = LoadCurve.BendProgress, LoadCurve.SlowExponent
 local LogSpan = math.log(MaxSize / BendSize)
 
 -- 区域显示和宝物负重共用区域 ID 索引。旧表尚无减速列，缺列、空值和越界值均用默认上限。
@@ -529,7 +533,7 @@ end
 -- 野外生成与 GM 发放共用同一次款式、尺寸档和档内缩放抽取。
 function UGCGameData.RollTreasureAttributes(Config, SizePath)
     if not UGCGameSystem.IsServer() then return end
-    local Hidden = UGCGameData.HasHiddenTreasure(Config) and UGCMathUtility.RandomFloat() < 0.1 and 1 or 0
+    local Hidden = UGCGameData.HasHiddenTreasure(Config) and UGCMathUtility.RandomFloat() < StealXConfig.Treasure.HiddenChance and 1 or 0
     local Path = SizePath or UGCGameData.TreasureSizeTablePath
     local Range = UGCGameData.PickTreasureEntry(UGCGameData.GetTreasureSizePool(Path))
     if not Range then
@@ -542,7 +546,7 @@ end
 function UGCGameData.GetTreasureSalePrice(Config, bOriginal)
     local Income = Config and tonumber(Config.CoinsPerSecond)
     if not Income then return end
-    local Price = math.ceil(Income * (bOriginal and 80 or 100))
+    local Price = math.ceil(Income * (bOriginal and StealXConfig.Treasure.OriginalSaleFactor or StealXConfig.Treasure.SaleFactor))
     if Price > 0 and Price <= 2147483647 then return Price end
 end
 

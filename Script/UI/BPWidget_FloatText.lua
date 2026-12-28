@@ -3,21 +3,22 @@
 ---@field TextBlock_FloatText UTextBlock
 --Edit Below--
 local BPWidget_FloatText = { bInitDoOnce = false }
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 -- 飘字整体缩放（1=原始大小，1.5=放大50%，0.8=缩小20%）
-BPWidget_FloatText.TextScale = 0.5
+BPWidget_FloatText.TextScale = StealXConfig.FloatText.TextScale
 -- 飘字上升高度（屏幕像素）：与横向扩散共用同一进度系数，轨迹是直线（V 形的一条臂）
 -- 如果 BP 里的动画本身已带上升位移，改成 0 避免位移叠加
-BPWidget_FloatText.RiseHeight = 150
+BPWidget_FloatText.RiseHeight = StealXConfig.FloatText.RiseHeight
 -- 相机距离缩放：以 RefCameraDistance 为基准做反比缩放——拉远变小、拉近变大
 -- RefCameraDistance 建议设成「默认视角下的相机距离(cm)」，此时飘字正好是原始大小
-BPWidget_FloatText.RefCameraDistance = 400
+BPWidget_FloatText.RefCameraDistance = StealXConfig.FloatText.RefCameraDistance
 -- 缩放夹取上下限：避免拉到极近时糊脸、拉到极远时小到看不清
-BPWidget_FloatText.MinDistanceScale = 0.5
-BPWidget_FloatText.MaxDistanceScale = 2
+BPWidget_FloatText.MinDistanceScale = StealXConfig.FloatText.MinDistanceScale
+BPWidget_FloatText.MaxDistanceScale = StealXConfig.FloatText.MaxDistanceScale
 -- 调试开关：首条飘字打印一次当前相机距离，用于校准 RefCameraDistance（校准完可置 false）
-BPWidget_FloatText.LogCameraDistanceOnce = true
+BPWidget_FloatText.LogCameraDistanceOnce = StealXConfig.FloatText.bLogCameraDistanceOnce
 -- BP 动画缺失时的兜底时长（秒）
-BPWidget_FloatText.DefaultDuration = 1
+BPWidget_FloatText.DefaultDuration = StealXConfig.FloatText.DefaultDuration
 
 function BPWidget_FloatText:Construct()
     if self.bInitDoOnce then
@@ -57,8 +58,10 @@ end
 -- 由 YXFloatTextComponent 调用：绑定锚点并开始播放
 -- InOwner: 锚点Actor；InHeightOffset: 锚点高度(cm)；InSpreadOffsetX: V 形扩散的横向终点偏移(屏幕像素，0=垂直向上)
 function BPWidget_FloatText:InitFloatText(InOwner, InHeightOffset, InSpreadOffsetX, InText, InFinishedCallback)
+    if UGCGameSystem.IsServer() then return end
+    self.bHiddenByCamera = false
     self.FloatOwner = InOwner
-    self.HeightOffset = InHeightOffset or 100
+    self.HeightOffset = InHeightOffset or StealXConfig.FloatText.FallbackHeight
     self.SpreadOffsetX = InSpreadOffsetX or 0
     self.FinishedCallback = InFinishedCallback
     self.Elapsed = 0
@@ -156,8 +159,8 @@ function BPWidget_FloatText:CalcDistanceScale(CameraDistance)
         return 1
     end
     local Scale = Ref / CameraDistance
-    local MinScale = self.MinDistanceScale or 0.5
-    local MaxScale = self.MaxDistanceScale or 2
+    local MinScale = self.MinDistanceScale or StealXConfig.FloatText.MinDistanceScale
+    local MaxScale = self.MaxDistanceScale or StealXConfig.FloatText.MaxDistanceScale
     if Scale < MinScale then
         return MinScale
     end
@@ -167,28 +170,41 @@ function BPWidget_FloatText:CalcDistanceScale(CameraDistance)
     return Scale
 end
 
--- 判断世界坐标是否在镜头朝向的后方（用控制朝向做点积，纯Lua计算，无额外API依赖）
--- 返回值：是否在镜头后方, 相机到该点的距离(cm)
+-- 与交互按钮相同，以本局时间作为同帧缓存键。只共享镜头数据，逐个投影锚点。
+function BPWidget_FloatText:GetFloatCamera()
+    if UGCGameSystem.IsServer() then return end
+    local State = UGCGameSystem.GetGameState()
+    if not UE.IsValid(State) then return end
+    local Now = UGCGameSystem.GetTimeSeconds(State)
+    local Camera = State.FloatCamera
+    if Now and Camera and Camera.Time == Now then return Camera end
+    local PC = UGCGameSystem.GetLocalPlayerController()
+    if not UE.IsValid(PC) then return end
+    local Manager = PC.PlayerCameraManager
+    local Pos = UE.IsValid(Manager) and Manager:GetCameraLocation() or PC:K2_GetActorLocation()
+    local Rotation = PC:GetControlRotation()
+    if not Pos or not Rotation then return end
+    local Yaw, Pitch = math.rad(Rotation.Yaw), math.rad(Rotation.Pitch)
+    local CosPitch = math.cos(Pitch)
+    Camera = Camera or {}
+    Camera.Time = Now
+    Camera.X, Camera.Y, Camera.Z = Pos.X, Pos.Y, Pos.Z
+    Camera.FwdX = CosPitch * math.cos(Yaw)
+    Camera.FwdY = CosPitch * math.sin(Yaw)
+    Camera.FwdZ = math.sin(Pitch)
+    State.FloatCamera = Camera
+    return Camera
+end
+
 function BPWidget_FloatText:IsBehindCamera(WorldLocation)
-    local LocalPC = UGCGameSystem.GetLocalPlayerController()
-    if LocalPC == nil then
-        return false, nil
-    end
-    local CameraManager = LocalPC.PlayerCameraManager
-    local CameraLocation = CameraManager and CameraManager:GetCameraLocation() or LocalPC:K2_GetActorLocation()
-    -- 锚点相对镜头的方向向量
-    local DirX = WorldLocation.X - CameraLocation.X
-    local DirY = WorldLocation.Y - CameraLocation.Y
-    local DirZ = WorldLocation.Z - CameraLocation.Z
-    -- 由控制旋转（Yaw/Pitch）求镜头前向向量（UE坐标系：X前 Y右 Z上）
-    local Rotation = LocalPC:GetControlRotation()
-    local YawRad = math.rad(Rotation.Yaw)
-    local PitchRad = math.rad(Rotation.Pitch)
-    local FwdX = math.cos(PitchRad) * math.cos(YawRad)
-    local FwdY = math.cos(PitchRad) * math.sin(YawRad)
-    local FwdZ = math.sin(PitchRad)
-    local Distance = math.sqrt(DirX * DirX + DirY * DirY + DirZ * DirZ)
-    return DirX * FwdX + DirY * FwdY + DirZ * FwdZ <= 0, Distance
+    if UGCGameSystem.IsServer() then return false, nil end
+    local Camera = self:GetFloatCamera()
+    if not Camera then return false, nil end
+    local X = WorldLocation.X - Camera.X
+    local Y = WorldLocation.Y - Camera.Y
+    local Z = WorldLocation.Z - Camera.Z
+    local bBehind = X * Camera.FwdX + Y * Camera.FwdY + Z * Camera.FwdZ <= 0
+    return bBehind, math.sqrt(X * X + Y * Y + Z * Z)
 end
 
 -- 播放结束，通知组件回收

@@ -1,10 +1,12 @@
 ---@class YXMutationComponent_C:ActorComponent
 --Edit Below--
 local YXMutationComponent = {}
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 -- 雷劫的闪电束从挂点向下发射，单独抬高源点，环身光效仍用表内偏移。
 local LightningPath = "/Game/Arts_Effect/ParticleSystems/Share/P_lightning_01.P_lightning_01"
-local LightningSourceLift = 2048
+local Motion = StealXConfig.Mutation
+local LightningSourceLift = Motion.LightningSourceLift
 
 -- 仅客户端创建表现，不移动宝物 Actor、展台或交互根节点。
 function YXMutationComponent:ClearEffects()
@@ -56,7 +58,8 @@ function YXMutationComponent:AttachDecoration(Row)
                 for Slot = 0, 2 do
                     local Material = Actor.DragonMesh:CreateDynamicMaterialInstance(Slot, nil)
                     if UE.IsValid(Material) then
-                        Material:SetVectorParameterValue("ColorTint", KismetMathLibrary.MakeColor(2.5, 1.25, 0.18, 1))
+                        Material:SetVectorParameterValue("ColorTint", KismetMathLibrary.MakeColor(Motion.DecorationTint.R,
+                            Motion.DecorationTint.G, Motion.DecorationTint.B, Motion.DecorationTint.A))
                     end
                 end
             end
@@ -119,13 +122,14 @@ end
 function YXMutationComponent:UpdateMotion()
     if UGCGameSystem.IsServer() then return end
     if not UE.IsValid(self.Mesh) then self:ClearEffects() return end
-    local T = UGCGameSystem.GetTimeSeconds(self) * 2
+    local T = UGCGameSystem.GetTimeSeconds(self) * Motion.MotionSpeed
     if self.Origin then
         local P = self.Origin
-        self.Mesh:K2_SetRelativeLocation(Vector.New(P.X, P.Y, P.Z + 8 + 7 * math.sin(T)), false, nil, true)
+        self.Mesh:K2_SetRelativeLocation(Vector.New(P.X, P.Y, P.Z + Motion.FloatHeight + Motion.FloatAmplitude * math.sin(T)), false, nil, true)
     end
     if UE.IsValid(self.OrbitEmitter) or UE.IsValid(self.OrbitRoot) then
-        local Position = Vector.New(28 * math.cos(T), 28 * math.sin(T), self.OrbitHeight + 8 * math.sin(2 * T))
+        local Position = Vector.New(Motion.OrbitRadius * math.cos(T), Motion.OrbitRadius * math.sin(T),
+            self.OrbitHeight + Motion.OrbitAmplitude * math.sin(Motion.OrbitFrequency * T))
         if UE.IsValid(self.OrbitEmitter) then self.OrbitEmitter:K2_SetRelativeLocation(Position, false, nil, true) end
         if UE.IsValid(self.OrbitRoot) then
             self.OrbitRoot:K2_SetRelativeLocation(Position, false, nil, true)
@@ -136,9 +140,12 @@ function YXMutationComponent:UpdateMotion()
     local R, G, B
     if self.bRainbow then
         local Phase = 2 * math.pi / 3
-        R, G, B = 1 + math.sin(T), 1 + math.sin(T + Phase), 1 + math.sin(T + 2 * Phase)
+        local Center, Amplitude = Motion.RainbowCenter, Motion.RainbowAmplitude
+        R, G, B = Center + Amplitude * math.sin(T), Center + Amplitude * math.sin(T + Phase),
+            Center + Amplitude * math.sin(T + 2 * Phase)
     elseif self.bPulse then
-        R, G, B = 1.6 + 0.4 * math.sin(T * 2), 0.06, 0.06
+        R, G, B = Motion.PulseRed + Motion.PulseAmplitude * math.sin(T * Motion.PulseFrequency),
+            Motion.PulseGreen, Motion.PulseBlue
     end
     self.MotionMaterial:SetVectorParameterValue("Tint1", KismetMathLibrary.MakeColor(R, G, B, 1))
 end
@@ -192,12 +199,12 @@ function YXMutationComponent:ApplyEffects(Mask)
         end
     end
     for _, Extra in ipairs(Extras) do
-        if #self.Emitters >= 3 then break end
+        if #self.Emitters >= Motion.ExtraEmitterThreshold then break end
         self:SpawnEffect(Extra.Row, Extra.Path)
     end
     self:UpdateMotion()
     if self.Origin or self.OrbitRoot or self.OrbitEmitter or self.bRainbow or self.bPulse then
-        self.MotionTimer = UGCTimerUtility.CreateLuaTimer(0.05, function()
+        self.MotionTimer = UGCTimerUtility.CreateLuaTimer(Motion.MotionInterval, function()
             if UE.IsValid(self) then self:UpdateMotion() end
         end, true)
     end

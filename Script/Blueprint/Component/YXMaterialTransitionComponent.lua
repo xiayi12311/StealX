@@ -1,11 +1,13 @@
 ---@class YXMaterialTransitionComponent_C:ActorComponent
 --Edit Below--
 local YXMaterialTransitionComponent = {}
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local Transition = YXMaterialTransitionComponent
 
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local MaterialPath = "Asset/Art/Room/Materials/Dissolve/MI_Dissolve_inst.MI_Dissolve_inst"
-local Visible, Hidden = -0.10, 1.36
+local Curve = StealXConfig.Mutation
+local Visible, Hidden = Curve.DissolveVisible, Curve.DissolveHidden
 
 function Transition:ApplyDirectMaterial(Material)
     if UGCGameSystem.IsServer() then return false end
@@ -85,10 +87,10 @@ function Transition:ApplyProgress(Progress)
         Value = Visible
     elseif Amount >= 1 then
         Value = Hidden
-    elseif Amount < 0.10 then
-        Value = Visible + 0.14 * Amount / 0.10
+    elseif Amount < Curve.DissolveBreak then
+        Value = Visible + Curve.DissolveFirstGain * Amount / Curve.DissolveBreak
     else
-        Value = 0.04 + 0.58 * (Amount - 0.10) / 0.90
+        Value = Curve.DissolveSecondBase + Curve.DissolveSecondGain * (Amount - Curve.DissolveBreak) / (1 - Curve.DissolveBreak)
     end
     if self.LastValue ~= Value then
         self.Overlay:SetScalarParameterValue("Dissolve", Value)
@@ -205,7 +207,7 @@ function Transition:StartTransition(bReverse, bLoop)
         end
         local Progress = Offset / Duration
         self:ApplyProgress(bReverse and 1 - Progress or Progress)
-    end, Duration == 0 and Half or 1 / 30, true)
+    end, Duration == 0 and Half or Curve.DissolveInterval, true)
 end
 
 function Transition:Play(bLoop)

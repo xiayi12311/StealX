@@ -12,6 +12,7 @@
 local BP_OriginalTreasure_Base = {}
 local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 local Landing = UGCGameSystem.UGCRequire("Script.Common.Rope.RopeLanding")
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 
 -- 服务端管理原始宝物的状态、尺寸和鉴定时间，客户端通过复制属性更新外观和进度。
 --
@@ -47,31 +48,31 @@ BP_OriginalTreasure_Base.TreasureClassPath = 'Asset/Blueprint/YXBlueprint/Treasu
 -- 教授蓝图类路径（改蓝图位置时同步改这里）
 BP_OriginalTreasure_Base.ProfesserClassPath = 'Asset/Blueprint/YXBlueprint/Audience/BP_Professer_Base.BP_Professer_Base_C'
 -- 鉴定开始时在原始宝物周围环绕生成的教授数量（<=0 表示不生成）
-BP_OriginalTreasure_Base.ProfesserCount = 1
+BP_OriginalTreasure_Base.ProfesserCount = StealXConfig.OriginalTreasure.ProfesserCount
 -- 环绕基准半径（cm）：原始宝物缩放为 1 时教授与原始宝物的水平距离
 -- 实际半径 = 基准半径 × sqrt(原始宝物当前 Actor 缩放)
 -- 用开方而不是线性：原始宝物放大时教授只拉开一半幅度，大原始宝物也不会显得离得太远
-BP_OriginalTreasure_Base.ProfesserRadius = 150
+BP_OriginalTreasure_Base.ProfesserRadius = StealXConfig.OriginalTreasure.ProfesserRadius
 -- 起始角是否随机：为 true 时整个环绕随机转一个角度（每次鉴定时教授站位不同），
 -- 多个教授之间仍保持等角分布、不会互相重叠；为 false 时固定从原始宝物的 +X 侧开始
-BP_OriginalTreasure_Base.ProfesserRandomAngle = true
+BP_OriginalTreasure_Base.ProfesserRandomAngle = StealXConfig.OriginalTreasure.bRandomProfessorAngle
 -- 教授的 XYZ 统一缩放
-BP_OriginalTreasure_Base.ProfesserScale = 1
+BP_OriginalTreasure_Base.ProfesserScale = StealXConfig.OriginalTreasure.ProfesserScale
 -- 朝向：BP_Professer_Base 模型的正面是蓝图的 **+Y 轴**，
 -- 所以让教授面向原始宝物 = 让 Actor 的 +Y 指向原始宝物（Yaw = 环绕角 + 90）
 -- 朝向修正（度）：模型正面不是蓝图 +Y 时微调；0 = 正好面向原始宝物
-BP_OriginalTreasure_Base.ProfesserYawOffset = 0
+BP_OriginalTreasure_Base.ProfesserYawOffset = StealXConfig.OriginalTreasure.ProfesserYawOffset
 
 -- 放下时原始宝物相对“角色脚下地面”的额外抬高：0 = 原始宝物原点贴地；
 -- 若原始宝物模型的网格原点不在底部（放地上会陷进地面或仍略悬空），微调此值即可
-BP_OriginalTreasure_Base.DropGroundOffsetZ = 0
-BP_OriginalTreasure_Base.CarryOffsetZ = 100
+BP_OriginalTreasure_Base.DropGroundOffsetZ = StealXConfig.OriginalTreasure.DropGroundOffsetZ
+BP_OriginalTreasure_Base.CarryOffsetZ = StealXConfig.OriginalTreasure.CarryOffsetZ
 
 -- 普通放下和受击时先查脚下，不合适再平移射线起点。单位均为 cm。
-BP_OriginalTreasure_Base.DropSearchRadius = 50
-BP_OriginalTreasure_Base.DropTraceDepth = 300
-BP_OriginalTreasure_Base.DropMaxHeightDelta = 150
-local DropMinNormalZ = math.cos(math.rad(45)) - 1e-6  -- 容忍 45° 边界的浮点误差
+BP_OriginalTreasure_Base.DropSearchRadius = StealXConfig.OriginalTreasure.DropSearchRadius
+BP_OriginalTreasure_Base.DropTraceDepth = StealXConfig.OriginalTreasure.DropTraceDepth
+BP_OriginalTreasure_Base.DropMaxHeightDelta = StealXConfig.OriginalTreasure.DropMaxHeightDelta
+local DropMinNormalZ = math.cos(math.rad(StealXConfig.OriginalTreasure.DropMaxSlope)) - 1e-6  -- 容忍坡度边界的浮点误差
 local DropDirections = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
 
 -- 复制属性（服务端与客户端都需要初始值）
@@ -127,9 +128,26 @@ function BP_OriginalTreasure_Base:ReceiveBeginPlay()
         end
     end
 
-    -- 客户端初次复制可能早于 BeginPlay，按当前状态补一次。
     self.bProgressWidgetVisible = nil
+    UGCActorComponentUtility.SetActorTickEnabled(self, false)
     self:RefreshStatePresentation()
+    self:TryRegisterTreasure()
+end
+
+-- 预摆宝物可能先于 GameState 就绪。只在启动阶段重试，成功后由本局列表维护。
+function BP_OriginalTreasure_Base:TryRegisterTreasure()
+    local State = UGCGameSystem.GetGameState()
+    if UE.IsValid(State) and State.RegisterOriginalTreasure then
+        self.TreasureState = State
+        State:RegisterOriginalTreasure(self)
+        if self:IsIncubating() then State:SetAppraisalActive(self, true) end
+        return
+    end
+    self.RegistrationRetry = UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.RegistryRetry, function()
+        if not UE.IsValid(self) or not self.RegistrationRetry then return end
+        self.RegistrationRetry = nil
+        self:TryRegisterTreasure()
+    end, false)
 end
 
 --- 服务端切换状态、客户端初始复制和后续同步共用。
@@ -142,48 +160,11 @@ function BP_OriginalTreasure_Base:RefreshStatePresentation()
         self.StaticMesh:SetHiddenInGame(self:IsShowcase(), false)
     end
 
-    local bActive = self:IsIncubating()
-    if UGCGameSystem.IsServer() then
-        local bHasHost = self:GetHostController() ~= nil
-        UGCActorComponentUtility.SetActorTickEnabled(self, bActive and bHasHost)
-        if not bHasHost then return end
-        self.ProgressElapsed = 0
-    elseif bActive then
-        if not self.ProgressTimer then
-            self.ProgressTimer = UGCTimerUtility.CreateLuaTimer(0.1, function()
-                if not UE.IsValid(self) or not self:IsIncubating() then return end
-                -- 挂接复制可能晚于鉴定状态到达。
-                if UE.IsValid(self:GetAttachParentActor()) then self:ApplyAppraisalLocation() end
-                self:TickIncubateWidget()
-            end, true)
-        end
-    else
-        self:StopProgressTimer()
+    self.NextDistanceCheck = nil
+    if UE.IsValid(self.TreasureState) then
+        self.TreasureState:SetAppraisalActive(self, self:IsIncubating())
     end
-    if bActive then
-        self:TickIncubateWidget()
-    else
-        self:SetProgressWidgetVisible(false)
-    end
-end
-
-function BP_OriginalTreasure_Base:StopProgressTimer()
-    if UGCGameSystem.IsServer() then return end
-    if self.ProgressTimer then
-        UGCTimerUtility.RemoveLuaTimer(self.ProgressTimer)
-        self.ProgressTimer = nil
-    end
-end
-
---- 主机累计实际帧间隔，客户端由本地定时器刷新。
-function BP_OriginalTreasure_Base:ReceiveTick(DeltaTime)
-    BP_OriginalTreasure_Base.SuperClass.ReceiveTick(self, DeltaTime)
-    if not UGCGameSystem.IsServer() or not self:IsIncubating() then return end
-    self.ProgressElapsed = (self.ProgressElapsed or 0) + DeltaTime
-    if self.ProgressElapsed >= 0.1 then
-        self:TickIncubateWidget()
-        self.ProgressElapsed = 0
-    end
+    self:SetProgressWidgetVisible(false)
 end
 
 --- 销毁前停止鉴定和展演，清理持有状态及围观教授。
@@ -193,7 +174,13 @@ function BP_OriginalTreasure_Base:ReceiveEndPlay()
         UGCTimerUtility.RemoveLuaTimer(self.DropLocationTimer)
         self.DropLocationTimer = nil
     end
-    self:StopProgressTimer()
+    if self.RegistrationRetry then
+        UGCTimerUtility.RemoveLuaTimer(self.RegistrationRetry)
+        self.RegistrationRetry = nil
+    end
+    if UE.IsValid(self.TreasureState) then self.TreasureState:UnregisterOriginalTreasure(self) end
+    self.TreasureState = nil
+    self.CachedProgressWidget = nil
     self:StopIncubateTimer()
     if UGCGameSystem.IsServer() then
         if UE.IsValid(self.AppraisalComponent) and self.AppraisalComponent.AppraisalActors then
@@ -508,6 +495,7 @@ end
 
 function BP_OriginalTreasure_Base:OnRep_AppraisalLocation()
     if UGCGameSystem.IsServer() then return end
+    self.NextDistanceCheck = nil
     self:ApplyAppraisalLocation()
 end
 
@@ -519,7 +507,7 @@ end
 
 function BP_OriginalTreasure_Base:OnRep_IncubateClock()
     if UGCGameSystem.IsServer() then return end
-    if self:IsIncubating() then self:TickIncubateWidget() end
+    self.NextDistanceCheck = nil
 end
 
 --- 持有者变更回调（客户端）：只广播全局消息，使用方按自己的 Key 判断是否与自己有关
@@ -558,45 +546,22 @@ function BP_OriginalTreasure_Base:IsOccupied()
 end
 
 -- 屏幕空间标牌只在鉴定中显示，按角色距离（厘米）限制可见范围。
-BP_OriginalTreasure_Base.WidgetShowDistance = 500
+BP_OriginalTreasure_Base.WidgetShowDistance = StealXConfig.OriginalTreasure.WidgetShowDistance
 
---- 服务端仅在主机上存在本地控制器。角色重生后仍按控制器重新取 Pawn。
-function BP_OriginalTreasure_Base:GetHostController()
-    if not UGCGameSystem.IsServer() then return nil end
-    if UE.IsValid(self.HostController) then
-        return self.HostController
+-- 鉴定期间固定在同步落点；落点尚未同步时临时读取实际位置。
+function BP_OriginalTreasure_Base:IsLocalPawnNearOriginalTreasure(PawnLocation)
+    if not PawnLocation then return false end
+    local OriginalTreasureLocation = self.AppraisalLocation
+    if not OriginalTreasureLocation or not OriginalTreasureLocation.X
+        or not OriginalTreasureLocation.Y or not OriginalTreasureLocation.Z then
+        OriginalTreasureLocation = UGCActorComponentUtility.GetActorLocation(self)
     end
-    for _, Controller in ipairs(UGCGameSystem.GetAllPlayerController(false) or {}) do
-        if UE.IsValid(Controller) and UGCPlayerControllerSystem.IsLocalController(Controller) then
-            self.HostController = Controller
-            return Controller
-        end
-    end
-end
-
---- 按角色和原始宝物的距离判断，第三人称拉远相机不影响标牌。
-function BP_OriginalTreasure_Base:IsLocalPawnNearOriginalTreasure(HostController)
-    local Pawn
-    if UGCGameSystem.IsServer() then
-        if not UE.IsValid(HostController) then return false end
-        local PlayerKey = tonumber(UGCGameSystem.GetPlayerKeyByPlayerController(HostController)) or 0
-        if PlayerKey <= 0 then return false end
-        Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(PlayerKey)
-    else
-        Pawn = UGCGameSystem.GetLocalPlayerPawn()
-    end
-    if not UE.IsValid(Pawn) then return false end
-
-    local PawnLocation = UGCActorComponentUtility.GetActorLocation(Pawn)
-    local OriginalTreasureLocation = UGCActorComponentUtility.GetActorLocation(self)
-    if not PawnLocation or not OriginalTreasureLocation then
-        return false
-    end
+    if not OriginalTreasureLocation then return false end
 
     local DX = PawnLocation.X - OriginalTreasureLocation.X
     local DY = PawnLocation.Y - OriginalTreasureLocation.Y
     local DZ = PawnLocation.Z - OriginalTreasureLocation.Z
-    local MaxDistance = tonumber(self.WidgetShowDistance) or 500
+    local MaxDistance = tonumber(self.WidgetShowDistance) or StealXConfig.OriginalTreasure.WidgetShowDistance
 
     return (DX * DX + DY * DY + DZ * DZ) <= (MaxDistance * MaxDistance)
 end
@@ -622,39 +587,37 @@ function BP_OriginalTreasure_Base:RefreshProgressWidget(Remain, Total)
         return
     end
 
-    local UserWidget = UGCWidgetUtility.GetWidgetComponentUserWidget(self.Widget)
+    local UserWidget = self.CachedProgressWidget
     if not UE.IsValid(UserWidget) then
-        return
+        UserWidget = UGCWidgetUtility.GetWidgetComponentUserWidget(self.Widget)
+        if not UE.IsValid(UserWidget) then return end
+        self.CachedProgressWidget = UserWidget
     end
 
     -- 展示逻辑（进度条填充、倒计时文本格式）都在 UI 侧，这里只推数值
     UserWidget:SetIncubateProgress(Remain, Total)
 end
 
---- 离开可见范围时仍推进倒计时，重新靠近时显示剩余时间。
-function BP_OriginalTreasure_Base:TickIncubateWidget()
-    local HostController
-    if UGCGameSystem.IsServer() then
-        HostController = self:GetHostController()
-        if not HostController then return end
+-- 远处降低距离复查频率，始终按服务端时间计算，不累积本地计时误差。
+function BP_OriginalTreasure_Base:TickIncubateWidget(Origin, Now)
+    -- 挂接复制可能晚于鉴定状态，保持原来的纠偏频率。
+    if not UGCGameSystem.IsServer() and UE.IsValid(self:GetAttachParentActor()) then
+        self:ApplyAppraisalLocation()
     end
+    if self.NextDistanceCheck and Now < self.NextDistanceCheck then return end
     local Clock = self.IncubateClock
-    local State = UGCGameSystem.GetGameState()
-    if not Clock or not Clock.FinishAt or not Clock.Total or not UE.IsValid(State) then
+    if not Clock or not Clock.FinishAt or not Clock.Total or not Origin then
         self:SetProgressWidgetVisible(false)
         return
     end
-
-    -- 距离判定：角色离得远就隐藏，不做内容刷新（省开销）
-    -- Screen 模式标牌会穿透墙体，所以必须靠距离限制，避免隔着墙也看到
-    if not self:IsLocalPawnNearOriginalTreasure(HostController) then
+    if not self:IsLocalPawnNearOriginalTreasure(Origin) then
+        self.NextDistanceCheck = Now + StealXConfig.OriginalTreasure.FarCheckInterval
         self:SetProgressWidgetVisible(false)
-
         return
     end
-
+    self.NextDistanceCheck = nil
     self:SetProgressWidgetVisible(true)
-    local Remain = GameData.AppraisalWork(Clock.FinishAt, Clock.NightEnd, State:GetServerWorldTimeSeconds())
+    local Remain = GameData.AppraisalWork(Clock.FinishAt, Clock.NightEnd, Now)
     self:RefreshProgressWidget(Remain, Clock.Total)
 end
 
@@ -845,7 +808,7 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
     end
     local Capsule = Pawn.CapsuleComponent
     local HalfHeight = UE.IsValid(Capsule) and Capsule:GetScaledCapsuleHalfHeight()
-        or UGCPawnAttrSystem.GetStandHalfHeight(Pawn) or 88
+        or UGCPawnAttrSystem.GetStandHalfHeight(Pawn) or StealXConfig.OriginalTreasure.FallbackPawnHalfHeight
     local Hit = UGCObjectUtility.NewStruct("HitResult")
     local PawnClass = UGCObjectUtility.FindClass("Pawn")
     local Channel = ECollisionChannel.ECC_Pawn
@@ -853,7 +816,7 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
     local Yaw = Rotation and Rotation.Yaw or 0
     local Orientation = Rotator.New(0, Yaw, 0)
     local Cos, Sin = math.cos(math.rad(Yaw)), math.sin(math.rad(Yaw))
-    local Size = self.DropMeshHalfSize or Vector.New(20, 20, 25)
+    local Size = self.DropMeshHalfSize or StealXConfig.OriginalTreasure.FallbackHalfSize
     local Scale = self.OriginalTreasureScale
     local Half = Vector.New(Size.X * Scale, Size.Y * Scale, Size.Z * Scale)
 
@@ -907,9 +870,10 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
             local Target = Vector.New(X, Y, math.min(From.Z, CenterZ))
             if UGCSceneQueryUtility.QueryByLineWithChannel(Hit, self, From, Target, Ignored, Channel) then return end
         end
-        -- 预留 1 cm 接触容差，避免把承托地面当作障碍物。
-        local bBlocked = UGCSceneQueryUtility.QueryByBoxSingle(self, Vector.New(X, Y, CenterZ + 2),
-            Vector.New(X, Y, CenterZ + 1), ESceneQueryType.PlayerPawn, Half, Orientation, Ignored, true)
+        -- 从接触容差上方扫到容差边界，避免把承托地面当作障碍物。
+        local CheckZ = CenterZ + StealXConfig.OriginalTreasure.DropContactGap
+        local bBlocked = UGCSceneQueryUtility.QueryByBoxSingle(self, Vector.New(X, Y, CheckZ + 1),
+            Vector.New(X, Y, CheckZ), ESceneQueryType.PlayerPawn, Half, Orientation, Ignored, true)
         if bBlocked or not CanRecover(X, Y, FloorZ, NormalZ, Z) then return end
         return Vector.New(X, Y, Z)
     end
@@ -979,7 +943,7 @@ function BP_OriginalTreasure_Base:DropByPawn(Pawn, bForAppraisal, DropOrigin, Ro
     elseif UE.IsValid(Pawn) then
         local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
         if PawnLoc then
-            local HalfHeight = UGCPawnAttrSystem.GetStandHalfHeight(Pawn) or 88
+            local HalfHeight = UGCPawnAttrSystem.GetStandHalfHeight(Pawn) or StealXConfig.OriginalTreasure.FallbackPawnHalfHeight
             Ground = Vector.New(PawnLoc.X, PawnLoc.Y, PawnLoc.Z - HalfHeight + (tonumber(self.DropGroundOffsetZ) or 0))
         end
     end
@@ -1066,20 +1030,28 @@ function BP_OriginalTreasure_Base:ReleaseInPlace()
 end
 
 -- ⭐ 鉴定时的围观教授（仅服务端）：鉴定开始时在原始宝物周围环绕生成，鉴定结束/原始宝物销毁时清理 ⭐
---- 教授蓝图类（缓存一次，避免每次 LoadClass）
---- 执行端：仅服务端
----@return UClass|nil 加载失败返回 nil
+-- 本局按路径共享教授和成品类。失败不缓存，下次生成重试。
+function BP_OriginalTreasure_Base:GetAppraisalClass(Path)
+    if not UGCGameSystem.IsServer() then return end
+    local State = self.TreasureState
+    local Classes
+    if UE.IsValid(State) then
+        State.AppraisalClasses = State.AppraisalClasses or {}
+        Classes = State.AppraisalClasses
+        if UE.IsValid(Classes[Path]) then return Classes[Path] end
+    end
+    local Class = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(Path))
+    if not Class then
+        ugcprint("[BP_OriginalTreasure_Base] 鉴定类加载失败 Path=" .. tostring(Path))
+    elseif Classes then
+        Classes[Path] = Class
+    end
+    return Class
+end
+
 function BP_OriginalTreasure_Base:GetProfesserClass()
-    if self.ProfesserClass ~= nil then
-        return self.ProfesserClass
-    end
-
-    self.ProfesserClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(self.ProfesserClassPath))
-    if self.ProfesserClass == nil then
-        ugcprint("[BP_OriginalTreasure_Base] 加载教授类失败: " .. tostring(self.ProfesserClassPath))
-    end
-
-    return self.ProfesserClass
+    if not UGCGameSystem.IsServer() then return end
+    return self:GetAppraisalClass(self.ProfesserClassPath)
 end
 
 --- 清掉这件原始宝物已生成的围观教授（鉴定完成、原始宝物被销毁时调用，幂等）
@@ -1141,7 +1113,7 @@ function BP_OriginalTreasure_Base:SpawnIncubateProfessers()
     end
 
     -- 开方衰减：原始宝物缩放 1 → 基准半径；原始宝物缩放 4 → 只拉开到 2 倍（而不是 4 倍）
-    local Radius = (tonumber(self.ProfesserRadius) or 200) * math.sqrt(OriginalTreasureScale)
+    local Radius = (tonumber(self.ProfesserRadius) or StealXConfig.OriginalTreasure.ProfesserRadius) * math.sqrt(OriginalTreasureScale)
     -- 教授自身缩放不跟原始宝物变：他们是围观者，体型固定
     local Scale = tonumber(self.ProfesserScale) or 1
     local YawOffset = tonumber(self.ProfesserYawOffset) or 0
@@ -1251,18 +1223,19 @@ function BP_OriginalTreasure_Base:CalcIncubateTime()
 
     local BaseTime = self.Config and tonumber(self.Config.AuthenticateTime)
     if not BaseTime or BaseTime < 0 then
-        ugcprint("[BP_OriginalTreasure_Base] AuthenticateTime 无效，基础时间按 10 秒计算，TypeID=" .. tostring(self.TypeID))
-        BaseTime = 10
+        ugcprint("[BP_OriginalTreasure_Base] AuthenticateTime 无效，基础时间按 " .. tostring(StealXConfig.OriginalTreasure.DefaultAppraisalTime) .. " 秒计算，TypeID=" .. tostring(self.TypeID))
+        BaseTime = StealXConfig.OriginalTreasure.DefaultAppraisalTime
     end
 
     local Scale = tonumber(self.OriginalTreasureScale) or 1
     local Multiplier = 1
-    if Scale > 6 then
-        Multiplier = 4.6 * (Scale / 6) ^ 0.72
-    elseif Scale > 2 then
-        Multiplier = (Scale / 2) ^ 1.389
+    local Curve = StealXConfig.OriginalTreasure
+    if Scale > Curve.AppraisalLargeSize then
+        Multiplier = Curve.LargeAppraisalBase * (Scale / Curve.AppraisalLargeSize) ^ Curve.LargeAppraisalExponent
+    elseif Scale > Curve.AppraisalSmallSize then
+        Multiplier = (Scale / Curve.AppraisalSmallSize) ^ Curve.AppraisalExponent
     end
-    return BaseTime * math.min(20, Multiplier)
+    return BaseTime * math.min(Curve.MaxAppraisalMultiplier, Multiplier)
 end
 
 --- 鉴定到点：停计时器、清掉围观教授，并把原始宝物转成「鉴定完成」状态
@@ -1289,20 +1262,9 @@ function BP_OriginalTreasure_Base:FinishIncubate()
         .. " OwnerKey=" .. tostring(self.IncubateOwnerKey))
 end
 
---- 宝物的类（缓存一次，避免每次生成都 LoadClass）
---- 执行端：仅服务端
----@return UClass|nil 加载失败返回 nil
 function BP_OriginalTreasure_Base:GetTreasureClass()
-    if self.TreasureClass ~= nil then
-        return self.TreasureClass
-    end
-
-    self.TreasureClass = UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(self.TreasureClassPath))
-    if self.TreasureClass == nil then
-        ugcprint("[BP_OriginalTreasure_Base] 加载宝物类失败: " .. tostring(self.TreasureClassPath))
-    end
-
-    return self.TreasureClass
+    if not UGCGameSystem.IsServer() then return end
+    return self:GetAppraisalClass(self.TreasureClassPath)
 end
 
 --- 生成宝物（类固定为 TreasureClassPath），并写入归属 OwnerKey
@@ -1367,7 +1329,7 @@ end
 -- ⭐ 完成鉴定演出（ActorSequence 组件 ShakeAnim）⭐
 -- 摇晃时长（秒）：按 ShakeAnim 里序列的实际长度填（代码读不到序列长度），
 -- 到点后才销毁原始宝物并展示宝物；填 0 表示不等待、当帧直接出宝物
-BP_OriginalTreasure_Base.HatchShakeDuration = 1.2
+BP_OriginalTreasure_Base.HatchShakeDuration = StealXConfig.OriginalTreasure.HatchShakeDuration
 
 -- 摇晃播次（复制属性）：服务端自增，客户端在 OnRep_ShakeSeq 里各自 StartPlay 一次
 BP_OriginalTreasure_Base.ShakeSeq = 0
@@ -1381,7 +1343,7 @@ function BP_OriginalTreasure_Base:OnRep_bShowcaseActive()
 end
 
 -- 展演相机：把鉴定者视角切到原始宝物上自带的 Camera 组件（原始宝物 Actor 作为 ViewTarget），线性切换时长（秒）
-BP_OriginalTreasure_Base.ShowcaseBlendTime = 0.6
+BP_OriginalTreasure_Base.ShowcaseBlendTime = StealXConfig.OriginalTreasure.ShowcaseBlendTime
 
 --- 在本端播放摇晃演出（ShakeAnim 组件的 StartPlay）
 --- 每端各播一次：服务端在自增播次时直接调，客户端在 OnRep_ShakeSeq 里调

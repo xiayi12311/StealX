@@ -10,6 +10,7 @@
 ---@field DefaultSceneRoot USceneComponent
 --Edit Below--
 local BP_Treasure_Base = {}
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 
 -- 归属玩家 Key（鉴定者，0 = 未知）：仅服务端写入，不参与复制
@@ -34,16 +35,17 @@ BP_Treasure_Base.TreasureState = 0
 -- 持有者玩家 Key（0 = 无人持有；复制属性）
 BP_Treasure_Base.HolderKey = 0
 -- 被抱在头顶时相对角色原点的 Z 偏移（角色原点在胶囊体中心，原点上方约 130 是头顶）
-BP_Treasure_Base.CarryOffsetZ = 100
+BP_Treasure_Base.CarryOffsetZ = StealXConfig.Treasure.CarryOffsetZ
 
 -- 展台名称仅用于核对复制后的附着目标，空串表示未陈列。
 BP_Treasure_Base.DisplayTableName = ""
 
-local CoinItemID = 8310002
-local SettlementSeconds = 5
-local IncomeTextHeight = 220
-local IncomeTextScale = 1.0
-local IncomeTextColor = { R = 1, G = 0.65, B = 0.02, A = 1 }
+local CoinItemID = StealXConfig.Treasure.CoinItemID
+local SettlementSeconds = StealXConfig.Treasure.SettlementSeconds
+local IncomeTextHeight = StealXConfig.Treasure.IncomeTextHeight
+local IncomeTextRange = StealXConfig.Treasure.IncomeTextRange -- 厘米，只控制客户端金币飘字
+local IncomeTextScale = StealXConfig.Treasure.IncomeTextScale
+local IncomeTextColor = StealXConfig.Treasure.IncomeTextColor
 BP_Treasure_Base.IncomeTextData = ""
 
 local function StopIncomeText(Actor)
@@ -67,15 +69,28 @@ function BP_Treasure_Base:ApplyIncomeText(Data)
     local PC = UGCGameSystem.GetLocalPlayerController()
     if not UGCObjectUtility.IsObjectValid(PC) or UGCGameSystem.GetPlayerKeyByPlayerController(PC) ~= OwnerKey then return end
     local Text = "+" .. Amount .. "金币"
-    self.IncomeTextTimer = UGCTimerUtility.CreateLuaTimer(1, function()
+    self.IncomeTextTimer = UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.IncomeTextInterval, function()
         if not UGCObjectUtility.IsObjectValid(self) or not self.IncomeTextTimer then return end
         if not UGCObjectUtility.IsObjectValid(PC) or UGCGameSystem.GetPlayerKeyByPlayerController(PC) ~= OwnerKey then
             StopIncomeText(self)
             return
         end
-        local Floats = PC.YXFloatTextComponent
-        if UGCObjectUtility.IsObjectValid(Floats) then
+        local Pawn = UGCGameSystem.GetLocalPlayerPawn()
+        local Origin = UE.IsValid(Pawn) and UGCActorComponentUtility.GetActorLocation(Pawn)
+        local Pos = Origin and UGCActorComponentUtility.GetActorLocation(self)
+        local bNear = false
+        if Pos then
+            local X, Y, Z = Pos.X - Origin.X, Pos.Y - Origin.Y, Pos.Z - Origin.Z
+            bNear = X * X + Y * Y + Z * Z <= IncomeTextRange * IncomeTextRange
+        end
+        if not bNear then
             if self.IncomeLabel then self.IncomeLabel:Close() end
+            self.IncomeLabel = nil
+            return
+        end
+        if self.IncomeLabel and self.IncomeLabel:Replay() then return end
+        local Floats = PC.YXFloatTextComponent
+        if UE.IsValid(Floats) then
             self.IncomeLabel = Floats:ShowFloatTextAt(self, IncomeTextHeight, Text, IncomeTextColor, IncomeTextScale)
         end
     end, true)
@@ -86,10 +101,27 @@ function BP_Treasure_Base:OnRep_IncomeTextData()
     if self.IncomeTextChanged then self.IncomeTextChanged:Broadcast(self.IncomeTextData) end
 end
 
---- 引擎回调：按已同步的款式补一次外观（客户端初始复制不一定触发 OnRep，这里兜底）
---- 执行端：双端可用
+-- 同步属性可能先于 BeginPlay 到达，登记时补齐当前手持和材质状态。
+function BP_Treasure_Base:TryRegisterFinishedTreasure()
+    local State = UGCGameSystem.GetGameState()
+    if UE.IsValid(State) and State.RegisterFinishedTreasure then
+        self.TreasureRegistry = State
+        State:RegisterFinishedTreasure(self)
+        if not UGCGameSystem.IsServer() and UE.IsValid(self.RainbowMaterial) then
+            State:SetRainbowMaterial(self, self.RainbowMaterial)
+        end
+        return
+    end
+    self.RegistryRetry = UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.RegistryRetry, function()
+        if not UE.IsValid(self) or not self.RegistryRetry then return end
+        self.RegistryRetry = nil
+        self:TryRegisterFinishedTreasure()
+    end, false)
+end
+
 function BP_Treasure_Base:ReceiveBeginPlay()
     BP_Treasure_Base.SuperClass.ReceiveBeginPlay(self)
+    self:TryRegisterFinishedTreasure()
 
     self:ApplyTreasureAppearance()
 
@@ -105,6 +137,11 @@ function BP_Treasure_Base:ReceiveBeginPlay()
 end
 
 function BP_Treasure_Base:ReceiveEndPlay()
+    if self.RegistryRetry then
+        UGCTimerUtility.RemoveLuaTimer(self.RegistryRetry)
+        self.RegistryRetry = nil
+    end
+    if UE.IsValid(self.TreasureRegistry) then self.TreasureRegistry:UpdateHeldTreasure(self, true) end
     if UGCGameSystem.IsServer() then
         if UE.IsValid(self.AppraisalComponent) and self.AppraisalComponent.AppraisalActors then
             self.AppraisalComponent.AppraisalActors[self] = nil
@@ -126,6 +163,7 @@ function BP_Treasure_Base:ReceiveEndPlay()
         end
         self:CancelDisplayCheck()
     end
+    self.TreasureRegistry = nil
     BP_Treasure_Base.SuperClass.ReceiveEndPlay(self)
 end
 
@@ -157,10 +195,10 @@ function BP_Treasure_Base:StopTreasureTrait()
         self.bSpinPlaying = false
         if UE.IsValid(self.AnimSpin) then self.AnimSpin:StopPlay() end
     end
-    if self.RainbowTimer then
-        UGCTimerUtility.RemoveLuaTimer(self.RainbowTimer)
-        self.RainbowTimer = nil
+    if self.RainbowMaterial and UE.IsValid(self.TreasureRegistry) then
+        self.TreasureRegistry:SetRainbowMaterial(self, nil)
     end
+    self.RainbowMaterial = nil
 end
 
 function BP_Treasure_Base:ApplyTreasureTrait(TraitMask, MutationMask)
@@ -200,18 +238,8 @@ function BP_Treasure_Base:ApplyTreasureTrait(TraitMask, MutationMask)
         return
     end
 
-    local function UpdateRainbow()
-        if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
-        if not UE.IsValid(Material) then return end
-        local T = UGCGameSystem.GetTimeSeconds(self) * 2
-        local Phase = 2 * math.pi / 3
-        Material:SetVectorParameterValue("Tint1", KismetMathLibrary.MakeColor(
-            0.5 + 0.5 * math.sin(T),
-            0.5 + 0.5 * math.sin(T + Phase),
-            0.5 + 0.5 * math.sin(T + 2 * Phase), 1))
-    end
-    UpdateRainbow()
-    self.RainbowTimer = UGCTimerUtility.CreateLuaTimer(0.05, UpdateRainbow, true)
+    self.RainbowMaterial = Material
+    if UE.IsValid(self.TreasureRegistry) then self.TreasureRegistry:SetRainbowMaterial(self, Material) end
 end
 
 function BP_Treasure_Base:ApplyTreasureAppearance()
@@ -362,9 +390,9 @@ function BP_Treasure_Base:RefreshAuthenticateResult()
             return
         end
         -- 世界空间控件有时晚于初始复制创建。
-        if not self.ResultRetryTimer and (self.ResultRetryCount or 0) < 10 then
+        if not self.ResultRetryTimer and (self.ResultRetryCount or 0) < StealXConfig.Treasure.ResultRetryLimit then
             self.ResultRetryCount = (self.ResultRetryCount or 0) + 1
-            self.ResultRetryTimer = UGCTimerUtility.CreateLuaTimer(0.1, function()
+            self.ResultRetryTimer = UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.ResultRetryInterval, function()
                 if not UE.IsValid(self) then return end
                 self.ResultRetryTimer = nil
                 self:RefreshAuthenticateResult()
@@ -381,6 +409,7 @@ end
 
 -- 复制属性可能分批到达。只刷新表现，客户端不改动服务器复制的世界坐标。
 function BP_Treasure_Base:RefreshPresentation()
+    if UE.IsValid(self.TreasureRegistry) then self.TreasureRegistry:UpdateHeldTreasure(self) end
     self:ApplyTreasureScale(self.TreasureScale)
     if not UGCGameSystem.IsServer() then self:RefreshAuthenticateResult() end
     if not self:IsHeld() and not self:IsPlaced() then return end
@@ -419,7 +448,7 @@ local function LogDisplay(Treasure, Name)
     if not Center or not Extent then return end
     local Rendered = "server"
     if not UGCGameSystem.IsServer() then
-        Rendered = tostring(Treasure:WasRecentlyRendered(0.5))
+        Rendered = tostring(Treasure:WasRecentlyRendered(StealXConfig.Treasure.RecentRenderWindow))
     end
     ugcprint(string.format("[BP_Treasure_Base] 展台=%s 父=%s 网格底面=(%.1f,%.1f,%.1f) 可见=%s 近期渲染=%s",
         Name, Parent and UGCObjectUtility.GetObjectName(Parent) or "nil",
@@ -434,7 +463,7 @@ function BP_Treasure_Base:OnRep_DisplayTableName()
         self.VisitTargetChanged:Broadcast(self:IsPlaced(), Name)
     end
     if Name and Name ~= "" then
-        self.DisplayCheck = UGCTimerUtility.CreateLuaTimer(3, function()
+        self.DisplayCheck = UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.DisplayCheckDelay, function()
             if not UGCObjectUtility.IsObjectValid(self) then return end
             self.DisplayCheck = nil
             if self:IsPlaced() and self.DisplayTableName == Name then
