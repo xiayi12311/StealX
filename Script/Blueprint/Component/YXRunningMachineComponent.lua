@@ -1,6 +1,7 @@
 ---@class YXRunningMachineComponent_C:ActorComponent
 --Edit Below--
 local YXRunningMachineComponent = {}
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 -- 跑步机组件（挂在 PlayerController 上，每个玩家一份）
 -- 作用：永久增加玩家的面板速度，再由面板速度按分段对数公式推算出实际移动速度倍率。
 -- 规则：
@@ -10,46 +11,46 @@ local YXRunningMachineComponent = {}
 --   4. 面板速度是永久值（保存在 PlayerState 上，不挂 Pawn），死亡不会丢；
 --      实际移动速度倍率由面板速度推算：M = clamp(A_i·ln(S) + B_i, 0.8, 20)，每步 Set 到 Pawn 属性上；
 --   5. 倍率是面板速度的推导结果：任何来源改面板速度都要重新推算倍率，别处不要直接累加倍率属性；
---   6. 开始时把玩家吸附到机器中心（保持 Z，面朝机器 +X）并锁定移动输入，玩家走不出去；
+--   6. 开始时把玩家吸附到履带表面（面朝机器 +X）并锁定移动输入，玩家走不出去；
 --      吸附时先清零入射速度并短时纠偏，避免高速进入时被惯性带偏；
 --      跑步期间禁止跳跃、蹲下、开火与近战，全部限制统一由 `LockPawnControl` / `UnlockPawnControl` 管理；
 --      停止只有一个入口：`C2S_StopRunning`（客户端 UI 按钮接入时调它）；GM 与死亡也会停止，
 --      停止时解除全部限制、解锁移动，并沿入场方向把玩家移出 Box 范围。
-local StrengthStepSeconds = 1
-local StrengthStepAmount = "1"
+local StrengthStepSeconds = StealXConfig.RunningMachine.StrengthStepSeconds
+local StrengthStepAmount = StealXConfig.RunningMachine.StrengthStepAmount
 
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local TrackTablePath = "Asset/Data/Table/YX_TrackTable.YX_TrackTable"
 
 -- 复活后检测新 Pawn 的轮询间隔（秒）
-YXRunningMachineComponent.NewPawnCheckInterval = 0.5
+YXRunningMachineComponent.NewPawnCheckInterval = StealXConfig.RunningMachine.NewPawnCheckInterval
 
 -- 倍率监听的 Pawn 轮询间隔（秒）：Pawn 可能晚于组件生成，复活还会换新 Pawn
-YXRunningMachineComponent.SpeedWatchInterval = 0.5
+YXRunningMachineComponent.SpeedWatchInterval = StealXConfig.RunningMachine.SpeedWatchInterval
 
 -- 基础步间隔（秒）：速度倍率为 1 时走一步的时长。由角色冲刺动画折算而来：
 -- StandSprint 一个循环约 0.5s、含 2 步 → 单步 0.25s
-YXRunningMachineComponent.BaseStepInterval = 0.25
+YXRunningMachineComponent.BaseStepInterval = StealXConfig.RunningMachine.BaseStepInterval
 
 -- 单步间隔下限（秒）：速度倍率无限增长时，防止定时器退化成每帧触发
-YXRunningMachineComponent.MinStepInterval = 0.1
+YXRunningMachineComponent.MinStepInterval = StealXConfig.RunningMachine.MinStepInterval
 
 -- 停止时把玩家移出 Box 范围的安全余量（单位：世界坐标），在 Box 边缘外再多推一点
-YXRunningMachineComponent.ExitExtraMargin = 150
+YXRunningMachineComponent.ExitExtraMargin = StealXConfig.RunningMachine.ExitExtraMargin
 
 -- 传送后屏蔽 overlap 抖动的时长（秒）：传送会让 Pawn 位置突变，引擎可能把 EndOverlap
 -- 排到下一帧甚至更晚，用一段时间窗口才能可靠罩住抖动，不会被误判为「玩家离开」
-YXRunningMachineComponent.SnapGuardDuration = 0.3
+YXRunningMachineComponent.SnapGuardDuration = StealXConfig.RunningMachine.SnapGuardDuration
 
 -- 吸附后纠偏窗口（秒）：锁输入的 RPC 有一个往返延迟，这期间客户端仍在跑，
 -- 清速度解决不了这段位移，靠吸附后短时间内反复对齐中心把它压回来
-YXRunningMachineComponent.SnapPinDuration = 0.3
+YXRunningMachineComponent.SnapPinDuration = StealXConfig.RunningMachine.SnapPinDuration
 
 -- 纠偏轮询间隔（秒）
-YXRunningMachineComponent.SnapPinInterval = 0.05
+YXRunningMachineComponent.SnapPinInterval = StealXConfig.RunningMachine.SnapPinInterval
 
 -- 纠偏阈值：水平偏差超过这个距离（单位：世界坐标）才回拉，避免无意义的传送抖动
-YXRunningMachineComponent.SnapPinTolerance = 20
+YXRunningMachineComponent.SnapPinTolerance = StealXConfig.RunningMachine.SnapPinTolerance
 
 -- 控制锁定时禁用的动作状态（GameplayTag 名）：跳跃、下蹲、开火、近战
 -- 用 SetDynamicStateDisabled 做禁用计数（+1 / -1 配对），不会干扰其他系统对同一状态的禁用；
@@ -73,24 +74,11 @@ YXRunningMachineComponent.CoreSpeedAttrName = "UGCGeneralMoveSpeedScale"
 -- 每项 = { 面板速度 S, 实际倍率 M }，按 S 升序；相邻两锚点之间用 M = A·ln(S) + B
 -- A、B 不用手填，由相邻两点自动算出，保证曲线过每个锚点且处处连续（斜率在锚点处会拐折）
 -- 「区域」只是策划标定锚点用的命名：玩家实际速度只由自己的面板速度决定，进区域不会突变
-YXRunningMachineComponent.SpeedAnchorPoints = {
-    { 10, 0.80 },                -- 新手荒坟
-    { 900, 1.20 },               -- 地主老坟
-    { 10000, 1.90 },             -- 青铜古墓
-    { 40000, 2.60 },             -- 春秋战国墓
-    { 170000, 3.50 },            -- 秦始皇陵
-    { 700000, 4.40 },            -- 大唐皇陵
-    { 2500000, 5.20 },           -- 宋代藏宝阁
-    { 17500000, 6.10 },          -- 明清皇家宝库
-    { 700000000, 7.00 },         -- 西域黄金古墓
-    { 2500000000, 7.80 },        -- 海底沉船墓
-    { 7000000000, 8.60 },        -- 上古神话墓
-    { 20000000000, 9.50 },       -- 史前外星遗迹
-}
+YXRunningMachineComponent.SpeedAnchorPoints = StealXConfig.RunningMachine.SpeedAnchorPoints
 
 -- 实际倍率的钳制区间
-YXRunningMachineComponent.MinSpeedScale = 0.8
-YXRunningMachineComponent.MaxSpeedScale = 20
+YXRunningMachineComponent.MinSpeedScale = StealXConfig.RunningMachine.MinSpeedScale
+YXRunningMachineComponent.MaxSpeedScale = StealXConfig.RunningMachine.MaxSpeedScale
 
 -- 分段系数缓存：锚点表是常量，进程内只算一次（双端各自缓存）
 YXRunningMachineComponent.SpeedSegments = nil
@@ -202,12 +190,12 @@ end
 -- 玩家在跑步机上被锁了移动、实际速度是 0，动画蓝图只会播 Idle；这里把身体 Mesh 切到单节点循环播放奔跑序列，
 -- 停止时切回动画蓝图。带着原始宝物时 Mesh 归搬运动画管（UGCPlayerPawn），这里不播也不还原。
 -- 播放速率区间：倍率低于下限不放慢，高于上限不再加速（上限越高腿摆越快，过高会鬼畜）
-YXRunningMachineComponent.RunAnimRateMin = 1.0
-YXRunningMachineComponent.RunAnimRateMax = 4.0
+YXRunningMachineComponent.RunAnimRateMin = StealXConfig.RunningMachine.RunAnimRateMin
+YXRunningMachineComponent.RunAnimRateMax = StealXConfig.RunningMachine.RunAnimRateMax
 -- 播放速率跟随倍率的刷新间隔（秒）：倍率每步都在涨，每步刷会一顿一顿
-YXRunningMachineComponent.RunAnimRefreshInterval = 5.0
+YXRunningMachineComponent.RunAnimRefreshInterval = StealXConfig.RunningMachine.RunAnimRefreshInterval
 -- 服务端「正在跑的玩家列表」快照的广播间隔（秒）：给中途加入或漏收即时广播的客户端补播
-YXRunningMachineComponent.RunningSnapshotInterval = 5.0
+YXRunningMachineComponent.RunningSnapshotInterval = StealXConfig.RunningMachine.RunningSnapshotInterval
 -- 本端正在播原地跑的角色：Pawn -> { Timer = 速率刷新定时器 }
 YXRunningMachineComponent.RunAnimStates = {}
 -- 本端正在跑步机上的角色：Pawn -> true（带原始宝物时 Mesh 归搬运动画管，这个标记仍要留着）
@@ -579,7 +567,7 @@ end
 function YXRunningMachineComponent:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
         if self.ActiveMachine then
-            if UE.IsValid(self.ActiveMachine) then self.ActiveMachine.bBeltRunning = false end
+            if UE.IsValid(self.ActiveMachine) then self.ActiveMachine:SetBeltRunning(false) end
             local State = UGCGameSystem.GetPlayerStateByPlayerController(self:GetOwner())
             if UE.IsValid(State) then State:SetRunningMachineState(false) end
         end
@@ -662,26 +650,26 @@ function YXRunningMachineComponent:GetTrackConfig(ID)
     return self.TracksByID[ID]
 end
 
--- 仅供本组件使用。拖尾列为完整倍率，例如灰色 1.5 倍。未装备、缺行和无效倍率沿用基础 1 倍。
+-- 仅供本组件使用。拖尾列为完整倍率，例如灰色 1.5 倍。未装备、缺行和无效倍率沿用配置的基础倍率。
 function YXRunningMachineComponent:GetTrackScale(State)
     local Config = State and self:GetTrackConfig(State.TrackID)
     local Rate = Config and Config.Multiplier
-    return Rate and Rate > 0 and Rate < math.huge and Rate or 1
+    return Rate and Rate > 0 and Rate < math.huge and Rate or StealXConfig.RunningMachine.DefaultTrackScale
 end
 
--- 仅供本组件使用。购买、活动和好友加成暂留占位。
+-- 仅供本组件使用。训练、活动和好友加成暂用全员统一值。
 function YXRunningMachineComponent:GetTrainScale()
-    return 0
+    return StealXConfig.RunningMachine.TrainScale
 end
 
--- 仅供本组件使用。活动加成暂为零。
+-- 仅供本组件使用。活动加成与拖尾倍率相加。
 function YXRunningMachineComponent:GetActivityScale()
-    return 0
+    return StealXConfig.RunningMachine.ActivityScale
 end
 
 -- 仅供本组件使用。0.1 表示好友额外加成 10%。
 function YXRunningMachineComponent:GetFriendBonus()
-    return 0
+    return StealXConfig.RunningMachine.FriendBonus
 end
 
 -- 仅供本组件使用。只有小倍率转成万分点，基础收益和每步结果始终用十进制字符串。
@@ -834,11 +822,11 @@ function YXRunningMachineComponent:TryStartRunning()
 
     if self.StrengthMachine then self:StopStrengthTraining() end
     self.ActiveMachine = Machine
-    Machine.MachineLevel = PlayerState.RunningMachineLevel or 1
-    Machine.bBeltRunning = true
+    Machine:SetMachineLevel(PlayerState.RunningMachineLevel or StealXConfig.RunningMachine.InitialLevel)
+    Machine:SetBeltRunning(true)
     self.ActivePawn = Pawn
     self.ActiveCfg = Cfg
-    self.ActiveLevel = PlayerState.RunningMachineLevel or 1
+    self.ActiveLevel = PlayerState.RunningMachineLevel or StealXConfig.RunningMachine.InitialLevel
     Pawn.RunningTrackID = PlayerState.TrackID or 0
 
     -- 强制吸附：把玩家移到跑步机中心并锁定移动输入
@@ -924,8 +912,9 @@ end
 --- 纠偏一次：偏差超过阈值就把玩家拉回机器中心（水平对齐，Z 跟随当前值）
 --- 执行端：仅服务端
 function YXRunningMachineComponent:OnSnapPinTick()
+    if not UGCGameSystem.IsServer() then return end
     -- 跑步已停止 / Pawn 已失效：纠偏没有意义，直接收工
-    if self.ActiveMachine == nil or not self:IsPawnUsable(self.ActivePawn) then
+    if not UE.IsValid(self.ActiveMachine) or not self:IsPawnUsable(self.ActivePawn) then
         self:StopSnapPin()
         return
     end
@@ -946,7 +935,8 @@ function YXRunningMachineComponent:OnSnapPinTick()
     local DirX = (PawnLoc.X or 0) - (MachineLoc.X or 0)
     local DirY = (PawnLoc.Y or 0) - (MachineLoc.Y or 0)
     local Dist = math.sqrt(DirX * DirX + DirY * DirY)
-    if Dist <= self.SnapPinTolerance then
+    local TargetZ = self.ActiveMachine:GetRunningCenterZ(self.ActivePawn, PawnLoc.Z)
+    if Dist <= self.SnapPinTolerance and PawnLoc.Z >= TargetZ - StealXConfig.RunningMachine.BeltClearance then
         return
     end
 
@@ -958,7 +948,7 @@ function YXRunningMachineComponent:OnSnapPinTick()
 
     -- 回拉也是传送：继续屏蔽 overlap 抖动，避免被误判为离开
     self:BeginSnapGuard()
-    UGCPlayerControllerSystem.TeleportTo(PC, MachineLoc.X, MachineLoc.Y, PawnLoc.Z)
+    UGCPlayerControllerSystem.TeleportTo(PC, MachineLoc.X, MachineLoc.Y, TargetZ)
 end
 
 -- ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐ 控制锁定（对外唯一入口） ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
@@ -1023,12 +1013,13 @@ function YXRunningMachineComponent:UnlockPawnControl(Pawn)
     self:NotifyControlLock(false)
 end
 
---- 把玩家吸附到跑步机中心（保持 Z，面朝机器 +X），并锁住移动与全部动作
+--- 把玩家吸附到履带表面（面朝机器 +X），并锁住移动与全部动作
 --- 玩家只能靠离开接口停止（C2S_StopRunning / GM），停止时沿入场方向把玩家移出 Box 范围
 --- 执行端：仅服务端
 ---@param Machine BP_RunningMachine_Base 跑步机 Actor
 ---@param Pawn UGCPlayerPawn 要吸附的玩家 Pawn
 function YXRunningMachineComponent:SnapPawnToMachine(Machine, Pawn)
+    if not UGCGameSystem.IsServer() then return end
     if Machine == nil or Pawn == nil then
         return
     end
@@ -1040,6 +1031,7 @@ function YXRunningMachineComponent:SnapPawnToMachine(Machine, Pawn)
         return
     end
 
+    local TargetZ = Machine:GetRunningCenterZ(Pawn, PawnLoc.Z)
     -- 记录入场位置：停止时沿「机器中心 → 入场点」方向把玩家移出 Box
     self.EnterLocation = { X = PawnLoc.X, Y = PawnLoc.Y, Z = PawnLoc.Z }
 
@@ -1053,7 +1045,7 @@ function YXRunningMachineComponent:SnapPawnToMachine(Machine, Pawn)
     -- 服务端直接 SetActorLocation 会被客户端的移动预测覆盖回去（表现为"没吸附"）
     local PC = self:GetOwner()
     if PC ~= nil then
-        UGCPlayerControllerSystem.TeleportTo(PC, MachineLoc.X, MachineLoc.Y, PawnLoc.Z)
+        UGCPlayerControllerSystem.TeleportTo(PC, MachineLoc.X, MachineLoc.Y, TargetZ)
     end
 
     -- 一次性锁住移动与全部动作（跳跃 / 下蹲 / 开火 / 近战），只能通过离开接口解除
@@ -1062,8 +1054,8 @@ function YXRunningMachineComponent:SnapPawnToMachine(Machine, Pawn)
     -- 锁输入的 RPC 往返期间客户端还会继续跑，吸附后短时反复对齐中心把这段偏差压回来
     self:StartSnapPin()
 
-    ugcprint(string.format("[YXRunningMachineComponent] 吸附到跑步机中心 (%.0f,%.0f) 保持Z=%.0f，已锁定移动",
-        MachineLoc.X or 0, MachineLoc.Y or 0, PawnLoc.Z or 0))
+    ugcprint(string.format("[YXRunningMachineComponent] 吸附到履带中心 (%.0f,%.0f,%.0f)，已锁定移动",
+        MachineLoc.X, MachineLoc.Y, TargetZ))
 end
 
 --- 停止时把玩家移出 Box 范围：沿「机器中心 → 入场点」方向推到 Box 边缘外
@@ -1196,7 +1188,7 @@ function YXRunningMachineComponent:StopRunning(Reason)
     ugcprint("[YXRunningMachineComponent] 停止跑步, 原因=" .. tostring(Reason))
 
     local Machine = self.ActiveMachine
-    if UE.IsValid(Machine) then Machine.bBeltRunning = false end
+    if UE.IsValid(Machine) then Machine:SetBeltRunning(false) end
     -- 击飞时只松开吸附，保留命中位置和真实的离开碰撞事件。
     local bMoveOut = Reason ~= "pawn_dead" and Reason ~= "switch_machine" and Reason ~= "shovel_hit"
 
@@ -1242,7 +1234,7 @@ function YXRunningMachineComponent:RefreshActiveLevel(Level)
     if not UGCGameSystem.IsServer() or not UE.IsValid(self.ActiveMachine) then return end
     self.ActiveCfg = GameData.GetRunningMachineConfig(Level)
     self.ActiveLevel = Level
-    self.ActiveMachine.MachineLevel = Level
+    self.ActiveMachine:SetMachineLevel(Level)
 end
 
 --- 走一步：每步立即生效（永久），然后排下一步
@@ -1279,8 +1271,8 @@ function YXRunningMachineComponent:OnStep()
         return
     end
     -- 仅等级变化时重新选行，后续每步沿用当前配置。
-    local Level = State.RunningMachineLevel or 1
-    if Level ~= (self.ActiveLevel or 1) then
+    local Level = State.RunningMachineLevel or StealXConfig.RunningMachine.InitialLevel
+    if Level ~= (self.ActiveLevel or StealXConfig.RunningMachine.InitialLevel) then
         self:RefreshActiveLevel(Level)
     end
     local TrackID = State.TrackID or 0

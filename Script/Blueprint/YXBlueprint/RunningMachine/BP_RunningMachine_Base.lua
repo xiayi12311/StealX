@@ -7,14 +7,16 @@
 ---@field TerritoryID int32
 --Edit Below--
 local BP_RunningMachine_Base = {}
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 
 -- Box 只提供交互范围，履带由服务端确认的跑步状态驱动。
 BP_RunningMachine_Base.bBeltRunning = false
-BP_RunningMachine_Base.MachineLevel = 1
+BP_RunningMachine_Base.MachineLevel = StealXConfig.RunningMachine.InitialLevel
+BP_RunningMachine_Base.MachineOwnerKey = 0
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
-local BeltNearDistance = 2000 -- 厘米，靠近到 20 米恢复逐帧更新
-local BeltFarDistance = 2200 -- 超过 22 米暂停，避免边界反复切换
-local BeltDistanceCheckInterval = 0.25
+local BeltNearDistance = StealXConfig.RunningMachine.BeltNearDistance
+local BeltFarDistance = StealXConfig.RunningMachine.BeltFarDistance
+local BeltDistanceCheckInterval = StealXConfig.RunningMachine.BeltDistanceCheckInterval
 
 -- 公共力量训练点复用碰撞逻辑，不使用跑步机等级外观。
 function BP_RunningMachine_Base:IsStrengthTrainingMachine()
@@ -22,7 +24,66 @@ function BP_RunningMachine_Base:IsStrengthTrainingMachine()
 end
 
 function BP_RunningMachine_Base:GetReplicatedProperties()
-    return "bBeltRunning", "MachineLevel"
+    return "bBeltRunning", "MachineLevel", "MachineOwnerKey"
+end
+
+-- 空闲时允许玩家穿过网格。独立的 Box 始终保留重叠检测。
+function BP_RunningMachine_Base:RefreshMachineCollision()
+    if self:IsStrengthTrainingMachine() then return end
+    local Response = self.bBeltRunning and ECollisionResponse.ECR_Block or ECollisionResponse.ECR_Ignore
+    if UE.IsValid(self.StaticMesh) then
+        self.StaticMesh:SetCollisionResponseToChannel(ECollisionChannel.ECC_Pawn, Response)
+    end
+    if UE.IsValid(self.Belt_ClosedEnds) then
+        self.Belt_ClosedEnds:SetCollisionResponseToChannel(ECollisionChannel.ECC_Pawn, Response)
+    end
+end
+
+function BP_RunningMachine_Base:SetBeltRunning(bRunning)
+    if not UGCGameSystem.IsServer() then return end
+    self.bBeltRunning = bRunning
+    self:RefreshMachineCollision()
+end
+
+function BP_RunningMachine_Base:SetMachineLevel(Level)
+    if not UGCGameSystem.IsServer() or self.MachineLevel == Level then return end
+    self.MachineLevel = Level
+    self:ApplyMachineLevel()
+end
+
+-- 履带世界包围盒已计入组件偏移和缩放，胶囊底部预留 2 厘米落地间隙。
+function BP_RunningMachine_Base:GetRunningCenterZ(Pawn, FallbackZ)
+    if not UGCGameSystem.IsServer() then return end
+    local Belt = self.Belt_ClosedEnds
+    local Capsule = Pawn.CapsuleComponent
+    if not UE.IsValid(Belt) or not UE.IsValid(Capsule) then return FallbackZ end
+    local Center, Extent = Belt:GetBoundsOirgin(), Belt:GetBoundsBoxExtent()
+    if not Center or not Extent or Extent.Z <= 0 then return FallbackZ end
+    return Center.Z + Extent.Z + Capsule:GetScaledCapsuleHalfHeight() + StealXConfig.RunningMachine.BeltClearance
+end
+
+function BP_RunningMachine_Base:OnRep_MachineOwnerKey()
+    if UGCGameSystem.IsServer() or not self.bInitDoOnce then return end
+    self:RefreshMachineVisibility()
+end
+
+-- 只切换机身和履带的本地显示，保留 Box 的上机检测。
+function BP_RunningMachine_Base:RefreshMachineVisibility()
+    if UGCGameSystem.IsServer() or self:IsStrengthTrainingMachine() then return end
+    local OwnerKey = tonumber(self.MachineOwnerKey) or 0
+    local LocalKey = tonumber(UGCGameSystem.GetLocalPlayerKey()) or 0
+    local bHidden = OwnerKey == 0 or (not self.bBeltRunning and OwnerKey ~= LocalKey)
+    if UE.IsValid(self.StaticMesh) then self.StaticMesh:SetHiddenInGame(bHidden, false) end
+    if UE.IsValid(self.Belt_ClosedEnds) then self.Belt_ClosedEnds:SetHiddenInGame(bHidden, false) end
+
+    -- 中途加入时，归属同步可能早于本地玩家初始化。
+    if OwnerKey ~= 0 and not self.bBeltRunning and LocalKey <= 0 and not self.VisibilityRetry then
+        self.VisibilityRetry = UGCTimerUtility.CreateLuaTimer(StealXConfig.RunningMachine.VisibilityRetryInterval, function()
+            if not UE.IsValid(self) then return end
+            self.VisibilityRetry = nil
+            if self.bInitDoOnce then self:RefreshMachineVisibility() end
+        end, false)
+    end
 end
 
 function BP_RunningMachine_Base:OnRep_MachineLevel()
@@ -31,29 +92,36 @@ function BP_RunningMachine_Base:OnRep_MachineLevel()
 end
 
 function BP_RunningMachine_Base:ApplyMachineLevel()
-    if UGCGameSystem.IsServer() or self:IsStrengthTrainingMachine() then return end
+    if self:IsStrengthTrainingMachine() then return end
     local Row = GameData.GetRunningMachineConfig(self.MachineLevel)
     if not Row then
+        self:RefreshMachineCollision()
         ugcprint("[BP_RunningMachine_Base] 找不到跑步机配置 Level=" .. tostring(self.MachineLevel))
         return
     end
-    self:StopBeltScroll()
-    self.BeltSpeed = tonumber(Row.BeltSpeed) or 0
-    if UE.IsValid(self.StaticMesh) and UE.IsValid(Row.MachineMesh) then
+    local bServer = UGCGameSystem.IsServer()
+    if not bServer then
+        self:StopBeltScroll()
+        self.BeltSpeed = tonumber(Row.BeltSpeed) or 0
+    end
+    if UE.IsValid(self.StaticMesh) and UE.IsValid(Row.MachineMesh) and self.StaticMesh.StaticMesh ~= Row.MachineMesh then
         self.StaticMesh:SetStaticMesh(Row.MachineMesh)
     end
     local Belt = self.Belt_ClosedEnds
     if UE.IsValid(Belt) and UE.IsValid(Row.BeltMesh) and Belt.StaticMesh ~= Row.BeltMesh then
         -- 清除旧履带的动态材质覆盖，让新网格使用自己的第 0 槽材质。
-        if UE.IsValid(self.BeltMaterial) then Belt:SetMaterial(0, nil) end
+        if not bServer and UE.IsValid(self.BeltMaterial) then Belt:SetMaterial(0, nil) end
         self.BeltMaterial = nil
         Belt:SetStaticMesh(Row.BeltMesh)
     end
-    if self.bBeltRunning then self:StartBeltScroll() end
+    self:RefreshMachineCollision()
+    if not bServer and self.bBeltRunning then self:StartBeltScroll() end
 end
 
 function BP_RunningMachine_Base:OnRep_bBeltRunning()
     if UGCGameSystem.IsServer() or not self.bInitDoOnce then return end
+    self:RefreshMachineCollision()
+    self:RefreshMachineVisibility()
     if self.bBeltRunning then
         self:StartBeltScroll()
     else
@@ -71,7 +139,8 @@ end
 function BP_RunningMachine_Base:ReceiveBeginPlay()
     BP_RunningMachine_Base.SuperClass.ReceiveBeginPlay(self)
     self:LuaInit()
-    if not UGCGameSystem.IsServer() then self:ApplyMachineLevel() end
+    if not UGCGameSystem.IsServer() then self:RefreshMachineVisibility() end
+    self:ApplyMachineLevel()
 end
 
 function BP_RunningMachine_Base:IsBeltInRange(bScrolling)
@@ -155,6 +224,10 @@ end
 
 function BP_RunningMachine_Base:ReceiveEndPlay()
     if not UGCGameSystem.IsServer() then
+        if self.VisibilityRetry then
+            UGCTimerUtility.RemoveLuaTimer(self.VisibilityRetry)
+            self.VisibilityRetry = nil
+        end
         self:StopBeltScroll()
     end
     if self.bInitDoOnce and UE.IsValid(self.Box) then

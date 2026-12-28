@@ -14,27 +14,38 @@
 --Edit Below--
 ---@type BP_DisplayTable_Base_C
 local BP_DisplayTable_Base = {}
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 
 -- 摆放点相对「台面顶部」的额外高度（cm）：宝物陷进台面填正数、悬空填负数
-BP_DisplayTable_Base.DisplayOffsetZ = 0
+BP_DisplayTable_Base.DisplayOffsetZ = StealXConfig.Territory.DisplayOffsetZ
  
---[[
 function BP_DisplayTable_Base:ReceiveBeginPlay()
     BP_DisplayTable_Base.SuperClass.ReceiveBeginPlay(self)
+    self:TryRegisterStand()
 end
---]]
 
---[[
-function BP_DisplayTable_Base:ReceiveTick(DeltaTime)
-    BP_DisplayTable_Base.SuperClass.ReceiveTick(self, DeltaTime)
+function BP_DisplayTable_Base:TryRegisterStand()
+    local State = UGCGameSystem.GetGameState()
+    if UE.IsValid(State) and State.RegisterDisplayTable then
+        State:RegisterDisplayTable(self)
+        return
+    end
+    self.StandRetry = UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.RegistryRetry, function()
+        if not UE.IsValid(self) or not self.StandRetry then return end
+        self.StandRetry = nil
+        self:TryRegisterStand()
+    end, false)
 end
---]]
 
---[[
 function BP_DisplayTable_Base:ReceiveEndPlay()
-    BP_DisplayTable_Base.SuperClass.ReceiveEndPlay(self) 
+    if self.StandRetry then
+        UGCTimerUtility.RemoveLuaTimer(self.StandRetry)
+        self.StandRetry = nil
+    end
+    if UE.IsValid(self.DisplayRegistry) then self.DisplayRegistry:UnregisterDisplayTable(self) end
+    self.DisplayBounds = nil
+    BP_DisplayTable_Base.SuperClass.ReceiveEndPlay(self)
 end
---]]
 
 --[[
 function BP_DisplayTable_Base:GetReplicatedProperties()
@@ -77,7 +88,7 @@ function BP_DisplayTable_Base:GetDisplayMesh()
     return self.STCustomMesh
 end
 
-local RowSpacing, RowStagger = 55, 32
+local RowSpacing, RowStagger = StealXConfig.Territory.RowSpacing, StealXConfig.Territory.RowStagger
 
 function BP_DisplayTable_Base:GetVisitPoints()
     if UGCGameSystem.IsServer() then return end
@@ -100,7 +111,7 @@ function BP_DisplayTable_Base:GetVisitPoints()
         Out = VectorHelper.Normalize(Out)
         for Index = First, #Points do
             local Front = Points[Index]
-            for Row = 2, 3 do
+            for Row = 2, StealXConfig.Territory.VisitRows do
                 local Offset = VectorHelper.MulNumber(Out, (Row - 1) * RowSpacing)
                 if Row == 2 then
                     Offset.X = Offset.X - Out.Y * RowStagger

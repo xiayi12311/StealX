@@ -7,20 +7,21 @@
 -- 客户端：依据领地同步过来的 OwnerKey 找到「自己的领地」，在屏幕上打印自己的 TerritoryID 与是否处于领地中。
 -- 领地范围判定由领地 Actor（BP_Territory_Base）按碰撞盒子提供。
 local YXTerritoryComponent = {}
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 
 -- 领地蓝图类路径（运行时用于查找场景中的领地；改领地蓝图位置时同步改这里）
 YXTerritoryComponent.TerritoryClassPath = 'Asset/Blueprint/YXBlueprint/Territory/BP_Territory_Base.BP_Territory_Base_C'
 
 -- 认领重试间隔（秒）与最大次数：等场景领地 Actor 就绪，直到认领成功或达到上限
-YXTerritoryComponent.ClaimRetryInterval = 1.0
-YXTerritoryComponent.MaxClaimAttempts = 10
+YXTerritoryComponent.ClaimRetryInterval = StealXConfig.Territory.ClaimRetryInterval
+YXTerritoryComponent.MaxClaimAttempts = StealXConfig.Territory.MaxClaimAttempts
 
 -- 屏幕打印（仅客户端、仅本机玩家）的刷新间隔与显示持续时间（秒）
-YXTerritoryComponent.ScreenPrintInterval = 0.2
-YXTerritoryComponent.ScreenPrintDuration = 0.5
+YXTerritoryComponent.ScreenPrintInterval = StealXConfig.Territory.ScreenPrintInterval
+YXTerritoryComponent.ScreenPrintDuration = StealXConfig.Territory.ScreenPrintDuration
 
 -- 屏幕打印颜色（白色）
-YXTerritoryComponent.ScreenPrintColor = {A = 1, B = 1, G = 1, R = 1}
+YXTerritoryComponent.ScreenPrintColor = StealXConfig.Territory.ScreenPrintColor
 
 function YXTerritoryComponent:ReceiveBeginPlay()
     YXTerritoryComponent.SuperClass.ReceiveBeginPlay(self)
@@ -34,7 +35,7 @@ function YXTerritoryComponent:ReceiveBeginPlay()
     else
         -- 循环定时器：定期在屏幕上打印「是否处于自己的领地中」（不使用 Tick）
         self.PrintTimerHandle = UGCTimerUtility.CreateLuaTimer(self.ScreenPrintInterval, function()
-            self:UpdateTerritoryScreenPrint()
+            if UE.IsValid(self) then self:UpdateTerritoryScreenPrint() end
         end, true)
     end
 end
@@ -46,6 +47,7 @@ function YXTerritoryComponent:ReceiveEndPlay()
     else
         self:StopPrintTimer()
     end
+    self.CachedTerritory = nil
     YXTerritoryComponent.SuperClass.ReceiveEndPlay(self)
 end
 
@@ -96,9 +98,13 @@ end
 
 -- 找到归属为指定玩家的领地（客户端依据同步过来的 OwnerKey 查找）
 function YXTerritoryComponent:FindTerritoryByOwnerKey(PlayerKey)
-    if PlayerKey == nil then
-        return nil
-    end
+    PlayerKey = tonumber(PlayerKey)
+    if not PlayerKey or PlayerKey <= 0 then return nil end
+
+    -- 归属可能因释放、重连而改变，每次命中时仍以同步值为准。
+    local Cached = self.CachedTerritory
+    if UE.IsValid(Cached) and Cached:IsOwnedByKey(PlayerKey) then return Cached end
+    self.CachedTerritory = nil
 
     local TerritoryList = self:GetTerritoryList()
     if TerritoryList == nil then
@@ -107,6 +113,7 @@ function YXTerritoryComponent:FindTerritoryByOwnerKey(PlayerKey)
 
     for _, Territory in ipairs(TerritoryList) do
         if UGCObjectUtility.IsObjectValid(Territory) and Territory:IsOwnedByKey(PlayerKey) then
+            self.CachedTerritory = Territory
             return Territory
         end
     end
@@ -126,6 +133,7 @@ end
 
 -- 本组件是否属于本机玩家（比较本地 PC 与本组件所属 PC）
 function YXTerritoryComponent:IsLocalPlayerComponent()
+    if UGCGameSystem.IsServer() then return false end
     local LocalController = UGCGameSystem.GetLocalPlayerController()
     if LocalController == nil then
         return false
@@ -148,8 +156,8 @@ function YXTerritoryComponent:ClaimTerritory()
 
     self.MyTerritory = nil
 
-    local PlayerKey = self:GetOwnerPlayerKey()
-    if PlayerKey == nil or PlayerKey < 0 then
+    local PlayerKey = tonumber(self:GetOwnerPlayerKey())
+    if not PlayerKey or PlayerKey <= 0 then
         ugcprint("[YXTerritoryComponent] 认领领地失败：取不到玩家 Key")
         return
     end
@@ -194,10 +202,6 @@ function YXTerritoryComponent:ReleaseTerritory()
     local Territory = self.MyTerritory
     self.MyTerritory = nil
     if Territory ~= nil and UGCObjectUtility.IsObjectValid(Territory) then
-        if UE.IsValid(Territory.RunningMachine) then
-            Territory.RunningMachine.bBeltRunning = false
-            Territory.RunningMachine.MachineLevel = 1
-        end
         Territory:Release()
     end
 end
@@ -213,7 +217,7 @@ function YXTerritoryComponent:OnClaimTick()
     self:ClaimTerritory()
     if self:GetMyTerritory() ~= nil then
         self:StopClaimTimer()
-    elseif self.ClaimAttempts >= (tonumber(self.MaxClaimAttempts) or 10) then
+    elseif self.ClaimAttempts >= (tonumber(self.MaxClaimAttempts) or StealXConfig.Territory.MaxClaimAttempts) then
         self:StopClaimTimer()
         ugcprint("[YXTerritoryComponent] 多次尝试后仍未分配到领地")
     end
@@ -252,12 +256,12 @@ function YXTerritoryComponent:UpdateTerritoryScreenPrint()
     local MyID = MyTerritory:GetTerritoryID()
     local Prefix = "领地ID：" .. tostring(MyID) .. "   "
     local Pawn = UGCGameSystem.GetLocalPlayerPawn()
-    local InTerritory = false
+    local bInTerritory = false
     if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
-        InTerritory = MyTerritory:IsPointInside(UGCActorComponentUtility.GetActorLocation(Pawn))
+        bInTerritory = MyTerritory:IsPointInside(UGCActorComponentUtility.GetActorLocation(Pawn))
     end
 
-    if InTerritory then
+    if bInTerritory then
         UGCDebugSystem.PrintToScreen(Prefix .. "处于自己的领地中", self.ScreenPrintColor, self.ScreenPrintDuration)
     else
         UGCDebugSystem.PrintToScreen(Prefix .. "不在自己的领地中", self.ScreenPrintColor, self.ScreenPrintDuration)

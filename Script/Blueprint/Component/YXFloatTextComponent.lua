@@ -1,7 +1,8 @@
 ---@class YXFloatTextComponent_C:ActorComponent
 --Edit Below--
 local YXFloatTextComponent = {}
-local FloatTextZOrder = 1000
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
+local FloatTextZOrder = StealXConfig.FloatText.ZOrder
 
 -- 飘字 Widget 资源路径
 YXFloatTextComponent.WidgetClassPath = 'Asset/UI/BPWidget_FloatText.BPWidget_FloatText_C'
@@ -14,15 +15,15 @@ YXFloatTextComponent.WidgetClassPath = 'Asset/UI/BPWidget_FloatText.BPWidget_Flo
 --      │  AboveHeadOffset
 --      ▼
 --   飘字锚点（V 形的顶点）
-YXFloatTextComponent.HeadHeight = 50
-YXFloatTextComponent.AboveHeadOffset = 0
+YXFloatTextComponent.HeadHeight = StealXConfig.FloatText.HeadHeight
+YXFloatTextComponent.AboveHeadOffset = StealXConfig.FloatText.AboveHeadOffset
 
 -- V 形扩散的横向展开量（屏幕像素）：每条飘字终点相对角色的横向偏移
-YXFloatTextComponent.SpreadSpacing = 45
+YXFloatTextComponent.SpreadSpacing = StealXConfig.FloatText.SpreadSpacing
 -- 同屏最大飘字数量（超出时强制结束最早的一条）
-YXFloatTextComponent.MaxVisibleCount = 6
+YXFloatTextComponent.MaxVisibleCount = math.max(1, math.min(StealXConfig.FloatText.MaxVisibleCount, #StealXConfig.FloatText.SlotOffsetRanks))
 -- 扩散槽位序列（乘 SpreadSpacing；正数向右、负数向左、0 为垂直向上），长度需 >= MaxVisibleCount
-YXFloatTextComponent.SlotOffsetRanks = { 0, 1, -1, 2, -2, 3 }
+YXFloatTextComponent.SlotOffsetRanks = StealXConfig.FloatText.SlotOffsetRanks
 
 --- 引擎回调：初始化飘字列表与槽位表，并把自身登记到 Owner 上（PC.YXFloatTextComponent）
 --- 执行端：双端可用（DS 上不创建 Widget，仅客户端真正有表现）
@@ -61,22 +62,39 @@ function YXFloatTextComponent:ShowFloatTextAt(Actor, Height, Text, Color, TextSc
     local Labels = self.AnchorLabels
     if not Labels or not UGCObjectUtility.IsObjectValid(Actor) then return end
 
-    local Label = {}
+    local Label = { bLoading = true }
     Labels[Label] = true
     function Label.Close()
-        if not Labels[Label] then return end
+        if UGCGameSystem.IsServer() or not Labels[Label] then return end
         Labels[Label] = nil
-        if Label.Widget then
+        if UE.IsValid(Label.Widget) and UE.IsValid(self) then
             self:DestroyFloatTextWidget(Label.Widget)
-            Label.Widget = nil
         end
+        Label.Widget = nil
+    end
+    function Label.Hide(Widget)
+        if UGCGameSystem.IsServer() or not UE.IsValid(Widget) then return end
+        Widget:SetVisibility(ESlateVisibility.Collapsed)
+    end
+    function Label.Replay()
+        if UGCGameSystem.IsServer() or not Labels[Label] then return false end
+        if Label.bLoading then return true end
+        local Widget = Label.Widget
+        if not UE.IsValid(Widget) or not UE.IsValid(Actor) then
+            Label:Close()
+            return false
+        end
+        Widget:StopFloat()
+        Widget:InitFloatText(Actor, Height, 0, Text, Label.Hide)
+        return true
     end
     UGCWidgetUtility.CreateWidgetAsync(UGCGameSystem.GetUGCResourcesFullPath(self.WidgetClassPath), function(Widget)
-        if not Widget then
+        Label.bLoading = false
+        if not UE.IsValid(Widget) then
             Label:Close()
             return
         end
-        if not Labels[Label] or not UGCObjectUtility.IsObjectValid(Actor) then
+        if not Labels[Label] or not UE.IsValid(self) or not UE.IsValid(Actor) then
             UGCWidgetUtility.DestroyWidget(Widget)
             Label:Close()
             return
@@ -85,7 +103,7 @@ function YXFloatTextComponent:ShowFloatTextAt(Actor, Height, Text, Color, TextSc
         if TextScale then Widget.TextScale = TextScale end
         if Color then Widget:SetColorAndOpacity(Color) end
         Widget:AddToViewport(FloatTextZOrder)
-        Widget:InitFloatText(Actor, Height, 0, Text, Label.Close)
+        Label:Replay()
     end)
     return Label
 end
@@ -129,7 +147,7 @@ function YXFloatTextComponent:ShowFloatText(InText)
             Widget:AddToViewport(FloatTextZOrder)
             -- 槽位在回调里分配，同帧连发也能拿到不同槽位
             local SlotIndex = self:GetFreeSlotIndex()
-            local SpreadOffsetX = self.SlotOffsetRanks[SlotIndex] * self.SpreadSpacing
+            local SpreadOffsetX = (self.SlotOffsetRanks[SlotIndex] or 0) * self.SpreadSpacing
             Widget:InitFloatText(AnchorActor, HeightOffset, SpreadOffsetX, InText,
                 function (InWidget) self:FinishFloatText(InWidget) end)
             table.insert(self.ActiveFloatTexts, Widget)

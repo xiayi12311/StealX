@@ -9,7 +9,7 @@ local UGCGameState = {}
 local Delegate = require("common.Delegate")
 UGCGameSystem.UGCRequire('Script.Common.ue_enum_custom')
 UGCGameSystem.UGCRequire('Script.Common.YX_Res')
-UGCGameSystem.UGCRequire('Script.YX_StealXConfig')
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 UGCGameSystem.UGCRequire('Script.Common.VectorHelper')
 UGCGameSystem.UGCRequire('Script.Common.UGCGameData')
 UGCGameSystem.UGCRequire('Script.Common.BigNumber')
@@ -129,10 +129,210 @@ function UGCGameState:SetPawnIgnoreSpecialVolume(Pawn, bIgnore)
     return applied
 end
 
--- function UGCGameState:ReceiveTick(DeltaTime)
+-- 每局、每端各自维护稠密列表。交换末项删除，交互查询只读此列表。
+function UGCGameState:RegisterOriginalTreasure(Actor)
+    if self.bTreasureClosing then return end
+    self.OriginalTreasures = self.OriginalTreasures or {}
+    self.OriginalTreasureIndices = self.OriginalTreasureIndices or {}
+    if self.OriginalTreasureIndices[Actor] then return end
+    local List = self.OriginalTreasures
+    List[#List + 1] = Actor
+    self.OriginalTreasureIndices[Actor] = #List
+    self.TreasureRevision = (self.TreasureRevision or 0) + 1
+end
 
--- end
--- function UGCGameState:ReceiveEndPlay()
- 
--- end
+function UGCGameState:UnregisterOriginalTreasure(Actor)
+    local Index = self.OriginalTreasureIndices and self.OriginalTreasureIndices[Actor]
+    if not Index then return end
+    self:SetAppraisalActive(Actor, false)
+    local List = self.OriginalTreasures
+    local Last = List[#List]
+    List[Index] = Last
+    self.OriginalTreasureIndices[Last] = Index
+    List[#List] = nil
+    self.OriginalTreasureIndices[Actor] = nil
+    self.TreasureRevision = self.TreasureRevision + 1
+end
+
+function UGCGameState:StopAppraisalDisplay()
+    if self.AppraisalDisplayTimer then
+        UGCTimerUtility.RemoveLuaTimer(self.AppraisalDisplayTimer)
+        self.AppraisalDisplayTimer = nil
+    end
+    self.AppraisalHost = nil
+end
+
+-- 专服只负责鉴定结算。主机和客户端仅在有鉴定任务时刷新标牌。
+function UGCGameState:SetAppraisalActive(Actor, bActive)
+    if self.bTreasureClosing then return end
+    if not bActive then
+        if self.AppraisalDisplays then
+            self.AppraisalDisplays[Actor] = nil
+            if not next(self.AppraisalDisplays) then self:StopAppraisalDisplay() end
+        end
+        return
+    end
+    if UGCGameSystem.IsServer() then
+        if self.bAppraisalDedicated == nil then
+            self.bAppraisalDedicated = KismetSystemLibrary.IsDedicatedServer(self)
+        end
+        if self.bAppraisalDedicated then return end
+    end
+    self.AppraisalDisplays = self.AppraisalDisplays or {}
+    self.AppraisalDisplays[Actor] = true
+    if not self.AppraisalDisplayTimer then
+        self.AppraisalDisplayTimer = UGCTimerUtility.CreateLuaTimer(StealXConfig.OriginalTreasure.ProgressInterval, function()
+            if UE.IsValid(self) and self.AppraisalDisplayTimer then self:RefreshAppraisalDisplays() end
+        end, true)
+        if not self.AppraisalDisplayTimer then
+            ugcprint("[UGCGameState] 鉴定标牌定时器创建失败，刷新间隔=" .. tostring(StealXConfig.OriginalTreasure.ProgressInterval))
+        end
+    end
+end
+
+function UGCGameState:GetAppraisalViewer()
+    if not UGCGameSystem.IsServer() then return UGCGameSystem.GetLocalPlayerPawn() end
+    if not UE.IsValid(self.AppraisalHost) then
+        for _, PC in ipairs(UGCGameSystem.GetAllPlayerController(false) or {}) do
+            if UE.IsValid(PC) and UGCPlayerControllerSystem.IsLocalController(PC) then
+                self.AppraisalHost = PC
+                break
+            end
+        end
+    end
+    if not UE.IsValid(self.AppraisalHost) then return end
+    local Key = tonumber(UGCGameSystem.GetPlayerKeyByPlayerController(self.AppraisalHost))
+    if Key and Key > 0 then return UGCGameSystem.GetPlayerPawnByPlayerKey(Key) end
+end
+
+function UGCGameState:RefreshAppraisalDisplays()
+    local Pawn = self:GetAppraisalViewer()
+    local Origin = UE.IsValid(Pawn) and UGCActorComponentUtility.GetActorLocation(Pawn)
+    local Now = self:GetServerWorldTimeSeconds()
+    for Actor in pairs(self.AppraisalDisplays) do
+        if UE.IsValid(Actor) and Actor:IsIncubating() then
+            Actor:TickIncubateWidget(Origin, Now)
+        else
+            self.AppraisalDisplays[Actor] = nil
+        end
+    end
+    if not next(self.AppraisalDisplays) then self:StopAppraisalDisplay() end
+end
+
+-- 展台预摆，注册时去重，销毁时移出。两个展台蓝图共用这份列表。
+function UGCGameState:RegisterDisplayTable(Stand)
+    if self.bTreasureClosing or Stand.DisplayRegistry == self then return end
+    self.DisplayStands = self.DisplayStands or {}
+    table.insert(self.DisplayStands, Stand)
+    Stand.DisplayRegistry = self
+end
+
+function UGCGameState:UnregisterDisplayTable(Stand)
+    for I, Item in ipairs(self.DisplayStands or {}) do
+        if Item == Stand then
+            table.remove(self.DisplayStands, I)
+            break
+        end
+    end
+    Stand.DisplayRegistry = nil
+end
+
+-- 成品按实例登记。换抱时新旧宝物可能短暂同属一个玩家，注销只清自己的索引。
+function UGCGameState:RegisterFinishedTreasure(Actor)
+    if self.bTreasureClosing then return end
+    self.FinishedTreasures = self.FinishedTreasures or {}
+    self.FinishedTreasures[Actor] = true
+    self.HeldTreasures = self.HeldTreasures or {}
+    self:UpdateHeldTreasure(Actor)
+end
+
+function UGCGameState:UpdateHeldTreasure(Actor, bRemoving)
+    if not self.FinishedTreasures or not self.FinishedTreasures[Actor] then return end
+    local Old = Actor.IndexedHolderKey
+    local Key = not bRemoving and Actor:IsHeld() and tonumber(Actor.HolderKey) or 0
+    if Key <= 0 then Key = nil end
+    if Old ~= Key then
+        local Previous = Old and self.HeldTreasures[Old]
+        if Previous then
+            for I = #Previous, 1, -1 do
+                if Previous[I] == Actor then table.remove(Previous, I) break end
+            end
+            if #Previous == 0 then self.HeldTreasures[Old] = nil end
+        end
+        Actor.IndexedHolderKey = Key
+        if Key then
+            local Held = self.HeldTreasures[Key] or {}
+            Held[#Held + 1] = Actor
+            self.HeldTreasures[Key] = Held
+        end
+    end
+    if bRemoving then self.FinishedTreasures[Actor] = nil end
+end
+
+-- 所有彩虹使用相同相位，一轮只生成一个颜色。
+function UGCGameState:StopRainbowTimer()
+    if UGCGameSystem.IsServer() then return end
+    if self.RainbowTimer then
+        UGCTimerUtility.RemoveLuaTimer(self.RainbowTimer)
+        self.RainbowTimer = nil
+    end
+    self.RainbowColor = nil
+end
+
+function UGCGameState:RefreshRainbowMaterials()
+    if UGCGameSystem.IsServer() then return end
+    local T = UGCGameSystem.GetTimeSeconds(self) * StealXConfig.Treasure.RainbowSpeed
+    local Phase = 2 * math.pi / 3
+    local Center, Amplitude = StealXConfig.Treasure.RainbowCenter, StealXConfig.Treasure.RainbowAmplitude
+    self.RainbowColor = KismetMathLibrary.MakeColor(
+        Center + Amplitude * math.sin(T), Center + Amplitude * math.sin(T + Phase),
+        Center + Amplitude * math.sin(T + 2 * Phase), 1)
+    for Actor, Material in pairs(self.RainbowMaterials) do
+        if UE.IsValid(Actor) and UE.IsValid(Material) then
+            Material:SetVectorParameterValue("Tint1", self.RainbowColor)
+        else
+            self.RainbowMaterials[Actor] = nil
+        end
+    end
+    if not next(self.RainbowMaterials) then self:StopRainbowTimer() end
+end
+
+function UGCGameState:SetRainbowMaterial(Actor, Material)
+    if UGCGameSystem.IsServer() or self.bTreasureClosing then return end
+    if not UE.IsValid(Material) then
+        if self.RainbowMaterials then
+            self.RainbowMaterials[Actor] = nil
+            if not next(self.RainbowMaterials) then self:StopRainbowTimer() end
+        end
+        return
+    end
+    self.RainbowMaterials = self.RainbowMaterials or {}
+    self.RainbowMaterials[Actor] = Material
+    if self.RainbowTimer then
+        Material:SetVectorParameterValue("Tint1", self.RainbowColor)
+        return
+    end
+    self:RefreshRainbowMaterials()
+    self.RainbowTimer = UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.RainbowInterval, function()
+        if UE.IsValid(self) and self.RainbowTimer then self:RefreshRainbowMaterials() end
+    end, true)
+end
+
+function UGCGameState:ReceiveEndPlay()
+    self.bTreasureClosing = true
+    if not UGCGameSystem.IsServer() then self:StopRainbowTimer() end
+    self.RainbowMaterials = nil
+    self.FinishedTreasures = nil
+    self.HeldTreasures = nil
+    self.DisplayStands = nil
+    self.FloatCamera = nil
+    self:StopAppraisalDisplay()
+    self.AppraisalDisplays = nil
+    self.OriginalTreasureIndices = nil
+    self.OriginalTreasures = nil
+    self.AppraisalClasses = nil
+    local Parent = UGCGameState.SuperClass
+    if Parent and Parent.ReceiveEndPlay then Parent.ReceiveEndPlay(self) end
+end
+
 return UGCGameState;

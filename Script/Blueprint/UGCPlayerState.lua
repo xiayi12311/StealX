@@ -1,6 +1,7 @@
 ---@class UGCPlayerState_C:BP_UGCPlayerState_C
 --Edit Below--
 local UGCPlayerState = {}
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local QuickItem = UGCGameSystem.UGCRequire("Script.Common.QuickBarItem")
 local QuickKey = "QuickBar"
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
@@ -8,8 +9,8 @@ local Delegate = require("common.Delegate")
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
 
 local SpeedArchiveKey = "PlayerPanelSpeed"
-local SpeedSaveInterval = 3
-local InitialPanelSpeed = "10"
+local SpeedSaveInterval = StealXConfig.RunningMachine.SpeedSaveInterval
+local InitialPanelSpeed = StealXConfig.RunningMachine.InitialPanelSpeed
 
 local ShovelLevelKey = "ShovelLevel"
 local StrengthArchiveKey = "PlayerStrength"
@@ -391,7 +392,7 @@ function UGCPlayerState:SellBagItem(PC, bOriginal, Slot, Price)
     if not self:IsSingleSaveSizeEnough(Saved) or not self:IsTotalSizeEnough(Key, Saved)
         or not UGCBackpackSystemV2.CheckInitPersistCompleted(PC) then return false end
 
-    local CoinItemID = 8310002
+    local CoinItemID = StealXConfig.Treasure.CoinItemID
     local Added = PC:YXAddItem(CoinItemID, Price) or 0
     local Kind = bOriginal and "O" or "F"
     local Layout = QuickItem.RemoveLayout(self.QuickLayout, Kind, Slot)
@@ -790,7 +791,7 @@ function UGCPlayerState:SaveTreasureDisplay(Entry, TableID, bPlacing)
             if not bPlacing and TableID == 0 and not GameData.OccupiesTreasureBagSlot(Item)
                 and not self:HasTreasureBagSpace(false) then return false end
             -- 下一帧读取放置结果，兼容没有编号的展台。
-            UGCTimerUtility.CreateLuaTimer(0.1, function()
+            UGCTimerUtility.CreateLuaTimer(StealXConfig.Treasure.QuickBarRefreshDelay, function()
                 if not UE.IsValid(self) then return end
                 local Bar = self:GetQuickBar()
                 if Bar then Bar:Publish(self) end
@@ -859,9 +860,9 @@ function UGCPlayerState:LoadTrainingLevels()
     if not UGCGameSystem.IsServer() then return end
     local ShovelLevel = tonumber(self:GetDataByKey(ShovelLevelKey, 1))
     self.ShovelLevel = UGCPlayerState.IsValidShovelLevel(ShovelLevel) and ShovelLevel or 1
-    local Level = tonumber(self:GetDataByKey("RunningMachineLevel", 1))
+    local Level = tonumber(self:GetDataByKey("RunningMachineLevel", StealXConfig.RunningMachine.InitialLevel))
     local TrackID = tonumber(self:GetDataByKey("TrackID", 0))
-    self.RunningMachineLevel = Level and GameData.GetRunningMachineConfig(Level) and Level or 1
+    self.RunningMachineLevel = Level and GameData.GetRunningMachineConfig(Level) and Level or StealXConfig.RunningMachine.InitialLevel
     self:RefreshRunningMachineLevel()
     self.TrackID = TrackID and TrackID > 0 and TrackID <= 2147483647 and TrackID % 1 == 0 and TrackID or 0
 end
@@ -877,7 +878,7 @@ function UGCPlayerState:RefreshRunningMachineLevel()
     if UE.IsValid(Training) and Training.ActiveMachine == Machine then
         Training:RefreshActiveLevel(self.RunningMachineLevel)
     else
-        Machine.MachineLevel = self.RunningMachineLevel
+        Machine:SetMachineLevel(self.RunningMachineLevel)
     end
 end
 

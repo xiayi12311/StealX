@@ -36,6 +36,7 @@
 ---@field WrapBox_Treasure UWrapBox
 --Edit Below--
 local BPWidget_TreasureShop = {}
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local TreasureTablePath = GameData.TreasureTablePath
 local ItemClassPath = "Asset/UI/BPWidget_TreasureShopItem.BPWidget_TreasureShopItem_C"
@@ -151,7 +152,7 @@ function BPWidget_TreasureShop:ShowTreasure(bForceRefresh)
     -- 切回宝物页时沿用在途请求。出售成功强制刷新，长时间未收到响应允许重试。
     if not bForceRefresh then
         if not Pending and not bSwitching then return end
-        if Pending and Now - Pending.LastProgress < 3 then
+        if Pending and Now - Pending.LastProgress < StealXConfig.Treasure.PageTimeout then
             if bSwitching then self:SelectTab(false) end
             return
         end

@@ -2,63 +2,9 @@
 --Edit Below--
 local YX_DisplayTableComponent = {}
 
-YX_DisplayTableComponent.DisplayTableCacheInterval = 0.2
--- 展台蓝图类路径列表（改展台蓝图位置时同步改这里）：正式展台与测试展台（DisplayTest）都算展台
-YX_DisplayTableComponent.DisplayTableClassPaths = {
-    'Asset/Blueprint/YXBlueprint/DisplayTable/BP_DisplayTable_Base.BP_DisplayTable_Base_C',
-    'Asset/Blueprint/YXBlueprint/DisplayTable/DisplayTest.DisplayTest_C',
-}
-
---- 按路径取类（缓存一次）
---- 执行端：双端可用
----@param ClassPath string 蓝图类路径
----@return UClass|nil 加载失败返回 nil
-function YX_DisplayTableComponent:GetClassByPath(ClassPath)
-    if self.PathClassCache == nil then
-        self.PathClassCache = {}
-    end
-
-    local Cached = self.PathClassCache[ClassPath]
-    if Cached ~= nil then
-        return Cached
-    end
-
-    local Class = UGCObjectUtility.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(ClassPath))
-    if Class == nil then
-        ugcprint("[YX_DisplayTableComponent] 加载类失败: " .. tostring(ClassPath))
-        return nil
-    end
-
-    self.PathClassCache[ClassPath] = Class
-    return Class
-end
-
---- 取场景内全部展台（带 0.2s 缓存）
---- 执行端：双端可用
----@return table|nil 展台列表
 function YX_DisplayTableComponent:GetDisplayTableList()
-    local Now = UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())
-    if Now ~= nil and self.DisplayTableListCache ~= nil
-        and (Now - (tonumber(self.DisplayTableListCacheTime) or -1000)) < (tonumber(self.DisplayTableCacheInterval) or 0.2) then
-        return self.DisplayTableListCache
-    end
-
-    local List = {}
-    for _, ClassPath in ipairs(self.DisplayTableClassPaths) do
-        local Class = self:GetClassByPath(ClassPath)
-        if Class ~= nil then
-            local Actors = UGCActorComponentUtility.GetAllActorsOfClass(UGCGameSystem.GetGameState(), Class)
-            if Actors ~= nil then
-                for _, Actor in ipairs(Actors) do
-                    List[#List + 1] = Actor
-                end
-            end
-        end
-    end
-
-    self.DisplayTableListCache = List
-    self.DisplayTableListCacheTime = Now
-    return List
+    local State = UGCGameSystem.GetGameState()
+    return UE.IsValid(State) and State.DisplayStands or {}
 end
 
 function YX_DisplayTableComponent:GetDisplayedTreasure(Table)
@@ -88,36 +34,30 @@ function YX_DisplayTableComponent:GetDisplayLocation(Table)
     return Vector.New(Center.X, Center.Y, Center.Z + Extent.Z + (tonumber(Table.DisplayOffsetZ) or 0))
 end
 
---- 角色是否站在本展台的 Box 内（手工做盒判定：盒体可能旋转过，这里按未旋转近似，和跑步机同一套做法）
---- 执行端：双端可用
----@param PawnLoc Vector 当次查询的角色位置
----@return boolean 在盒内为 true
-function YX_DisplayTableComponent:IsPawnInsideBox(Table, PawnLoc)
-    local Box = Table.Box
-    if Box == nil or PawnLoc == nil then return false end
-
-    local BoxLoc = nil
-    if Box.K2_GetComponentLocation ~= nil then
-        BoxLoc = Box:K2_GetComponentLocation()
-    end
-    if BoxLoc == nil then
-        -- 拿不到组件世界坐标时，按「盒体居中在展台原点」近似（多数展台就是这么摆的）
-        BoxLoc = UGCActorComponentUtility.GetActorLocation(Table)
-    end
-    if BoxLoc == nil then
-        return false
-    end
-
+-- 两种预摆展台都按世界轴判定。运行时移动或缩放后调用此方法更新。
+function YX_DisplayTableComponent:RefreshDisplayBounds(Stand)
+    Stand.DisplayBounds = nil
+    local Box = Stand.Box
+    if not UE.IsValid(Box) then return end
+    local Center = Box.K2_GetComponentLocation and Box:K2_GetComponentLocation()
+        or UGCActorComponentUtility.GetActorLocation(Stand)
     local Extent = Box:GetScaledBoxExtent()
-    if Extent == nil then
-        return false
-    end
+    if not Center or not Extent then return end
+    Stand.DisplayBounds = {
+        MinX = Center.X - Extent.X, MaxX = Center.X + Extent.X,
+        MinY = Center.Y - Extent.Y, MaxY = Center.Y + Extent.Y,
+        MinZ = Center.Z - Extent.Z, MaxZ = Center.Z + Extent.Z,
+    }
+    return Stand.DisplayBounds
+end
 
-    local DX = math.abs(PawnLoc.X - BoxLoc.X)
-    local DY = math.abs(PawnLoc.Y - BoxLoc.Y)
-    local DZ = math.abs(PawnLoc.Z - BoxLoc.Z)
-
-    return DX <= Extent.X and DY <= Extent.Y and DZ <= Extent.Z
+function YX_DisplayTableComponent:IsPawnInsideBox(Stand, PawnLoc)
+    if not PawnLoc then return false end
+    local Bounds = Stand.DisplayBounds or self:RefreshDisplayBounds(Stand)
+    if not Bounds then return false end
+    return PawnLoc.X >= Bounds.MinX and PawnLoc.X <= Bounds.MaxX
+        and PawnLoc.Y >= Bounds.MinY and PawnLoc.Y <= Bounds.MaxY
+        and PawnLoc.Z >= Bounds.MinZ and PawnLoc.Z <= Bounds.MaxZ
 end
 
 -- 服务端取已认领的基地，客户端按同步的归属查找。未分配或归属尚未同步时不允许摆放。

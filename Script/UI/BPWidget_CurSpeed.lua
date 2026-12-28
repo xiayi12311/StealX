@@ -5,10 +5,13 @@
 ---@field TextBlock_CurSpeedScale UTextBlock
 --Edit Below--
 local BPWidget_CurSpeed = { bInitDoOnce = false }
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 -- 速度倍率的兜底刷新间隔（秒）
 -- 属性变化事件不一定都收得到：复活换了 Pawn 后旧委托就失效了，GM 改值也不保证每条都通知到客户端，
 -- 低频轮询保证文字始终跟着真实数值
-local RefreshInterval = 0.2
+local SpeedDisplay = StealXConfig.RunningMachine
+local RefreshInterval = SpeedDisplay.HudRefreshInterval
+local ScaleFormat = "%." .. tostring(SpeedDisplay.ScaleDecimals) .. "f"
 local SpeedScaleAttrName = "UGCGeneralMoveSpeedScale"
 -- 仅本控件使用。总值按原规则四舍五入；单步飘字保留实际小数，避免把 2.5 显示为 3。
 function BPWidget_CurSpeed.FormatPanelSpeed(Value, bStep)
@@ -19,13 +22,13 @@ function BPWidget_CurSpeed.FormatPanelSpeed(Value, bStep)
     if bStep then
         local Short = BigNumber.Compact(Whole)
         if Short ~= Whole then return Short end
-        if #Fraction <= 4 then return Text end
+        if #Fraction <= SpeedDisplay.StepDecimals then return Text end
         -- 长尾小数仅缩短飘字，极小的正收益仍显示非零值。
-        local Part = Fraction:sub(1, 4):gsub("0+$", "")
+        local Part = Fraction:sub(1, SpeedDisplay.StepDecimals):gsub("0+$", "")
         if Part ~= "" then return Whole .. "." .. Part end
         if Whole ~= "0" then return Whole end
         local First = Fraction:find("[1-9]")
-        local Rest = Fraction:sub(First + 1, First + 2):gsub("0+$", "")
+        local Rest = Fraction:sub(First + 1, First + SpeedDisplay.TinyStepDecimals):gsub("0+$", "")
         return Fraction:sub(First, First) .. (Rest ~= "" and "." .. Rest or "") .. "e-" .. First
     end
     if Fraction:sub(1, 1) >= "5" then
@@ -138,7 +141,7 @@ function BPWidget_CurSpeed:RefreshSpeed()
         self.TextBlock_CurSpeed:SetText(PanelText)
     end
     -- TextBlock_CurSpeedScale 显示速度倍率（由面板速度按分段对数公式推算）
-    local ScaleText = string.format("%.4f", self:GetDisplaySpeed())
+    local ScaleText = string.format(ScaleFormat, self:GetDisplaySpeed())
     if ScaleText ~= self.LastScaleText then
         self.LastScaleText = ScaleText
         self.TextBlock_CurSpeedScale:SetText(ScaleText)

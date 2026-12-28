@@ -40,7 +40,11 @@ function BPWidget_AuthenticateProgress:SetIncubateProgress(Remain, Total)
     end
 
     if UE.IsValid(self.TextBlock_CountDown) then
-        self.TextBlock_CountDown:SetText(BPWidget_AuthenticateProgress.FormatCountdown(RemainSeconds))
+        local Text = BPWidget_AuthenticateProgress.FormatCountdown(RemainSeconds)
+        if Text ~= self.LastCountdownText then
+            self.TextBlock_CountDown:SetText(Text)
+            self.LastCountdownText = Text
+        end
     end
 end
 

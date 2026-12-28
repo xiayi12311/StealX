@@ -8,13 +8,14 @@ local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 ---@type BP_Area_Field_C
 local BP_Area_Field = setmetatable({}, { __index = Base })
 BP_Area_Field.__index = BP_Area_Field
+local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 
 -- 队列有效性检查间隔，偷取顺序由拾取事件决定。
-BP_Area_Field.OriginalTreasureHoldCheckInterval = 0.2
+BP_Area_Field.OriginalTreasureHoldCheckInterval = StealXConfig.OriginalTreasure.OriginalTreasureHoldCheckInterval
 
 -- 失去目标的滞后（秒）：玩家连续这么久不在任何野外区域内才清目标
 -- （区域之间有缝隙，立刻清会误判成回大厅）
-BP_Area_Field.LoseTargetGraceTime = 0.8
+BP_Area_Field.LoseTargetGraceTime = StealXConfig.OriginalTreasure.LoseTargetGraceTime
 
 -- ⭐ 生命周期 ⭐
 function BP_Area_Field:ReceiveBeginPlay()
