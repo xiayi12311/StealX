@@ -10,6 +10,8 @@
 ---@field TypeID int32
 --Edit Below--
 local BP_OriginalTreasure_Base = {}
+local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
+local Landing = UGCGameSystem.UGCRequire("Script.Common.Rope.RopeLanding")
 local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 
 local DropContactGap = 1  -- 落地空间检测时，检测盒底与地面预留的距离（厘米，非负），不改变实际落点。
@@ -873,6 +875,25 @@ end
 function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
     if not UGCGameSystem.IsServer() then return end
     local Ignored = {Pawn, self}
+    local NearbyRope
+    if RopeBottom and UE.IsValid(Pawn.YXRopeClimbingComponent) then
+        NearbyRope = Pawn.YXRopeClimbingComponent:GetCurrentRope()
+    end
+    if not UE.IsValid(NearbyRope) then
+        local Best = Landing.LandingMinRopeDistance^2
+        for _, Actor in Rope.ActiveRopes() do
+            local Pos = Actor:K2_GetActorLocation()
+            local Distance = (Origin.X - Pos.X)^2 + (Origin.Y - Pos.Y)^2
+            if Distance <= Best and Actor.SdfRopeInfo then
+                NearbyRope, Best = Actor, Distance
+            end
+        end
+    end
+    local Info = UE.IsValid(NearbyRope) and NearbyRope.SdfRopeInfo
+    local Spawn = self.OriginalTreasureSpawnArea
+    local Area = UE.IsValid(Spawn) and Spawn.AreaActor
+    local Guardian = Info and UE.IsValid(Area) and Area:GetGuardian() or nil
+    if Guardian then Ignored[#Ignored + 1] = Guardian end
     local Game = UGCGameSystem.GetGameState()
     local Volume = UE.IsValid(Game) and Game:GetSpecialBlockingVolume() or nil
     if UE.IsValid(Volume) then Ignored[#Ignored + 1] = Volume end
@@ -893,6 +914,31 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
     local Scale = self.OriginalTreasureScale
     local Half = Vector.New(Size.X * Scale, Size.Y * Scale, Size.Z * Scale)
 
+    local GuardCapsule = Guardian and Guardian.CapsuleComponent
+    local Radius = UE.IsValid(GuardCapsule) and GuardCapsule:GetScaledCapsuleRadius()
+    local GuardHalf = Radius and GuardCapsule:GetScaledCapsuleHalfHeight()
+    local Walkable = Guardian and UE.IsValid(Guardian.CharacterMovement)
+        and Guardian.CharacterMovement:K2_GetWalkableFloorZ() or DropMinNormalZ
+
+    -- 中心射线可能只打到洞口窄边，检查门卫胶囊及脚下四周的支撑。
+    local function CanRecover(X, Y, FloorZ, NormalZ, Z)
+        if not Radius then return true end
+        if NormalZ < Walkable then return false end
+        local RestZ = FloorZ + GuardHalf - Radius + Radius / NormalZ
+        local Ok, Contact = UGCSceneQueryUtility.QueryByCapsuleSingle(self,
+            Vector.New(X, Y, RestZ + 10), Vector.New(X, Y, RestZ - 4),
+            ESceneQueryType.Teleport, Radius, GuardHalf, Ignored, true)
+        if not Landing.IsStandableHit(Ok, Contact, Walkable, PawnClass)
+            or math.abs(Contact.Location.Z - GuardHalf - Z) > Guardian.ReturnHomeHeightTolerance then return false end
+        for _, Dir in ipairs(DropDirections) do
+            local PX, PY = X + Dir[1] * Radius, Y + Dir[2] * Radius
+            local Supported = UGCSceneQueryUtility.QueryByLineWithChannel(Hit, self, Vector.New(PX, PY, FloorZ + Radius),
+                Vector.New(PX, PY, FloorZ - Radius), Ignored, Channel)
+            if not Landing.IsStandableHit(Supported, Hit, Walkable, PawnClass) then return false end
+        end
+        return true
+    end
+
     --- 检查候选位置的坡度、高差、遮挡与容纳空间。
     ---@param From FVector 搜索起点的世界坐标（厘米）
     ---@param X number 候选落点的世界 X 坐标（厘米）
@@ -912,7 +958,7 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
             if not bResolved then Actor = Hit.Actor end
             if UE.IsValid(Actor) and UGCObjectUtility.IsA(Actor, PawnClass) then return end
         end
-        local FloorZ = Hit.ImpactPoint.Z
+        local FloorZ, NormalZ = Hit.ImpactPoint.Z, Normal.Z
         if FloorZ < LowestZ or FloorZ > From.Z - HalfHeight + self.DropMaxHeightDelta then return end
 
         -- 网格底部中心已对齐原点。按斜面在底框四角的最大高差抬高，避免上坡侧陷地。
@@ -929,7 +975,7 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
         local CheckZ = CenterZ + DropContactGap
         local bBlocked = UGCSceneQueryUtility.QueryByBoxSingle(self, Vector.New(X, Y, CheckZ + 1),
             Vector.New(X, Y, CheckZ), ESceneQueryType.PlayerPawn, Half, Orientation, Ignored, true)
-        if bBlocked then return end
+        if bBlocked or not CanRecover(X, Y, FloorZ, NormalZ, Z) then return end
         return Vector.New(X, Y, Z)
     end
 
@@ -952,14 +998,27 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
         return Best
     end
 
-    -- 爬绳时从命中点向下查到绳底附近。绳底只决定搜索范围，仍以实时碰撞确认地面。
-    local LowestZ = Origin.Z - HalfHeight - self.DropMaxHeightDelta
-    if RopeBottom then LowestZ = math.min(LowestZ, RopeBottom.Z - self.DropMaxHeightDelta) end
-    local Ground = Search(Origin, LowestZ)
-    if not Ground and RopeBottom and RopeBottom.Z + HalfHeight < Origin.Z then
-        -- 角色可能在体素内部。绳底重查同样需要坡度、横向遮挡和容纳空间校验。
-        local Base = Vector.New(RopeBottom.X, RopeBottom.Y, RopeBottom.Z + HalfHeight)
-        Ground = Search(Base, RopeBottom.Z - self.DropMaxHeightDelta)
+    local Ground
+    if RopeBottom then
+        -- 生成绳时可能探到斜洞侧壁，优先使用门卫下降时的洞底判定。
+        local BottomZ = RopeBottom.Z
+        if Guardian then
+            local FloorZ = Guardian:FindSdfRopeFloorZ(NearbyRope.SdfRopeTerrain, RopeBottom.X, RopeBottom.Y,
+                Info.top, Info.minimum - Guardian.ropeFloorProbeRange, Pawn)
+            if FloorZ then BottomZ = FloorZ end
+        end
+        if not Guardian or BottomZ < Info.top - Guardian.RopeClimbDepth then
+            local Base = Vector.New(RopeBottom.X, RopeBottom.Y, BottomZ + HalfHeight)
+            Ground = Search(Base, BottomZ - self.DropMaxHeightDelta)
+        end
+    end
+    -- 绳底无安全位置时，避免把半空中的洞壁平台当成落点。
+    local SurfaceLimit = Guardian and Info.top - Guardian.RopeClimbDepth
+    local NearSurface = SurfaceLimit and Origin.Z >= SurfaceLimit
+    if not Ground and (not RopeBottom or not Guardian or NearSurface) then
+        local LowestZ = Origin.Z - HalfHeight - self.DropMaxHeightDelta
+        if NearSurface then LowestZ = math.max(LowestZ, SurfaceLimit) end
+        Ground = Search(Origin, LowestZ)
     end
     return Ground or self.OriginalTreasureSpawnLocation or self.LastPickupLocation
 end
