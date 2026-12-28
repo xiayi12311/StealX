@@ -29,9 +29,11 @@ BP_Guardian_Base.ropeFloorProbeRange = 500
 BP_Guardian_Base.ropeDescendRetryCooldown = 10
 -- 自身比绳顶低这么多才算在洞里。
 BP_Guardian_Base.RopeClimbDepth = 100
--- 落点额外抬高，避免胶囊卡进地形。
-BP_Guardian_Base.ropeLandingExtraZ = 50
+-- 仅用于爬升终点，安全落点已包含胶囊站立高度。
+local ropeRiseExtraZ = 50
 local ropeScanInterval = 0.2
+local ropeExitInputSeconds = 1
+local pathIdle = EPathFollowingStatus and EPathFollowingStatus.Idle or 0
 local ropeAttackSlot = "Skill.Slot.Slot0"
 local ropeAttackPause = 2
 -- 复制串：token,状态(1 上升 / 2 攻击暂停 / -1 下降 / 0 无),startZ,targetZ,started(服务端世界时间),x,y,实际速度
@@ -87,12 +89,69 @@ function BP_Guardian_Base:ApplyGuardianSpeed(Ratio)
     self:SetGuardianSpeedScale(Scale)
 end
 
+local chaseSampleSeconds = 0.1
+local chaseCorrectionSeconds = 1
+
+-- 地面和绳上都按实际路程测速，同帧的技能检查复用采样。
+local function SampleChaseSpeed(sample, position, now, normal)
+    if now <= sample.lastTime then return false end
+    sample.travel = sample.travel + VectorHelper.GetDistance3D(sample.position, position)
+    sample.position, sample.lastTime = position, now
+    local elapsed = now - sample.started
+    if elapsed < chaseSampleSeconds then return false end
+
+    local speed = sample.travel / elapsed
+    sample.started, sample.travel = now, 0
+    sample.slow = speed < normal and sample.previous ~= nil and sample.previous < normal
+    sample.speed = (speed + (sample.previous or speed)) * 0.5
+    sample.previous = speed
+    return true
+end
+
 function BP_Guardian_Base:UpdateChaseSpeed(Pawn)
     if not UGCGameSystem.IsServer() then return end
-    local Config = self.GuardianConfig
-    local Distance = VectorHelper.GetDistance3D(self:K2_GetActorLocation(), Pawn:K2_GetActorLocation())
-    self.bExtremeChase = Distance > Config.GuardianChaseSwitchDistance * 100
-    self:ApplyGuardianSpeed(self.bExtremeChase and Config.GuardianExtremeSpeedRatio or 1)
+    local config = self.GuardianConfig
+    local position = Pawn:K2_GetActorLocation()
+    local distance = VectorHelper.GetDistance3D(self:K2_GetActorLocation(), position)
+    local gap = distance - config.GuardianChaseSwitchDistance * 100
+    local now = KismetSystemLibrary.GetGameTimeInSeconds(self)
+    local sample = self.ChaseSample
+    if not sample then
+        sample = { position = position, started = now, lastTime = now, travel = 0 }
+        self.ChaseSample = sample
+    end
+    if not sample.normal then
+        local board = self:GetBlackboard()
+        local base = board and board:GetValueAsFloat(BP_Guardian_Base.BlackboardSpeedKey) or 0
+        if base > 0 and config.GuardianSpeedScale > 0 then sample.normal = base * config.GuardianSpeedScale end
+    end
+    local normal = sample.normal
+    local updated = normal and SampleChaseSpeed(sample, position, now, normal)
+    -- 首次拉开距离才进极限，回到跟随距离后需确认玩家减速才退出。
+    local extreme = gap > 0 or (self.bExtremeChase == true and normal ~= nil and not sample.slow)
+    -- 间距快速缩小时先制动，确认减速前仍禁止起手。
+    local brake = extreme and normal and gap < -normal * chaseSampleSeconds
+        and sample.speed and distance < sample.speed * chaseSampleSeconds * 2
+    if brake and not sample.braking then
+        sample.braking = true
+        self:ApplyGuardianSpeed(math.min(1, distance / (normal * chaseSampleSeconds * 2)))
+    elseif not brake and (updated or extreme ~= self.bExtremeChase or sample.braking) then
+        sample.braking = nil
+        self.bExtremeChase = extreme
+        local ratio = 1
+        if extreme then
+            ratio = config.GuardianExtremeSpeedRatio
+            if sample.speed and not sample.slow and (sample.speed >= normal or gap <= 0) then
+                local target = math.max(normal, sample.speed)
+                local limit = target + normal * (ratio - 1)
+                local speed = math.min(limit, math.max(0, target + gap / chaseCorrectionSeconds))
+                -- 按厘米每秒取整，避免浮点尾差反复触发绳速同步。
+                ratio = math.floor(speed + 0.5) / normal
+            end
+        end
+        self:ApplyGuardianSpeed(ratio)
+    end
+    return distance
 end
 
 function BP_Guardian_Base:CanGuardianAttack()
@@ -161,8 +220,30 @@ function BP_Guardian_Base:SetGuardianTask(Task)
     if self:GetChaseTargetKey() == Item.HolderKey and self:IsChaseTargetValid() then return end
     if self.bReturningHome then self:AbortSdfReturnRope("new_original_treasure") end
     self:SetRecoveryLocation(nil)
+    self.ChaseSample, self.bExtremeChase = nil, nil
     self:UpdateChaseSpeed(Pawn)
     if self:SetChaseTarget(Pawn) then self.GuardianPawn = Pawn end
+end
+
+-- 仅在出绳后等待首次寻路请求的间隙补输入，寻路接管后不再重启。
+local function UpdateRopeExitInput(self, pawn, distance)
+    local controller = self:GetController()
+    local board = self:GetBlackboard()
+    if self:GetRopeClimbTime() >= self.RopeExitInputUntil or self.SdfRopeRise or self.SdfRopeFall
+        or self.bReturningHome or self.RecoveryLocation or not board or not UE.IsValid(controller)
+        or controller:GetMoveStatus() ~= pathIdle
+        or distance <= board:GetValueAsFloat(BP_Guardian_Base.BlackboardAttackRangeKey) then
+        self.RopeExitInputUntil = nil
+        return
+    end
+    local origin, target = self:K2_GetActorLocation(), pawn:K2_GetActorLocation()
+    local dx, dy = target.X - origin.X, target.Y - origin.Y
+    local horizontal = math.sqrt(dx*dx + dy*dy)
+    if horizontal == 0 then
+        self.RopeExitInputUntil = nil
+        return
+    end
+    self:AddMovementInput(Vector.New(dx / horizontal, dy / horizontal, 0), 1, false)
 end
 
 function BP_Guardian_Base:UpdateGuardianTask()
@@ -175,9 +256,11 @@ function BP_Guardian_Base:UpdateGuardianTask()
     end
     if self.SdfRopeFall then return end
     if UE.IsValid(self.GuardianPawn) then
-        self:UpdateChaseSpeed(self.GuardianPawn)
+        local distance = self:UpdateChaseSpeed(self.GuardianPawn)
+        if self.RopeExitInputUntil then UpdateRopeExitInput(self, self.GuardianPawn, distance) end
         return
     end
+    self.RopeExitInputUntil = nil
     if not self.RecoveryLocation or self.SdfRopeRise or self.SdfReturnRope then return end
     local Item = self.ActiveTask.Item
     if not UE.IsValid(Item) or not self:IsAtHome(self.RecoveryLocation) then return end
@@ -379,6 +462,7 @@ function BP_Guardian_Base:SetChaseTarget(Pawn)
         return false
     end
 
+    self.RopeExitInputUntil = nil
     Blackboard:SetValueAsObject(BP_Guardian_Base.BlackboardTargetKey, Pawn)
     self.bReturnHomeGiveUp = false -- 重新追击后允许再次回位
 
@@ -413,6 +497,9 @@ function BP_Guardian_Base:ClearChaseTarget()
     end
 
     self:NotifyGuardianChaseTarget(self.ChaseTargetKey, false)
+    self.ChaseSample, self.bExtremeChase = nil, nil
+    self.ApproachRope = nil
+    self.RopeExitInputUntil = nil
     self.ChaseTargetKey = 0
     GuardianLog("目标清空")
     if not self:IsSdfRopeDead() then
@@ -585,11 +672,12 @@ function BP_Guardian_Base:UpdateSdfReturnRope()
 end
 
 -- 仅服务端：从 fromZ 向下做射线查询，返回命中的地面高度；查不到返回 nil。
-function BP_Guardian_Base:FindSdfRopeFloorZ(terrain, x, y, fromZ, toZ)
+function BP_Guardian_Base:FindSdfRopeFloorZ(terrain, x, y, fromZ, toZ, ignoredPawn)
     if not UGCGameSystem.IsServer() then return nil end
     if not UE.IsValid(terrain) or toZ >= fromZ then return nil end
     -- 斜洞的可破坏地形可能遮住绳子正下方的洞底。
     local ignored = {self, terrain}
+    if UE.IsValid(ignoredPawn) then ignored[#ignored+1] = ignoredPawn end
     local game = UGCGameSystem.GetGameState()
     local volume = UE.IsValid(game) and game:GetSpecialBlockingVolume() or nil
     if volume then ignored[#ignored+1] = volume end
@@ -701,6 +789,7 @@ end
 -- 仅服务端：上升中校验绳索，其余时间按条件决定是否去爬绳。
 function BP_Guardian_Base:UpdateSdfRopeScan()
     if not UGCGameSystem.IsServer() then return end
+    self.ApproachRope = nil
     -- 黑板可能晚于 BeginPlay 就绪，补写直到成功一次
     self:RefreshSpecialVolumeIgnore()
     self:TryRecordHome()
@@ -735,6 +824,27 @@ function BP_Guardian_Base:UpdateSdfRopeScan()
         self:BeginSdfRopeRise(rope, info)
     else
         self:WriteSdfRopeBlackboard(rope)
+        if UE.IsValid(self.GuardianPawn) then
+            self.ApproachRope = { rope = rope, serial = info.serial }
+        end
+    end
+end
+
+-- 两次选绳之间只检查追击选中的绳，进入交互范围再做完整校验。
+function BP_Guardian_Base:TryEnterChaseRope()
+    if not UGCGameSystem.IsServer() then return end
+    local approach = self.ApproachRope
+    local rope = approach.rope
+    local info = UE.IsValid(rope) and rope.SdfRopeInfo
+    if not info or info.serial ~= approach.serial or not UE.IsValid(self.GuardianPawn)
+        or self.bReturningHome or self.SdfRopeFall or self.SdfRopeRise then
+        self.ApproachRope = nil
+        return
+    end
+    local p, r = self:K2_GetActorLocation(), rope:K2_GetActorLocation()
+    if (p.X-r.X)^2 + (p.Y-r.Y)^2 > Rope.GetAttachRadius(info)^2 then return end
+    if Rope.DistanceIfReachable(rope, self) and self:CanClimbSdfRope(info) then
+        self:BeginSdfRopeRise(rope, info)
     end
 end
 
@@ -779,10 +889,11 @@ end
 
 -- 仅服务端：进入上升状态，位移由 Tick 驱动。
 function BP_Guardian_Base:BeginSdfRopeRise(rope, info)
+    self.ApproachRope = nil
     local movement = self.CharacterMovement
     if UE.IsValid(movement) then movement:StopMovementImmediately() end
     local location = self:K2_GetActorLocation()
-    local targetZ = info.top + BP_Guardian_Base.ropeLandingExtraZ
+    local targetZ = info.top + ropeRiseExtraZ
     local attackSkill
     for _, skill in pairs(UGCPersistEffectSystem.GetSkillsByClass(self, nil) or {}) do
         if UE.IsValid(skill) and UGCGameplayTagSystem.EqualsTag(skill.PESkillSlot, ropeAttackSlot) then
@@ -838,7 +949,11 @@ end
 -- 区域清目标有宽限期，攻击结束时以当前追击目标的实际持宝状态为准。
 function BP_Guardian_Base:ShouldReturnAfterRopeAttack()
     if not UGCGameSystem.IsServer() then return false end
-    if self.RecoveryLocation then return false end
+    if self.RecoveryLocation then
+        local rise = self.SdfRopeRise
+        local info = rise and UE.IsValid(rise.rope) and rise.rope.SdfRopeInfo
+        return info and self.RecoveryLocation.Z < info.top - BP_Guardian_Base.RopeClimbDepth
+    end
     if not self:IsChaseTargetValid() then return true end
     local controller = UGCGameSystem.GetPlayerControllerByPlayerKey(self:GetChaseTargetKey())
     if not UE.IsValid(controller) then return false end
@@ -903,20 +1018,75 @@ function BP_Guardian_Base:CheckSdfRopeRise(rise)
     RopeLog("上升中止 result=interrupted")
 end
 
+-- 追击出绳时，洞口由特殊阻挡体积承托，玩家仍可穿过该体积。
+local function FindVolumeLanding(guardian, rope)
+    local game = UGCGameSystem.GetGameState()
+    local volume = UE.IsValid(game) and game:GetSpecialBlockingVolume()
+    local capsule = guardian.CapsuleComponent
+    if not UE.IsValid(volume) or not game.SpecialBlockingVolumeTopZ or not UE.IsValid(capsule) then return end
+    local root = UGCActorComponentUtility.GetRootComponent(volume)
+    if not UE.IsValid(root) or not root:K2_IsQueryCollisionEnabled()
+        or root:GetCollisionResponseToChannel(capsule:GetCollisionObjectType()) ~= ECollisionResponse.ECR_Block
+        or capsule:GetCollisionResponseToChannel(root:GetCollisionObjectType()) ~= ECollisionResponse.ECR_Block then return end
+
+    local origin = rope:K2_GetActorLocation()
+    local center, extent = root:GetBoundsOirgin(), root:GetBoundsBoxExtent()
+    local radius, half = capsule:GetScaledCapsuleRadius(), capsule:GetScaledCapsuleHalfHeight()
+    if not center or not extent or math.abs(origin.X - center.X) + radius > extent.X
+        or math.abs(origin.Y - center.Y) + radius > extent.Y then return end
+    local landing = Vector.New(origin.X, origin.Y, game.SpecialBlockingVolumeTopZ + half + 2.4)
+    local blocked = UGCSceneQueryUtility.QueryByCapsuleSingle(guardian, landing, landing,
+        ESceneQueryType.Teleport, radius, half, {guardian, volume}, true)
+    if not blocked then return landing end
+end
+
+local function GetGuardianRopeSpeed(guardian, board)
+    local base = board and board:GetValueAsFloat(BP_Guardian_Base.BlackboardSpeedKey) or 0
+    local scale = UGCAttributeSystem.GetGameAttributeValue(guardian, SpeedAttribute) or 1
+    return base * scale
+end
+
 -- 仅服务端：到顶后找可行走落点并传送，绳索保留到区域刷新。
 function BP_Guardian_Base:CompleteSdfRopeRise(rise)
     if not UGCGameSystem.IsServer() then return end
-    self:SyncRopeClimbData(0)
     RopeLog(string.format("上升到顶 最近距离=%s 技能有效=%s",
         rise.closest and string.format("%.1f", rise.closest) or "无目标", tostring(UE.IsValid(rise.attackSkill))))
-    local landing, reason = Landing.FindLanding(rise.rope, self)
-    if landing then
-        UGCActorComponentUtility.SetActorLocation(self, Vector.New(landing.X, landing.Y,
-            landing.Z + BP_Guardian_Base.ropeLandingExtraZ))
+    local landing, reason
+    if self:IsChaseTargetValid() then
+        landing = FindVolumeLanding(self, rise.rope)
+    end
+    if not landing then
+        landing, reason = Landing.FindLanding(rise.rope, self)
+    end
+    if landing then UGCActorComponentUtility.SetActorLocation(self, landing) end
+    -- 行走模式会立即检查脚下支撑，先恢复对阻挡体积的碰撞。
+    self:RefreshSpecialVolumeIgnore()
+    local board = landing and self:GetBlackboard()
+    local pawn = board and board:GetValueAsObject(BP_Guardian_Base.BlackboardTargetKey)
+    if UE.IsValid(pawn) and self:GetChaseTargetKey() > 0 then
+        local distance = self:UpdateChaseSpeed(pawn)
+        local origin, target = self:K2_GetActorLocation(), pawn:K2_GetActorLocation()
+        local dx, dy = target.X - origin.X, target.Y - origin.Y
+        local horizontal = math.sqrt(dx*dx + dy*dy)
+        if horizontal > 0 then
+            local facing = UGCMathUtility.FindLookAtRotation(origin, Vector.New(target.X, target.Y, origin.Z))
+            local controller = self:GetController()
+            if UE.IsValid(controller) then controller:SetControlRotation(facing) end
+            UGCActorComponentUtility.SetActorRotation(self, facing)
+        end
+        local movement = self.CharacterMovement
+        if UE.IsValid(movement) then
+            movement:SetMovementMode(EMovementMode.MOVE_Walking, 0)
+            if horizontal > 0 and distance > board:GetValueAsFloat(BP_Guardian_Base.BlackboardAttackRangeKey) then
+                self.RopeExitInputUntil = self:GetRopeClimbTime() + ropeExitInputSeconds
+                UpdateRopeExitInput(self, pawn, distance)
+            else
+                movement:StopMovementImmediately()
+            end
+        end
     end
     self:ResetSdfRopeBlackboard()
-    -- 落地后不清目标：原始宝物还在玩家手上就继续追，没有携带原始宝物的目标时才由扫描启动回位。
-    self:RefreshSpecialVolumeIgnore()
+    self:SyncRopeClimbData(0)
     if not landing then RopeLog("上升落点失败 result=" .. tostring(reason)) end
 end
 
@@ -983,7 +1153,13 @@ function BP_Guardian_Base:RefreshRopeSpeed()
     local climb = self.SdfRopeRise or self.SdfRopeFall
     if not climb or climb.paused then return end
     -- 换速时从当前高度重新计时，暂停中的门卫在恢复时取新速度。
-    climb.startZ = self:K2_GetActorLocation().Z
+    if self.SdfRopeRise and climb.started then
+        -- 调速发生在本帧爬升之前，先补齐旧速度下已走过的距离。
+        local elapsed = math.max(self:GetRopeClimbTime() - climb.started, 0)
+        climb.startZ = math.min(climb.targetZ, climb.startZ + climb.speed * elapsed)
+    else
+        climb.startZ = self:K2_GetActorLocation().Z
+    end
     self:SyncRopeClimbData(self.SdfRopeRise and 1 or -1, climb)
 end
 
@@ -991,10 +1167,7 @@ function BP_Guardian_Base:SyncRopeClimbData(dir, climb)
     if not UGCGameSystem.IsServer() then return end
     local now = self:GetRopeClimbTime()
     if climb then
-        local board = self:GetBlackboard()
-        local base = board and board:GetValueAsFloat(BP_Guardian_Base.BlackboardSpeedKey) or 0
-        local scale = UGCAttributeSystem.GetGameAttributeValue(self, SpeedAttribute) or 1
-        climb.speed = base * scale
+        climb.speed = GetGuardianRopeSpeed(self, self:GetBlackboard())
         climb.started = now
     end
     self.RopeClimbToken = (self.RopeClimbToken or 0) + 1
@@ -1038,6 +1211,7 @@ function BP_Guardian_Base:ReceiveTick(DeltaTime)
     local parent = BP_Guardian_Base.SuperClass
     if parent and parent.ReceiveTick then parent.ReceiveTick(self, DeltaTime) end
     if UGCGameSystem.IsServer() and self.ActiveTask then self:UpdateGuardianTask() end
+    if self.ApproachRope then self:TryEnterChaseRope() end
     if self:CanTickSdfRopeClimb() then
         self:UpdateSdfRopeRise()
     end

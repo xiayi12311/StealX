@@ -828,13 +828,13 @@ function UGCPlayerController:RPC_BeginSdfRopeFall(terrain,attempt)
 end
 
 -- S2C 应用专服确认的世界位置并恢复移动。
-function UGCPlayerController:RPC_EndSdfRopeRise(attempt,x,y,z)
+function UGCPlayerController:RPC_EndSdfRopeRise(attempt,x,y,z,bLanded)
     if UGCGameSystem.IsServer() then return end
     if self ~= UGCGameSystem.GetLocalPlayerController() then return end
     -- 结束消息可能先到，即使还没有 Pawn 也要拒绝迟到的同轮开始消息。
     self.LastRopeAttempt = math.max(self.LastRopeAttempt or 0, attempt)
     local climbing = self:GetRopeComponent()
-    if climbing then climbing:ApplyRiseEnd(attempt,x,y,z) end
+    if climbing then climbing:ApplyRiseEnd(attempt,x,y,z,bLanded) end
 end
 
 -- S2C 仅在完成返程的客户端播放音效。

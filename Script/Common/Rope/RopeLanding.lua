@@ -2,6 +2,7 @@ local Query = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainQuery")
 local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
 local Landing = {}
+local floorGap = 2.4
 
 -- 落点允许比原始地表低多少，超过即视为洞底。
 Landing.LandingSurfaceTolerance = 100
@@ -31,6 +32,32 @@ function Landing.IsStandableHit(bHit, hit, walkable, pawnClass)
     local bResolved, hitActor = pcall(UGCObjectUtility.GetObjectFromWeakObjectPtr,hit.Actor)
     if not bResolved then hitActor = hit.Actor end
     return not UE.IsValid(hitActor) or not UGCObjectUtility.IsA(hitActor,pawnClass)
+end
+
+-- 传送后立即恢复水平速度，检查脚下支撑和前方一个身位的地面。
+function Landing.MakeFlatFilter(terrain,pawn,ropeLocation,forward)
+    if not UGCGameSystem.IsServer() then return end
+    local capsule, movement = pawn.CapsuleComponent, pawn.STCharacterMovement
+    local radius, half = capsule:GetScaledCapsuleRadius(), capsule:GetScaledCapsuleHalfHeight()
+    local walkable = UE.IsValid(movement) and movement:K2_GetWalkableFloorZ() or 0.7
+    local pawnClass, ignored = UGCObjectUtility.FindClass("Pawn"), {pawn}
+    return function(point)
+        local z = point.Z-half-floorGap
+        local surface = Query.GetSurfaceHeight(terrain,point.X,point.Y)
+        if surface and z < surface-floorGap then return false end
+        local dx = forward and forward.X or point.X-ropeLocation.X
+        local dy = forward and forward.Y or point.Y-ropeLocation.Y
+        local length = math.sqrt(dx*dx+dy*dy)
+        if length > 0 then dx,dy = dx/length,dy/length else dx,dy = 1,0 end
+        local function level(x,y)
+            x,y = point.X+x*radius,point.Y+y*radius
+            local ok,hit = UGCSceneQueryUtility.QueryByLineSingle(pawn,Vector.New(x,y,point.Z+half),
+                Vector.New(x,y,z-floorGap),ESceneQueryType.TraceTeleport,ignored,true)
+            return Landing.IsStandableHit(ok,hit,walkable,pawnClass) and math.abs(hit.ImpactPoint.Z-z) <= floorGap
+        end
+        return level(0,0) and level(dx,dy) and level(-dx,-dy) and level(-dy,dx)
+            and level(dy,-dx) and level(2*dx,2*dy)
+    end
 end
 
 -- 仅供本模块使用。与区域判定一致，按世界轴对齐的大厅盒寻找最近边界。
@@ -140,7 +167,7 @@ function Landing.Search(terrain,pawn,preferredPosition,ropeLocation,direction,mi
         end
         bWalkableFloor = true
         local restZ = floor.Z+half-radius+radius/hit.ImpactNormal.Z
-        local estimated = Vector.New(p.X,p.Y,restZ+2.4)
+        local estimated = Vector.New(p.X,p.Y,restZ+floorGap)
         local bInside = Landing.ContainsCapsule(transform,extent,estimated,radius,half)
         local bCollisionReady = bInside and Query.IsCollisionReady(terrain,estimated,half+radius+25)
         bFitsInBox = bFitsInBox or bInside
@@ -151,7 +178,7 @@ function Landing.Search(terrain,pawn,preferredPosition,ropeLocation,direction,mi
             ESceneQueryType.Teleport,radius,half,{pawn},true)
         if not Landing.IsStandableHit(bSupport,contact,walkable,pawnClass) then return end
         local center = contact.Location
-        local landing = Vector.New(center.X,center.Y,center.Z+2.4)
+        local landing = Vector.New(center.X,center.Y,center.Z+floorGap)
         if acceptLanding and not acceptLanding(landing,radius,half) then return end
         if Landing.ContainsCapsule(transform,extent,landing,radius,half)
             and not Query.IntersectsCapsule(terrain,pawn,landing) then return landing end
