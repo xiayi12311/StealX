@@ -3,6 +3,7 @@
 ---@field TextBlock_CurMaxAcceleration UTextBlock
 ---@field TextBlock_CurSpeed UTextBlock
 ---@field TextBlock_CurSpeedScale UTextBlock
+---@field TextBlock_CurCoins UTextBlock
 --Edit Below--
 local BPWidget_CurSpeed = { bInitDoOnce = false }
 -- 速度倍率的兜底刷新间隔（秒）
@@ -49,6 +50,7 @@ end
 --- 执行端：仅客户端
 function BPWidget_CurSpeed:Construct()
     self.LastSpeedText = nil
+    self.LastCoins = nil
     self.LastStrengthText = nil
     self.LastScaleText = nil
     self.LastAccelText = nil
@@ -125,19 +127,34 @@ function BPWidget_CurSpeed:BindPlayerState(PlayerState)
     if UE.IsValid(Previous) then
         Previous.RunningMachineStepDelegate:Remove(self.OnRunningStep, self)
         Previous.RunningMachineStateDelegate:Remove(self.OnRunningStateChanged, self)
+        if Previous.CoinsChangedDelegate then
+            Previous.CoinsChangedDelegate:Remove(self.RefreshCoins, self)
+        end
         if Previous.StrengthChangedDelegate then
             Previous.StrengthChangedDelegate:Remove(self.RefreshStrength, self)
         end
     end
     self.BoundPlayerState = PlayerState
-    if not UE.IsValid(PlayerState) then return end
+    if not UE.IsValid(PlayerState) then
+        self:RefreshCoins("")
+        return
+    end
 
     self:RefreshStrength(PlayerState.PlayerStrength)
     PlayerState.RunningMachineStepDelegate:Add(self.OnRunningStep, self)
     PlayerState.RunningMachineStateDelegate:Add(self.OnRunningStateChanged, self)
+    if PlayerState.CoinsChangedDelegate then
+        PlayerState.CoinsChangedDelegate:Add(self.RefreshCoins, self)
+    end
     if PlayerState.StrengthChangedDelegate then
         PlayerState.StrengthChangedDelegate:Add(self.RefreshStrength, self)
     end
+end
+
+function BPWidget_CurSpeed:RefreshCoins(Value)
+    if not UE.IsValid(self.TextBlock_CurCoins) or self.LastCoins == Value then return end
+    self.LastCoins = Value
+    self.TextBlock_CurCoins:SetText("金币：" .. UGCGameData.FormatCoins(Value))
 end
 
 -- 仅本控件使用。轮询兼容 PlayerState 晚到及 Listen Server。
@@ -162,6 +179,7 @@ function BPWidget_CurSpeed:RefreshSpeed()
         return
     end
     self:BindPlayerState(PlayerState)
+    self:RefreshCoins(PlayerState.PlayerCoins)
     self:RefreshStrength(PlayerState.PlayerStrength)
     -- TextBlock_CurSpeed 显示面板速度：服务端已写进 PlayerPanelSpeed（复制属性），这里取整显示
     -- 不用 "%.0f"：它是银行家舍入（100.5→100、102.5→102），显示反直觉；这里显式四舍五入

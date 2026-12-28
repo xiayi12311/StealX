@@ -1,5 +1,6 @@
 ---@class YX_GMUI_C:UUserWidget
 ---@field Btn_AddAttribute UButton
+---@field Btn_AddCoins UButton
 ---@field Btn_AddStrength UButton
 ---@field Btn_SetAttribute UButton
 ---@field Btn_SetStrength UButton
@@ -11,6 +12,7 @@
 ---@field EditableTextBox_Function UEditableTextBox
 ---@field EditableTextBox_ItemID UEditableTextBox
 ---@field TB_Attribute UEditableTextBox
+---@field TB_Coins UEditableTextBox
 ---@field TB_Strength UEditableTextBox
 ---@field TextBlock_Linked UTextBlock
 --Edit Below--
@@ -133,6 +135,14 @@ function YX_GMUI:OnGMFunctionTextChanged(InText)
     end
 end
 
+function YX_GMUI:OnBtnAddCoinsClicked()
+    if UGCGameSystem.IsServer() then return end
+    local PC = UGCGameSystem.GetLocalPlayerController()
+    if not UE.IsValid(PC) or not UGCGameSystem.IsEnableGM(PC) then return end
+    local Value = self.TB_Coins.Text:match("^%s*(%S+)%s*$")
+    PC:GM_Function("AddCoins", {Value or ""})
+end
+
 -- 力量保持原始字符串，避免大整数经过浮点转换丢失精度。
 function YX_GMUI:SubmitStrength(Command)
     if UGCGameSystem.IsServer() then return end
@@ -169,6 +179,7 @@ function YX_GMUI:LuaInit()
 	self.Btn_AddAttribute.OnClicked:Add(self.OnBtnAddAttributeClicked, self);
 	--self.Button_8.OnClicked:Add(self.Button_8_OnClicked, self);
 	self.Btn_SetAttribute.OnClicked:Add(self.OnBtnSetAttributeClicked, self);
+    self.Btn_AddCoins.OnClicked:Add(self.OnBtnAddCoinsClicked, self)
     self.Btn_AddStrength.OnClicked:Add(self.OnBtnAddStrengthClicked, self)
     self.Btn_SetStrength.OnClicked:Add(self.OnBtnSetStrengthClicked, self)
 	-- [Editor Generated Lua] BindingEvent End;

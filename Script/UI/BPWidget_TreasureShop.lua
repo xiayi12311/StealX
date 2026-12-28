@@ -387,7 +387,7 @@ function BPWidget_TreasureShop:RefreshSelection()
     if Choice.Position and Choice.Held >= Choice.Position then
         Info = "请先返回背包收回手持物"
     elseif bCanSell then
-        Info = string.format("缩放 %.2f    售价 %d 金币", Choice.Data.Scale, Price)
+        Info = string.format("缩放 %.2f    售价 %s 金币", Choice.Data.Scale, GameData.FormatCoins(Price))
     end
     self.TextBlock_DetailScale:SetText(Info)
 end

@@ -1,9 +1,7 @@
 UGCGameData = {}
 local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 
--- 背包与商店共用的分页超时和金币物品标识。
 UGCGameData.TreasurePageTimeout = 3  -- 连续多久没有收到新分页后允许重新请求（秒），背包和商店共用。
-UGCGameData.CoinItemID = 8310002  -- 展台收益和出售所得的金币物品 ID（整数，无单位），须与物品表一致。
 
 UGCGameData.TreasureRegistryRetry = 0.2  -- 原始宝物、成品和展台等待对局管理对象就绪的重试间隔（秒）。
 
@@ -327,24 +325,29 @@ end
 ---@param Scale number 宝物尺寸倍率
 ---@param Mask number 天然词条位掩码
 ---@param MutationMask number 后天变异位掩码
----@return number 向上取整的收益（金币/秒）
+---@return string 向上取整的收益（金币/秒）
 function UGCGameData.TreasureIncome(Config, Scale, Mask, MutationMask)
     local Set = UGCGameData.GetTreasureTraits(Mask)
     local Mutations = UGCGameData.GetMutations(MutationMask)
-    if not Set or not Mutations then return 0 end
+    if not Set or not Mutations then return "0" end
     local Rates = StealXConfig.Treasure
     local Size = Scale <= Rates.IncomeSizeBreak and Scale ^ Rates.IncomeSizeExponent
         or Rates.LargeIncomeBase * (Scale / Rates.IncomeSizeBreak) ^ Rates.LargeIncomeExponent
-    return math.ceil((tonumber(Config.CoinsPerSecond) or 0) * Size * Set.Ratio * Mutations.Ratio)
+    local Base = BigNumber.ParseConfig(Config.CoinsPerSecond)
+    -- 无效或越界时保留鉴定结果的收益字段，界面显示占位，展台不启动结算。
+    return BigNumber.MultiplyCeil(Base, Size * Set.Ratio * Mutations.Ratio) or ""
 end
 
---- 格式化每秒收益。
---- 执行端：双端可用
----@param Rate number 宝物收益（金币/秒）
----@return string 去除末尾多余零的收益文本
-function UGCGameData.FormatTreasureIncome(Rate)
-    return (string.format("%.2f", Rate):gsub("%.?0+$", ""))
+local CoinUnits = { ScientificAt = 48 }
+for I, Suffix in ipairs({"万", "亿", "兆", "京", "垓", "秭", "穰", "沟", "涧", "正", "载"}) do
+    table.insert(CoinUnits, 1, {Power = I * 4, Suffix = Suffix})
 end
+
+function UGCGameData.FormatCoins(Value)
+    return BigNumber.Compact(Value, nil, CoinUnits)
+end
+
+UGCGameData.FormatTreasureIncome = UGCGameData.FormatCoins
 
 --- 编码隐藏款和天然词条。
 --- 执行端：双端可用
@@ -723,12 +726,12 @@ end
 --- 执行端：双端可用
 ---@param Config table 宝物配置行
 ---@param bOriginal boolean 是否为原始宝物
----@return number|nil 出售所得金币数
+---@return string|nil 出售所得金币数
 function UGCGameData.GetTreasureSalePrice(Config, bOriginal)
-    local Income = Config and tonumber(Config.CoinsPerSecond)
-    if not Income then return end
-    local Price = math.ceil(Income * (bOriginal and StealXConfig.Treasure.OriginalSaleFactor or StealXConfig.Treasure.SaleFactor))
-    if Price > 0 and Price <= 2147483647 then return Price end
+    local Income = Config and BigNumber.ParseConfig(Config.CoinsPerSecond)
+    local Rates = StealXConfig.Treasure
+    local Price = BigNumber.MultiplyCeil(Income, bOriginal and Rates.OriginalSaleFactor or Rates.SaleFactor)
+    if Price and Price ~= "0" then return Price end
 end
 
 return UGCGameData

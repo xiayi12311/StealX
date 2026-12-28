@@ -6,6 +6,7 @@ YX_StealXConfig = {}
 
 ------------------------------------宝物通用与成品------------------------------------
 YX_StealXConfig.Treasure = {
+    SettlementSeconds = 5,              -- 展品收益结算和玩家金币延迟保存的间隔（秒）。
     TreasureBagCapacity = 250,          -- 成品背包容量（格，正整数）。展台上的成品不占背包格。
     OriginalTreasureBagCapacity = 115,  -- 原始宝物背包容量（格，正整数）。从背包抱出时仍保留原格。
 
