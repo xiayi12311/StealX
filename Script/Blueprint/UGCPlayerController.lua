@@ -19,6 +19,7 @@ UGCPlayerController.HeldOriginalTreasureSlot = 0
 UGCPlayerController.HeldBagTreasure = { Slot = 0 }
 local Delegate = require("common.Delegate")
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
+local Commerce = UGCGameSystem.UGCRequire("Script.Common.YX_CommerceManager")
 local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 local GuardianArrow = UGCGameSystem.UGCRequire("Script.UI.RopeGuardianArrow")
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
@@ -116,6 +117,7 @@ function UGCPlayerController:InterruptShovelSwing(pawn)
 end
 
 function UGCPlayerController:ReceiveBeginPlay()
+    Commerce.Attach(self)
     UGCPlayerController.SuperClass.ReceiveBeginPlay(self)
     if UGCGameSystem.IsServer() then
         -- 强制死亡也会广播 PawnDefeat，但不一定进入 PawnState.Dead。
@@ -195,7 +197,13 @@ function UGCPlayerController:ReceiveTick(DeltaTime)
     UGCPlayerController.SuperClass.ReceiveTick(self, DeltaTime)
 end
 
+function UGCPlayerController:Server_OnUGCCommodityPlayerDataReady()
+    if not UGCGameSystem.IsServer() then return end
+    Commerce.ObjectsReady(self)
+end
+
 function UGCPlayerController:ReceiveEndPlay()
+    Commerce.Detach(self)
     if UGCGameSystem.IsServer() then
         GuideCompletion.ReleasePrivate(self)
         UGCGenericMessageSystem.UnListenMessage(self, UGCGenericMessageSystem.Messages.UGC.PlayerPawn.PawnDefeat)
@@ -1231,6 +1239,79 @@ function UGCPlayerController:GM_DelArchiveKey(Key)
     ugcprint("[YXArchive] GM 删 key " .. Key .. " 结果 " .. tostring(bSuccess))
 end
 
+-- 商业化测试 GM 只在开启 GM 且处于编辑器 PIE 时可用，商品固定取测试商品行，不接受外部传入 ID。
+local function IsCommerceTestGM(PC)
+    return UGCGameSystem.IsEnableGM(PC) and UGCGameSystem.IsUGCPIE()
+end
+
+local RegisteredTestItem
+
+-- 唯一测试处理器：只打印并返回 true，不发放任何物品。
+local function CommerceTestHandler(Key, ObjectID, Count, Sequence)
+    ugcprint(string.format("[CommerceGM] 测试处理器 Key=%s ObjectID=%s Count=%s Sequence=%s",
+        tostring(Key), tostring(ObjectID), tostring(Count), tostring(Sequence)))
+    return true
+end
+
+function UGCPlayerController:GM_CommerceStatus()
+    local Side = UGCGameSystem.IsServer() and "server" or "client"
+    if not IsCommerceTestGM(self) then
+        ugcprint("[CommerceGM] 拒绝状态查询，未开启 GM 或不在编辑器 PIE side=" .. Side)
+        return
+    end
+    local Row = GameData.GetCommerceTestProduct()
+    if not Row then
+        ugcprint("[CommerceGM] side=" .. Side .. " 未取到测试商品行")
+        return
+    end
+    local Key = UGCGameSystem.IsServer() and UGCGameSystem.GetPlayerKeyByPlayerController(self)
+        or UGCGameSystem.GetLocalPlayerKey()
+    ugcprint(string.format("[CommerceGM] side=%s key=%s ready=%s ProductId=%s ItemID=%s price=%s count=%s",
+        Side, tostring(Key), tostring(Commerce.IsReady(Key)), tostring(Row.ProductId), tostring(Row.ItemID),
+        tostring(Commerce.GetPrice(Row.ProductId)), tostring(Commerce.GetObjectCount(Key, Row.ItemID))))
+end
+
+-- GM：客户端购买一份测试商品，数量固定为 1。
+function UGCPlayerController:GM_CommerceBuyTestProduct()
+    if UGCGameSystem.IsServer() then return end
+    if not IsCommerceTestGM(self) then
+        ugcprint("[CommerceGM] 拒绝购买，未开启 GM 或不在编辑器 PIE")
+        return
+    end
+    local Row = GameData.GetCommerceTestProduct()
+    if not Row or not Row.ProductId then
+        ugcprint("[CommerceGM] 拒绝购买，未取到测试商品行")
+        return
+    end
+    Commerce.Buy(Row.ProductId, 1, "", "GM 测试购买")
+    ugcprint("[CommerceGM] 已发起购买 ProductId=" .. tostring(Row.ProductId) .. " Count=1")
+end
+
+-- GM：服务端手动消耗一份测试商品，消耗成功后交由唯一测试处理器打印。
+function UGCPlayerController:GM_CommerceUseTestProduct()
+    if not UGCGameSystem.IsServer() then return end
+    if not IsCommerceTestGM(self) then
+        ugcprint("[CommerceGM] 拒绝消耗，未开启 GM 或不在编辑器 PIE")
+        return
+    end
+    local Row = GameData.GetCommerceTestProduct()
+    local Key = UGCGameSystem.GetPlayerKeyByPlayerController(self)
+    if not Row or not Row.ItemID or not Key then
+        ugcprint("[CommerceGM] 拒绝消耗，未取到测试商品行或玩家标识")
+        return
+    end
+    if RegisteredTestItem ~= Row.ItemID then
+        if not Commerce.RegisterHandler(Row.ItemID, CommerceTestHandler) then
+            ugcprint("[CommerceGM] 处理器注册失败，取消测试消耗")
+            return
+        end
+        RegisteredTestItem = Row.ItemID
+    end
+    local bUsed = Commerce.Use(Key, Row.ItemID, 1)
+    ugcprint(string.format("[CommerceGM] 手动消耗 Key=%s ItemID=%s 请求已提交=%s",
+        tostring(Key), tostring(Row.ItemID), tostring(bUsed)))
+end
+
 local GMCommandTable = {}
 -- 已注册 GM 命令的原始名称（用于 GM 面板注册时补发提示）
 local GMCommandNameList = {}
@@ -1892,6 +1973,22 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                 UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "DelArchiveKey", InData)
             end
         end,
+        -- 商业化测试：状态查询双端各打印一次本端视角，参数一律忽略。
+        ["CommerceStatus"] = function(self, InData)
+            self:GM_CommerceStatus()
+            if not self:HasAuthority() then
+                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "CommerceStatus", {})
+            end
+        end,
+        -- 商业化测试：客户端购买一份测试商品
+        ["CommerceBuyTestProduct"] = function(self, InData)
+            self:GM_CommerceBuyTestProduct()
+        end,
+        -- 商业化测试：服务端手动消耗一份测试商品
+        ["CommerceUseTestProduct"] = ServerCommand("CommerceUseTestProduct", function(PC)
+            if not UGCGameSystem.IsServer() then return end
+            PC:GM_CommerceUseTestProduct()
+        end),
     }
 
 

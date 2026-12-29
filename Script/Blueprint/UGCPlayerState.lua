@@ -8,6 +8,7 @@ local QuickBarRefreshDelay = 0.1  -- 摆放或取回成品后，延迟多久更�
 local QuickItem = UGCGameSystem.UGCRequire("Script.Common.QuickBarItem")
 local QuickKey = "QuickBar"
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
+local Commerce = UGCGameSystem.UGCRequire("Script.Common.YX_CommerceManager")
 local Delegate = require("common.Delegate")
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
 
@@ -278,6 +279,7 @@ function UGCPlayerState:InitArchiveWhenReady(Elapsed)
         self:LoadStrength()
         ugcprint("[YXArchive] 存档就绪")
         self.ArchiveReadyDelegate:Broadcast()
+        Commerce.ArchiveReady(self)
         local Pending = self.PendingOriginalTreasure
         self.PendingOriginalTreasure = nil
         if Pending and UE.IsValid(Pending.Lobby) and UE.IsValid(Pending.Lobby.Box) and UE.IsValid(Pending.OriginalTreasure)
@@ -463,6 +465,22 @@ function UGCPlayerState:SetCoins(Value)
     if not Next or not self:SaveDataByKey(CoinArchiveKey, Next) then return false end
     self.PlayerCoins, self.bCoinsDirty = Next, false
     return true
+end
+
+-- 付费金币直接按商品表金额入账，不经 AddCoins 的延迟保存，也不套任何翻倍。
+--- 金额与交易结清记录由 Commit 一次整档写入，成功后才更新内存和脏标。
+function UGCPlayerState:CommitCoinPack(Amount, Count, Commit)
+    if not UGCGameSystem.IsServer() or not self.bArchiveInited or self.bCoinsEnding then return false end
+    if type(Commit) ~= "function" or type(Count) ~= "number" or Count < 1 or Count % 1 ~= 0 then return false end
+    local Base = BigNumber.Normalize(Amount)
+    if not Base then return false end
+    local Gain = Count == 1 and Base or BigNumber.MultiplyInt(Base, Count)
+    if not Gain or Gain == "0" then return false end
+    local Next = BigNumber.Add(self.PlayerCoins, Gain)
+    if not Next then return false end
+    if not Commit({ [CoinArchiveKey] = Next }) then return false end
+    self.PlayerCoins, self.bCoinsDirty = Next, false
+    return true, Gain
 end
 
 function UGCPlayerState:SpendCoins(Amount)
