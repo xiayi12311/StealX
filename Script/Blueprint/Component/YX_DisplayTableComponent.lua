@@ -1,6 +1,7 @@
 ---@class YX_DisplayTableComponent_C:ActorComponent
 --Edit Below--
 local YX_DisplayTableComponent = {}
+local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 
 --- 读取本局已登记的正式和测试展台。
 --- 执行端：双端可用
@@ -23,9 +24,12 @@ function YX_DisplayTableComponent:GetDisplayedTreasure(Table)
         return nil
     end
 
-    -- 只检查本展台的直接子对象，允许附着关系与状态在不同帧到达。
-    for _, Child in ipairs(UGCActorComponentUtility.GetAttachedActors(Table, false)) do
-        if UGCObjectUtility.IsObjectValid(Child) and Child.IsPlaced and Child:IsPlaced() then
+    -- 动态布局共用一个复制父对象，用同步的展台标识精确匹配，避免取到邻桌宝物。
+    local Anchor = Table.DisplayAnchor or Table
+    local Name = GameData.GetDisplayName(Table)
+    if not Name then return nil end
+    for _, Child in ipairs(UGCActorComponentUtility.GetAttachedActors(Anchor, false)) do
+        if UE.IsValid(Child) and Child.DisplayTableName == Name and Child.IsPlaced and Child:IsPlaced() then
             return Child
         end
     end
@@ -72,7 +76,7 @@ end
 ---@param PawnLoc FVector 角色世界坐标（厘米）
 ---@return boolean 角色位置是否落在展台的三维交互范围内
 function YX_DisplayTableComponent:IsPawnInsideBox(Stand, PawnLoc)
-    if not PawnLoc then return false end
+    if not PawnLoc or Stand.bTerritoryLocked then return false end
     local Bounds = Stand.DisplayBounds or self:RefreshDisplayBounds(Stand)
     if not Bounds then return false end
     return PawnLoc.X >= Bounds.MinX and PawnLoc.X <= Bounds.MaxX

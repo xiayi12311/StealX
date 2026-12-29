@@ -97,7 +97,8 @@
 ---@field ID int32
 ---@field Level int32
 ---@field Capacity int32
----@field Cost int32
+---@field UpgradeCost FString
+---@field LayoutClass FString
 
 ---@class YX_TrackStruct
 ---@field  int32

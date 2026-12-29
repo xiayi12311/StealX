@@ -515,8 +515,7 @@ function YX_VisitorManager:GetAvailableVisitPoints(Display, Displays, Branch, Av
     if #Points == 0 then return Available end
     if not UGCObjectUtility.IsObjectValid(Displays) then return Available end
     local Treasure = Displays:GetDisplayedTreasure(Display)
-    if not Treasure or not Treasure.VisitTargetChanged
-        or Treasure.DisplayTableName ~= UGCObjectUtility.GetObjectName(Display) then return Available end
+    if not Treasure or not Treasure.VisitTargetChanged then return Available end
     local Limit = AttractionCount(Treasure, self.PerTreasure)
     local Reserved = 0
     for _, Point in ipairs(Points) do
@@ -552,7 +551,7 @@ local function ContinueTour(self, Entry, Previous)
     local Best, Treasure, Shortest
     if Displays and UGCObjectUtility.IsObjectValid(Displays) then
         for _, Display in ipairs(self.Territory:GetConfiguredDisplayTables()) do
-            if UGCObjectUtility.IsObjectValid(Display) and not Entry.Seen[UGCObjectUtility.GetObjectName(Display)] then
+            if UGCObjectUtility.IsObjectValid(Display) and not Entry.Seen[GameData.GetDisplayName(Display)] then
                 local Points, Target = self:GetAvailableVisitPoints(Display, Displays, Previous.Branch, self.NextPoints)
                 for _, Point in ipairs(Points) do
                     local Route = PointRoute(self, Point)

@@ -71,6 +71,8 @@ Script/Blueprint/YXBlueprint/SpecialCharacter/YX_VisitorBase.lua
 Script/Blueprint/YXBlueprint/SpecialCharacter/YX_VisitorManager.lua
 Script/Blueprint/YXBlueprint/Territory/BP_Territory_Base.lua
 Script/Blueprint/YXBlueprint/Territory/BP_Territory_Lv1.lua
+Script/Blueprint/YXBlueprint/Territory/BP_Territory_Lv2.lua
+Script/Blueprint/YXBlueprint/Territory/BP_Territory_Lv3.lua
 Script/Blueprint/YXBlueprint/Trap/BP_Trap.lua
 Script/Blueprint/YXBlueprint/Treasure/BP_Treasure_Base.lua
 Script/Common/BigNumber.lua

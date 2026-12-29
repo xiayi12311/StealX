@@ -5,6 +5,41 @@ UGCGameData.TreasurePageTimeout = 3  -- 连续多久没有收到新分页后允�
 
 UGCGameData.TreasureRegistryRetry = 0.2  -- 原始宝物、成品和展台等待对局管理对象就绪的重试间隔（秒）。
 
+local TerritoryRows
+
+--- 按 Level 索引，行名和 ID 不参与等级判断。加载失败时保留下次重试机会。
+---@return YX_TerritoryStruct|nil
+function UGCGameData.GetTerritoryConfig(Level)
+    if not TerritoryRows then
+        local Path = "Asset/Data/Table/YX_TerritoryTable.YX_TerritoryTable"
+        local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(Path))
+        if not Rows then return nil end
+        local Index = {}
+        for _, Row in pairs(Rows) do
+            local Rank = tonumber(Row.Level)
+            if not Rank or Rank < 1 or Rank % 1 ~= 0 or Index[Rank] then
+                ugcprint("[UGCGameData] 领地等级无效或重复 Level=" .. tostring(Row.Level))
+                return nil
+            end
+            Index[Rank] = Row
+        end
+        if not Index[1] then return nil end
+        TerritoryRows = Index
+    end
+    return TerritoryRows[Level]
+end
+
+function UGCGameData.GetTerritoryUpgrade(Level)
+    local Row = UGCGameData.GetTerritoryConfig(Level)
+    if not Row then return nil, nil, "领地等级无效" end
+    local Next = UGCGameData.GetTerritoryConfig(Level + 1)
+    if not Next then return nil, nil, "领地已满级" end
+    if not Next.LayoutClass or Next.LayoutClass == "" then return nil, nil, "下一级领地布局尚未开放" end
+    local Cost = BigNumber.ParseConfig(Row.UpgradeCost)
+    if not Cost or Cost == "0" then return nil, nil, "领地升级费用无效" end
+    return Level + 1, Cost
+end
+
 local RunningMachinesByLevel = {}
 
 -- ID 是行编号，训练收益和外观统一按 Level 取同一行。
@@ -510,7 +545,16 @@ end
 function UGCGameData.GetDisplayTableID(Stand)
     local ID = tonumber(Stand.TableID)
     if ID and ID > 0 and ID % 1 == 0 then return ID end
-    return 0
+    return Stand.TerritorySlotID or 0
+end
+
+-- 动态布局的子 Actor 在两端名称不同。布局内用等级和展台编号区分，布局之间由附着父对象隔离。
+function UGCGameData.GetDisplayName(Stand)
+    if Stand.DisplayAnchor then
+        if not UE.IsValid(Stand.DisplayAnchor) then return nil end
+        return "Lv" .. Stand.DisplayAnchor.Level .. "/Table" .. UGCGameData.GetDisplayTableID(Stand)
+    end
+    return UGCObjectUtility.GetObjectName(Stand)
 end
 
 -- 未编号展台没有可存档的 ID，本局以宝物实际摆放状态为准。

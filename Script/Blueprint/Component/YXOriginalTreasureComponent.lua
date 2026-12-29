@@ -743,7 +743,8 @@ end
 --- 从存档恢复鉴定中的宝物。
 --- 执行端：仅服务端
 ---@param State UGCPlayerState_C 所属玩家状态
-function YXOriginalTreasureComponent:RestoreAppraisalArchive(State)
+---@param bLayoutReady boolean 当前领地已切换到存档等级
+function YXOriginalTreasureComponent:RestoreAppraisalArchive(State, bLayoutReady)
     if not UGCGameSystem.IsServer() then return end
     if not State.IncubatingTreasures or not State.TreasureBag then return end
     local Center, Territory = self:GetAppraisalOrigin()
@@ -777,7 +778,8 @@ function YXOriginalTreasureComponent:RestoreAppraisalArchive(State)
             end
         end
     end
-    if UE.IsValid(PC.YX_TreasureComponent) then
+    -- 布局缺失时保留展品编号，避免按低级布局退包。
+    if bLayoutReady and #Territory:GetConfiguredDisplayTables() > 0 and UE.IsValid(PC.YX_TreasureComponent) then
         PC.YX_TreasureComponent:RestoreDisplayedTreasures(State, Territory)
     end
 end

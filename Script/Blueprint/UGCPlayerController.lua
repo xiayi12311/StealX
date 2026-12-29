@@ -496,7 +496,41 @@ end
 function UGCPlayerController:GetAvailableServerRPCs()
     return "RPC_QuickBar", "RPC_RecoverTrap", "RPC_TrapHand", "GM_Function", "RPC_RequestSdfHistory", "RPC_SetStrengthTraining", "C2S_CarryOriginalTreasure",
         "C2S_RequestTreasurePage", "C2S_CarryTreasure", "C2S_SellTreasure", "C2S_ConfirmMutation", "C2S_StowMutationStone",
-        "C2S_UpgradeRunningMachine"
+        "C2S_UpgradeRunningMachine", "C2S_UpgradeTerritory"
+end
+
+-- 确认按钮传入打开界面时看到的等级和报价，避免重复点击连续扣费。
+function UGCPlayerController:RequestTerritoryUpgrade(ShownLevel, ShownCost)
+    if UGCGameSystem.IsServer() then return end
+    UnrealNetwork.CallUnrealRPC(self, self, "C2S_UpgradeTerritory", ShownLevel, ShownCost)
+end
+
+function UGCPlayerController:C2S_UpgradeTerritory(ShownLevel, ShownCost)
+    if not UGCGameSystem.IsServer() then return end
+    local Key = UGCGameSystem.GetPlayerKeyByPlayerController(self)
+    local Now = UGCGameSystem.GetTimeSeconds(self)
+    if not Now or Now < (self.NextTerritoryUpgradeTime or 0) then
+        ugcprint("[UGCPlayerController] 拒绝领地升级，请求过快 PlayerKey=" .. tostring(Key))
+        return
+    end
+    self.NextTerritoryUpgradeTime = Now + 0.3
+    local State = UGCGameSystem.GetPlayerStateByPlayerController(self)
+    local Component = self.YXTerritoryComponent
+    local Territory = UE.IsValid(Component) and Component:GetMyTerritory()
+    local Message
+    if not Key or Key <= 0 or not UE.IsValid(State) or UGCGameSystem.GetPlayerKeyByPlayerState(State) ~= Key
+        or not UE.IsValid(Territory) or not Territory:IsOwnedByKey(Key) then
+        Message = "拒绝升级，尚未绑定自己的领地"
+    elseif type(ShownLevel) ~= "number" or ShownLevel ~= State.TerritoryLevel
+        or type(ShownCost) ~= "string" or #ShownCost > 48 then
+        Message = "拒绝升级，领地等级或报价无效"
+    else
+        Message = State:TryUpgradeTerritory(Territory, ShownLevel, ShownCost)
+    end
+    ugcprint("[UGCPlayerController] 领地升级 PlayerKey=" .. tostring(Key) .. " " .. Message)
+    if UE.IsValid(self.YXWidgetMangerComponent) then
+        self.YXWidgetMangerComponent:ShowTipsUI_Server(Message)
+    end
 end
 
 -- 客户端报价仅用于拒绝过期点击，扣款和升级均使用服务端配置。
@@ -1794,6 +1828,14 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                 UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "StartRunning", InData)
             end
         end,
+        -- 使用正式报价、扣费和存档流程。
+        ["UpgradeTerritory"] = ServerCommand("UpgradeTerritory", function(PC)
+            if not UGCGameSystem.IsServer() then return end
+            local State = UGCGameSystem.GetPlayerStateByPlayerController(PC)
+            local Level = UE.IsValid(State) and State.TerritoryLevel or 0
+            local _, Cost = GameData.GetTerritoryUpgrade(Level)
+            PC:C2S_UpgradeTerritory(Level, Cost or "")
+        end),
         -- SetRunningMachineLevel <等级>，仅修改发起者自己的存档。
         ["SetRunningMachineLevel"] = ServerCommand("SetRunningMachineLevel", function(PC, Args)
             if not UGCGameSystem.IsServer() then return end

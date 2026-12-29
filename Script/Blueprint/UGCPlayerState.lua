@@ -49,7 +49,7 @@ local IncubatingKey = "IncubatingTreasures"
 -- 3. 已鉴定宝物，每件固定 5 项，按背包记录顺序保存，包含展台上的宝物。
 -- MutationMask 为最多三个不同后天变异 Key 之和，无变异填 0，独立于天然词条 Variant。
 -- TableID 为 0 时重登收进背包，手持期间也存 0。
--- TableID 为正数时，在玩家当前基地的 DisplayTables 中按展台编号匹配，不使用数组下标。
+-- TableID 为正数时按展台编号恢复。旧地图未编号的领地展台由 TerritorySceneSlotIDs 提供固定编号。
 -- TreasureBag = {
 --     -- TypeID, Scale, Variant, TableID, MutationMask
 --     1, 1.25, 20, 12, 130,  -- 展台 12，黄金 + 旋转（4 + 16），玉化 + 雷劫（2 + 128）
@@ -268,6 +268,7 @@ function UGCPlayerState:InitArchiveWhenReady(Elapsed)
         self.QuickLayout, self.bQuickFolded, self.QuickGranted = QuickItem.Unpack(self:GetDataByKey(QuickKey, {}))
         self.PlayerCoins = BigNumber.Normalize(self:GetDataByKey(CoinArchiveKey, "0")) or ""
         if self.PlayerCoins == "" then ugcprint("[YXArchive] 金币存档无效，暂停金币交易") end
+        self.TerritoryLevel = tonumber(self:GetDataByKey("TerritoryLevel", 1)) or 0
         self:LoadOriginalTreasures()
         self:LoadAppraisalArchive()
         local Bar = self:GetQuickBar()
@@ -715,9 +716,54 @@ function UGCPlayerState:LoadAppraisalArchive()
     local Saved = self:GetDataByKey(AtlasKey, "")
     self:PublishTreasureAtlas(UGCPlayerState.BuildTreasureAtlas(Saved, self.TreasureBag))
     local PC = UGCGameSystem.GetPlayerControllerByPlayerState(self)
-    if UE.IsValid(PC) and UE.IsValid(PC.YXOriginalTreasureComponent) then
-        PC.YXOriginalTreasureComponent:RestoreAppraisalArchive(self)
+    if UE.IsValid(PC) and UE.IsValid(PC.YXTerritoryComponent) then
+        PC.YXTerritoryComponent:RestoreTerritory(self)
     end
+end
+
+-- 领地和金币一次写档。切换期间沿用原展台，展品的 TableID 无需重写。
+function UGCPlayerState:TryUpgradeTerritory(Territory, ShownLevel, ShownCost)
+    if not UGCGameSystem.IsServer() then return end
+    if not self.bArchiveInited or self.bCoinsEnding or not self:GetCoins() or not self.TreasureBag
+        or not self.IncubatingTreasures then
+        return "领地存档尚未就绪"
+    end
+    local Current = self.TerritoryLevel
+    local Level, Cost, Reason = GameData.GetTerritoryUpgrade(Current)
+    if not Level then return Reason end
+    if Current ~= ShownLevel or ShownCost ~= Cost or Territory.LayoutLevel ~= Current
+        or not Territory:IsOwnedByKey(UGCGameSystem.GetPlayerKeyByPlayerState(self)) then
+        return "领地或报价已变化，请重新确认"
+    end
+    if not self:HasCoins(Cost) then return "金币不足，升级需要 " .. GameData.FormatCoins(Cost) .. " 金币" end
+    local Balance = BigNumber.Subtract(self.PlayerCoins, Cost)
+    if not Balance then return "金币余额无效" end
+    local Plan, Error = Territory:PrepareLayout(Level)
+    if not Plan then return Error end
+    for _, Item in ipairs(self.IncubatingTreasures) do
+        local Pos = UE.IsValid(Item.Actor) and UGCActorComponentUtility.GetActorLocation(Item.Actor)
+        if Pos and not Territory:IsPointInside(Pos, Plan.Bounds) then
+            Territory:DiscardLayout(Plan)
+            return "新布局无法容纳当前鉴定位置，请先收取宝物"
+        end
+    end
+    for _, Item in ipairs(self.TreasureBag) do
+        if Item.TableID > 0 and not Plan.List[Item.TableID] then
+            Territory:DiscardLayout(Plan)
+            return "新布局缺少现有展品的展台"
+        end
+    end
+    if not Territory:TransferDisplays(Plan) then
+        Territory:DiscardLayout(Plan)
+        return "展品迁移失败，未扣除金币"
+    end
+    if not self:WriteBagChanges({ [CoinArchiveKey] = Balance, TerritoryLevel = Level }) then
+        Territory:DiscardLayout(Plan)
+        return "领地升级保存失败，未扣除金币"
+    end
+    self.PlayerCoins, self.bCoinsDirty, self.TerritoryLevel = Balance, false, Level
+    Territory:CommitLayout(Plan)
+    return "领地已升至 " .. Level .. " 级，开放 " .. #Plan.List .. " 个展台"
 end
 
 -- 跨两个存档键转移时从最新整档复制其他字段，一次提交，避免只扣除或只发放。
