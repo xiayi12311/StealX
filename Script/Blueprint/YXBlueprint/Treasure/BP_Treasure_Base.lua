@@ -637,7 +637,7 @@ function BP_Treasure_Base:PickUpByPawn(Pawn, Table)
     if self:GetAttachParentActor() ~= Pawn then
         if OldPos then UGCActorComponentUtility.SetActorLocation(self, OldPos) end
         if Table then
-            UGCActorComponentUtility.AttachToActor(self, Table, Keep, Keep, Keep, "")
+            UGCActorComponentUtility.AttachToActor(self, Table.DisplayAnchor or Table, Keep, Keep, Keep, "")
         end
         ugcprint("[BP_Treasure_Base] 抱起失败，未附着到角色")
         return false
@@ -646,7 +646,7 @@ function BP_Treasure_Base:PickUpByPawn(Pawn, Table)
     if Table and not self:SaveDisplayTableID(0) then
         UGCActorComponentUtility.DetachFromParent(UGCActorComponentUtility.GetRootComponent(self), true, false)
         if OldPos then UGCActorComponentUtility.SetActorLocation(self, OldPos) end
-        UGCActorComponentUtility.AttachToActor(self, Table, Keep, Keep, Keep, "")
+        UGCActorComponentUtility.AttachToActor(self, Table.DisplayAnchor or Table, Keep, Keep, Keep, "")
         return false
     end
     self:ReleaseDisplay()
@@ -672,7 +672,58 @@ function BP_Treasure_Base:SaveDisplayTableID(TableID, bPlacing)
     return false
 end
 
--- 先验证双方网格，再解除附着。旋转和缩放生效后，用世界包围盒底面中心对齐台面。
+-- 回滚时同时恢复世界变换和父对象，避免沿用新布局的相对坐标。
+function BP_Treasure_Base:RestoreDisplayTransform(Previous)
+    if not UGCGameSystem.IsServer() then return end
+    local Actors = UGCActorComponentUtility
+    if self:GetAttachParentActor() then Actors.DetachFromParent(Previous.Root, true, false) end
+    Actors.SetActorRotation(self, Previous.Rotation)
+    Actors.SetActorLocation(self, Previous.Location)
+    if UE.IsValid(Previous.Parent) then
+        local Keep = EAttachmentRule.KeepWorld
+        Actors.AttachToActor(self, Previous.Parent, Keep, Keep, Keep, "")
+        if self:GetAttachParentActor() ~= Previous.Parent then
+            ugcprint("[BP_Treasure_Base] 还原附着失败 OwnerKey=" .. tostring(self.OwnerKey))
+        end
+    end
+end
+
+-- 摆放、重登和升级共用。用宝物世界包围盒底面中心对齐台面后，按世界变换附着。
+function BP_Treasure_Base:AlignToDisplay(Table, Top)
+    if not UGCGameSystem.IsServer() then return nil end
+    local Actors = UGCActorComponentUtility
+    local Anchor = Table.DisplayAnchor or Table
+    local Mesh = self.StaticMesh
+    if not Top or not UE.IsValid(Anchor) or not UE.IsValid(Mesh) then return nil end
+    local Rotation = Actors.GetActorRotation(Table)
+    local Previous = {
+        Root = Actors.GetRootComponent(self), Parent = self:GetAttachParentActor(),
+        Location = Actors.GetActorLocation(self), Rotation = Actors.GetActorRotation(self),
+    }
+    if not Rotation or not Previous.Root or not Previous.Location or not Previous.Rotation then return nil end
+    Actors.DetachFromParent(Previous.Root, true, false)
+    if self:GetAttachParentActor() then return nil end
+    Actors.SetActorRotation(self, Rotation)
+    self:ApplyTreasureScale(self.TreasureScale)
+    local Pos = Actors.GetActorLocation(self)
+    local Center, Extent = Mesh:GetBoundsOirgin(), Mesh:GetBoundsBoxExtent()
+    if not Pos or not Center or not Extent or Extent.Z <= 0 then
+        self:RestoreDisplayTransform(Previous)
+        return nil
+    end
+    local Target = Vector.New(Top.X - (Center.X - Pos.X), Top.Y - (Center.Y - Pos.Y),
+        Top.Z - (Center.Z - Pos.Z - Extent.Z))
+    Actors.SetActorLocation(self, Target)
+    local Keep = EAttachmentRule.KeepWorld
+    Actors.AttachToActor(self, Anchor, Keep, Keep, Keep, "")
+    if self:GetAttachParentActor() ~= Anchor then
+        self:RestoreDisplayTransform(Previous)
+        ugcprint("[BP_Treasure_Base] 展品附着失败 TableID=" .. tostring(GameData.GetDisplayTableID(Table)))
+        return nil
+    end
+    return Previous
+end
+
 --- 将成品摆到指定台面并开始计算收益。
 --- 执行端：仅服务端
 ---@param Table AActor 领地展台实例
@@ -702,63 +753,13 @@ function BP_Treasure_Base:PlaceOnTable(Table, Top, bRestoring)
         return false
     end
 
-    local Name = UGCObjectUtility.GetObjectName(Table)
-    local Rotation = UGCActorComponentUtility.GetActorRotation(Table)
-    local Root = UGCActorComponentUtility.GetRootComponent(self)
-    local Mesh = self.StaticMesh
-    if not Top or not Name or Name == "" or not Rotation or not Root
-        or not Mesh or not UGCObjectUtility.IsObjectValid(Mesh) then
-        ugcprint("[BP_Treasure_Base] 展台或宝物组件不可用，保留手持")
-        return false
-    end
-    local Pawn = self:GetAttachParentActor()
-    local Pos = UGCActorComponentUtility.GetActorLocation(self)
-    local OldRotation = UGCActorComponentUtility.GetActorRotation(self)
-    if (not bRestoring and not Pawn) or not Pos or not OldRotation then return false end
-    local Extent = Mesh:GetBoundsBoxExtent()
-    if not Extent or Extent.Z <= 0 or not Mesh:GetBoundsOirgin() then
-        ugcprint("[BP_Treasure_Base] 宝物包围盒无效，保留手持")
-        return false
-    end
-
-    UGCActorComponentUtility.DetachFromParent(Root, true, false)
-    if self:GetAttachParentActor() then
-        ugcprint("[BP_Treasure_Base] 解除附着失败，保留手持")
-        return false
-    end
-    UGCActorComponentUtility.SetActorRotation(self, Rotation)
-    self:ApplyTreasureScale(self.TreasureScale)
-    local Center = Mesh:GetBoundsOirgin()
-    Extent = Mesh:GetBoundsBoxExtent()
-    if not Center or not Extent or Extent.Z <= 0 then
-        UGCActorComponentUtility.SetActorRotation(self, OldRotation)
-        local Keep = EAttachmentRule.KeepWorld
-        if Pawn then UGCActorComponentUtility.AttachToActor(self, Pawn, Keep, Keep, Keep, "") end
-        ugcprint("[BP_Treasure_Base] 旋转后包围盒无效，取消摆放")
-        return false
-    end
-    local Target = Vector.New(Top.X - (Center.X - Pos.X), Top.Y - (Center.Y - Pos.Y),
-        Top.Z - (Center.Z - Pos.Z - Extent.Z))
-    UGCActorComponentUtility.SetActorLocation(self, Target)
-
-    -- 和抱持时一样保持世界变换，最终父对象改为展台。附着失败时不写入占用。
-    local Keep = EAttachmentRule.KeepWorld
-    UGCActorComponentUtility.AttachToActor(self, Table, Keep, Keep, Keep, "")
-    if self:GetAttachParentActor() ~= Table then
-        UGCActorComponentUtility.SetActorLocation(self, Pos)
-        UGCActorComponentUtility.SetActorRotation(self, OldRotation)
-        if Pawn then UGCActorComponentUtility.AttachToActor(self, Pawn, Keep, Keep, Keep, "") end
-        ugcprint("[BP_Treasure_Base] 无法附着到展台，取消摆放")
-        return false
-    end
-
-    -- 对象名只供当前对局的附着检查。未编号的临时展台在重登时按背包物品处理。
+    local Name = GameData.GetDisplayName(Table)
+    if not Name or Name == "" or (not bRestoring and not self:GetAttachParentActor()) then return false end
+    local Previous = self:AlignToDisplay(Table, Top)
+    if not Previous then return false end
     local TableID = GameData.GetDisplayTableID(Table)
     if not bRestoring and not self:SaveDisplayTableID(TableID, true) then
-        UGCActorComponentUtility.DetachFromParent(Root, true, false)
-        UGCActorComponentUtility.SetActorLocation(self, Pos)
-        UGCActorComponentUtility.SetActorRotation(self, OldRotation)
-        UGCActorComponentUtility.AttachToActor(self, Pawn, Keep, Keep, Keep, "")
+        self:RestoreDisplayTransform(Previous)
         return false
     end
     Table.DisplayedTreasure = self

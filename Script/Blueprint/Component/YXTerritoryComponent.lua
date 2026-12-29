@@ -222,11 +222,25 @@ function YXTerritoryComponent:ClaimTerritory()
         self.MyTerritory = Best
         local PC = self:GetOwner()
         local State = UGCGameSystem.GetPlayerStateByPlayerController(PC)
-        if UE.IsValid(State) then State:RefreshRunningMachineLevel() end
-        if UE.IsValid(State) and UE.IsValid(PC.YXOriginalTreasureComponent) then
-            PC.YXOriginalTreasureComponent:RestoreAppraisalArchive(State)
+        if UE.IsValid(State) then
+            self:RestoreTerritory(State)
+            State:RefreshRunningMachineLevel()
         end
         ugcprint("[YXTerritoryComponent] 玩家 " .. tostring(PlayerKey) .. " 认领领地成功 TerritoryID=" .. tostring(BestID))
+    end
+end
+
+-- 认领、读档两条入口汇合。先应用领地布局，再恢复鉴定和展品。
+function YXTerritoryComponent:RestoreTerritory(State)
+    if not UGCGameSystem.IsServer() then return end
+    local Territory = self:GetMyTerritory()
+    local Key = self:GetOwnerPlayerKey()
+    if not Territory or not Territory:IsOwnedByKey(Key) or not UE.IsValid(State) or not State.TerritoryLevel
+        or UGCGameSystem.GetPlayerKeyByPlayerState(State) ~= Key then return end
+    local bLayoutReady = Territory:ApplyLayout(State.TerritoryLevel)
+    local PC = self:GetOwner()
+    if UE.IsValid(PC.YXOriginalTreasureComponent) then
+        PC.YXOriginalTreasureComponent:RestoreAppraisalArchive(State, bLayoutReady)
     end
 end
 
@@ -296,7 +310,8 @@ function YXTerritoryComponent:UpdateTerritoryScreenPrint()
     end
 
     local MyID = MyTerritory:GetTerritoryID()
-    local Prefix = "领地ID：" .. tostring(MyID) .. "   "
+    local Prefix = "领地ID：" .. tostring(MyID) .. "  等级：" .. tostring(MyTerritory.LayoutLevel)
+        .. "  展台：" .. #MyTerritory:GetConfiguredDisplayTables() .. "   "
     local Pawn = UGCGameSystem.GetLocalPlayerPawn()
     local bInTerritory = false
     if Pawn ~= nil and UGCObjectUtility.IsObjectValid(Pawn) then
