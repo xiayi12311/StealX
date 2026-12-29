@@ -1246,11 +1246,11 @@ end
 
 local RegisteredTestItem
 
--- 唯一测试处理器：只打印并返回 true，不发放任何物品。
-local function CommerceTestHandler(Key, ObjectID, Count, Sequence)
-    ugcprint(string.format("[CommerceGM] 测试处理器 Key=%s ObjectID=%s Count=%s Sequence=%s",
-        tostring(Key), tostring(ObjectID), tostring(Count), tostring(Sequence)))
-    return true
+-- 唯一测试处理器：只打印并通过空提交结清，不发放任何物品。
+local function CommerceTestHandler(Key, Count, Sequence, Commit)
+    ugcprint(string.format("[CommerceGM] 测试处理器 Key=%s Count=%s Sequence=%s",
+        tostring(Key), tostring(Count), tostring(Sequence)))
+    return Commit({})
 end
 
 function UGCPlayerController:GM_CommerceStatus()
@@ -1287,7 +1287,7 @@ function UGCPlayerController:GM_CommerceBuyTestProduct()
     ugcprint("[CommerceGM] 已发起购买 ProductId=" .. tostring(Row.ProductId) .. " Count=1")
 end
 
--- GM：服务端手动消耗一份测试商品，消耗成功后交由唯一测试处理器打印。
+-- GM：服务端手动消耗一份测试商品，消耗成功后交由测试处理器打印并结清。
 function UGCPlayerController:GM_CommerceUseTestProduct()
     if not UGCGameSystem.IsServer() then return end
     if not IsCommerceTestGM(self) then
@@ -1301,7 +1301,7 @@ function UGCPlayerController:GM_CommerceUseTestProduct()
         return
     end
     if RegisteredTestItem ~= Row.ItemID then
-        if not Commerce.RegisterHandler(Row.ItemID, CommerceTestHandler) then
+        if not Commerce.RegisterHandler(Row.ItemID, CommerceTestHandler, "Manual") then
             ugcprint("[CommerceGM] 处理器注册失败，取消测试消耗")
             return
         end

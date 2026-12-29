@@ -799,13 +799,75 @@ function UGCGameData.GetCommerceProducts()
     return Products
 end
 
--- 已付费凭证下架后仍需兑换，售卖状态只在客户端购买入口判断。
-function UGCGameData.GetCoinPack()
+UGCGameData.ShopPackCategories = { "Coin", "Speed", "Strength" }
+
+-- 现售行按 TabID 归类并校验对应凭证；旧凭证只保留 ItemID 兑换规则，不依赖现售行。
+local ShopTabs = {
+    Coin = { TabID = 1, ItemID = 1016 },
+    Speed = { TabID = 2, ItemID = 1017 },
+    Strength = { TabID = 3, ItemID = 1018 },
+}
+-- Amount 是单份凭证面额（十进制字符串），旧 1002..1015 保持原档面额。
+local VoucherRules = {
+    { ItemID = 1002, Category = "Coin", Amount = "24000" },
+    { ItemID = 1003, Category = "Speed", Amount = "150000" },
+    { ItemID = 1004, Category = "Speed", Amount = "1000000" },
+    { ItemID = 1005, Category = "Speed", Amount = "10000000" },
+    { ItemID = 1006, Category = "Speed", Amount = "50000000" },
+    { ItemID = 1007, Category = "Speed", Amount = "500000000" },
+    { ItemID = 1008, Category = "Speed", Amount = "1000000000" },
+    { ItemID = 1009, Category = "Strength", Amount = "400000" },
+    { ItemID = 1010, Category = "Strength", Amount = "4000000" },
+    { ItemID = 1011, Category = "Strength", Amount = "400000000" },
+    { ItemID = 1012, Category = "Coin", Amount = "200000" },
+    { ItemID = 1013, Category = "Coin", Amount = "800000" },
+    { ItemID = 1014, Category = "Coin", Amount = "4000000" },
+    { ItemID = 1015, Category = "Coin", Amount = "8000000" },
+    { ItemID = 1016, Category = "Coin", Amount = "8000" },
+    { ItemID = 1017, Category = "Speed", Amount = "50000" },
+    { ItemID = 1018, Category = "Strength", Amount = "400000" },
+}
+local ShopPackCache = {}
+
+local function IsPositiveInt(Value)
+    return type(Value) == "number" and Value > 0 and Value % 1 == 0
+end
+
+--- 返回全部凭证兑换规则（含旧凭证），按 ItemID 升序。
+--- 执行端：双端可用
+---@return table 规则数组
+function UGCGameData.GetShopVouchers()
+    return VoucherRules
+end
+
+--- 按类别返回 UGCShop 现售商品，按 SortPriority 再 ProductId 升序，映射无效的行直接过滤。
+--- 执行端：双端可用
+---@param Category string 'Coin' | 'Speed' | 'Strength'
+---@return table 元素为 { Row = 商品表行 }
+function UGCGameData.GetShopPacks(Category)
+    local Cached = ShopPackCache[Category]
+    if Cached then return Cached end
+    local Tab = ShopTabs[Category]
+    if not Tab then return {} end
     local Products = UGCGameData.GetCommerceProducts()
-    local Row = Products and Products[9000001]
-    if Row and Row.ItemID == 1002 and Row.ItemNum == 1 then
-        return Row, "24000"
+    if not Products then return {} end
+    local Packs = {}
+    for _, Row in pairs(Products) do
+        if Row.TabID == Tab.TabID and Row.ProductId ~= 9000000 and Row.ItemID ~= 1001 then
+            if Row.ItemID == Tab.ItemID and IsPositiveInt(Row.ItemNum) then
+                Packs[#Packs + 1] = { Row = Row }
+            else
+                ugcprint("[Commerce] 商品映射无效 ProductId=" .. tostring(Row.ProductId))
+            end
+        end
     end
+    table.sort(Packs, function(A, B)
+        local PA, PB = tonumber(A.Row.SortPriority) or 0, tonumber(B.Row.SortPriority) or 0
+        if PA ~= PB then return PA < PB end
+        return tonumber(A.Row.ProductId) < tonumber(B.Row.ProductId)
+    end)
+    ShopPackCache[Category] = Packs
+    return Packs
 end
 
 function UGCGameData.GetCommerceTestProduct()

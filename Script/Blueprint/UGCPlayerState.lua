@@ -467,19 +467,47 @@ function UGCPlayerState:SetCoins(Value)
     return true
 end
 
--- 付费金币直接按商品表金额入账，不经 AddCoins 的延迟保存，也不套任何翻倍。
+-- 付费商品包直接按代码金额入账，不经延迟保存，也不套任何翻倍。
 --- 金额与交易结清记录由 Commit 一次整档写入，成功后才更新内存和脏标。
-function UGCPlayerState:CommitCoinPack(Amount, Count, Commit)
-    if not UGCGameSystem.IsServer() or not self.bArchiveInited or self.bCoinsEnding then return false end
+---@param Category string 'Coin' | 'Speed' | 'Strength'
+---@param Amount string 单份金额（十进制字符串）
+---@param Count number 份数
+---@param Commit function 把结清记录与本次改动写进同一次整档
+---@return boolean 是否交付成功
+---@return string|nil 实际到账金额
+function UGCPlayerState:CommitShopPack(Category, Amount, Count, Commit)
+    if not UGCGameSystem.IsServer() or not self.bArchiveInited then return false end
     if type(Commit) ~= "function" or type(Count) ~= "number" or Count < 1 or Count % 1 ~= 0 then return false end
     local Base = BigNumber.Normalize(Amount)
     if not Base then return false end
     local Gain = Count == 1 and Base or BigNumber.MultiplyInt(Base, Count)
     if not Gain or Gain == "0" then return false end
-    local Next = BigNumber.Add(self.PlayerCoins, Gain)
-    if not Next then return false end
-    if not Commit({ [CoinArchiveKey] = Next }) then return false end
-    self.PlayerCoins, self.bCoinsDirty = Next, false
+    local Key, Next
+    if Category == "Coin" then
+        if self.bCoinsEnding then return false end
+        Key, Next = CoinArchiveKey, BigNumber.Add(self.PlayerCoins, Gain)
+    elseif Category == "Speed" then
+        -- 异常存档不覆盖，交付挂起等下次重试
+        if self.bSpeedEnding or self.bSpeedArchiveInvalid then return false end
+        Key = SpeedArchiveKey
+        Next = self:CalculatePanelSpeed(self:GetPanelSpeed(), Gain, true)
+    elseif Category == "Strength" then
+        if self.bStrengthEnding or not self.bStrengthLoaded then return false end
+        Key, Next = StrengthArchiveKey, BigNumber.Add(self.PlayerStrength, Gain)
+    end
+    if not Key or not Next then return false end
+    if not Commit({ [Key] = Next }) then return false end
+    if Category == "Coin" then
+        self.PlayerCoins, self.bCoinsDirty = Next, false
+    elseif Category == "Speed" then
+        self.PlayerPanelSpeed, self.bSpeedDirty = Next, false
+        local PC = UGCGameSystem.GetPlayerControllerByPlayerState(self)
+        if UE.IsValid(PC) and UE.IsValid(PC.YXRunningMachineComponent) then
+            PC.YXRunningMachineComponent:ApplySpeedScale()
+        end
+    else
+        self.PlayerStrength, self.bStrengthDirty = Next, false
+    end
     return true, Gain
 end
 

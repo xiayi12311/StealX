@@ -44,6 +44,7 @@ end
 
 function Manager.Buy(ProductID, Count, Icon, Desc)
     if UGCGameSystem.IsServer() then return end
+    if Count == nil then Count = 1 end
     if not IsPositiveInt(ProductID) or not IsPositiveInt(Count) then
         PrintInvalid("Buy", ProductID, Count)
         return
@@ -99,7 +100,8 @@ end
 
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local ArchiveKey = "CommerceTransaction"
-local Players, Handlers = {}, {}
+local Players, Handlers, AutoOrder = {}, {}, {}
+local VoucherNames = { Coin = "金币", Speed = "速度", Strength = "力量" }
 local Attached = 0
 Manager.OnPending = Delegate.New()
 
@@ -143,72 +145,86 @@ function Manager.IsReady(Key)
     return Players[Key] ~= nil and Players[Key].Ready == true
 end
 
--- Handler(Key, ObjectID, Count, Sequence, Commit) 按玩家与序号去重，业务存档成功返回 true
-function Manager.RegisterHandler(ID, Handler)
+-- 凭证：按 ItemID 只注册一次交付处理器，用实际消耗份数与单份面额结算
+-- Commit 把交付内容与结清记录写进同一次整档，返回 true 才算交付完成
+local function MakeVoucherHandler(Rule)
+    return function(Key, Count, Sequence, Commit)
+        local P = Players[Key]
+        if not P or not UE.IsValid(P.State) or type(Commit) ~= "function" then return false end
+        local Saved, Gain = P.State:CommitShopPack(Rule.Category, Rule.Amount, Count, Commit)
+        if Saved and UE.IsValid(P.PC) and UE.IsValid(P.PC.YXWidgetMangerComponent) then
+            P.PC.YXWidgetMangerComponent:ShowTipsUI_Server(VoucherNames[Rule.Category] .. "已到账 +" .. tostring(Gain))
+        end
+        return Saved
+    end
+end
+
+-- 扣减通知可能晚于消耗回调，未确认扣减的份数先从读到的库存里扣掉，避免读旧库存重复消耗
+-- 串行核查：一次只提交一笔消耗，结清后由回调继续按注册顺序处理下一项
+local function CheckAuto(Key)
+    if not UGCGameSystem.IsServer() then return end
+    local P = Players[Key]
+    if not P or not P.Ready or P.Busy or P.Waiting or P.Checking or P.Record.Stage then return end
+    local Items = Manager.GetObjects(Key)
+    if not Items then return end
+    local Counts = {}
+    for _, Item in ipairs(Items) do
+        local ID = Item.CommodityID
+        local Entry = Handlers[ID]
+        if Entry and Entry.Mode == "Auto" and Counts[ID] == nil then
+            Counts[ID] = tonumber(Item.Count) or 0
+        end
+    end
+    P.AutoDebt = P.AutoDebt or {}
+    for _, ID in ipairs(AutoOrder) do
+        -- 上一笔已提交或已进入交付，等回调结清后再继续
+        if P.Busy or P.Waiting or P.Record.Stage then return end
+        local Raw = Counts[ID] or 0
+        if Raw == 0 then
+            P.AutoDebt[ID] = 0
+        else
+            local Previous = P.AutoDebt[ID] or 0
+            local Available = Raw - Previous
+            if Available > 0 then
+                P.Checking, P.AutoDebt[ID] = true, Raw
+                local Ok, Submitted = pcall(Manager.Use, Key, ID, Available)
+                P.Checking = false
+                if not Ok or not Submitted then P.AutoDebt[ID] = Previous end
+                if not Ok then ugcprint("[Commerce] " .. tostring(Submitted)) end
+            end
+        end
+    end
+end
+
+-- Handler(Key, Count, Sequence, Commit) 仅 Commit 成功才结清，Mode 必填 Auto 或 Manual
+function Manager.RegisterHandler(ItemID, Handler, Mode)
     if not UGCGameSystem.IsServer() then return false end
-    if not IsPositiveInt(ID) or type(Handler) ~= "function" or Handlers[ID] then return false end
-    Handlers[ID] = Handler
+    if Mode ~= "Auto" and Mode ~= "Manual" then return false end
+    if not IsPositiveInt(ItemID) or type(Handler) ~= "function" or Handlers[ItemID] then return false end
+    Handlers[ItemID] = { Handler = Handler, Mode = Mode }
+    if Mode == "Auto" then AutoOrder[#AutoOrder + 1] = ItemID end
     for Key, P in pairs(Players) do
-        if P.Ready and P.Record.Stage == "Consumed" and P.Record.ObjectID == ID then
-            Manager.ProcessPending(Key)
+        if P.Ready then
+            if P.Record.Stage == "Consumed" and P.Record.ObjectID == ItemID then
+                Manager.ProcessPending(Key)
+            end
+            if Mode == "Auto" then CheckAuto(Key) end
         end
     end
     return true
 end
 
--- 付费金币：按商品行自动注册交付处理器，核查只在服务端进行
--- Commit 把交付内容与结清记录写进同一次整档，返回 true 才算交付完成
-local function CoinPackHandler(Key, ObjectID, Count, Sequence, Commit)
-    local P = Players[Key]
-    if not P or not UE.IsValid(P.State) or type(Commit) ~= "function" then return false end
-    local Row, Amount = GameData.GetCoinPack()
-    if not Row or Row.ItemID ~= ObjectID then return false end
-    local Saved, Gain = P.State:CommitCoinPack(Amount, Count, Commit)
-    if Saved and UE.IsValid(P.PC) and UE.IsValid(P.PC.YXWidgetMangerComponent) then
-        P.PC.YXWidgetMangerComponent:ShowTipsUI_Server("金币已到账 +" .. Gain)
-    end
-    return Saved
-end
-
-local function EnsureCoinHandler()
+local function OnVoucherPurchase(_, Success, Key)
     if not UGCGameSystem.IsServer() then return end
-    local Row = GameData.GetCoinPack()
-    if not Row or Handlers[Row.ItemID] then return end
-    Manager.RegisterHandler(Row.ItemID, CoinPackHandler)
-end
-
--- 扣减通知可能晚于消耗回调，未确认扣减的份数先从读到的库存里扣掉，避免读旧库存重复消耗
-local function CheckCoinPack(Key)
-    if not UGCGameSystem.IsServer() then return end
-    local P = Players[Key]
-    if not P or not P.Ready or P.Busy or P.Waiting or P.Checking or P.Record.Stage then return end
-    EnsureCoinHandler()
-    local Row = GameData.GetCoinPack()
-    if not Row or Handlers[Row.ItemID] ~= CoinPackHandler then return end
-    local Raw = Manager.GetObjectCount(Key, Row.ItemID)
-    if Raw == nil then return end
-    if Raw == 0 then P.PackDebt = 0 return end
-    local Previous = P.PackDebt or 0
-    local Available = Raw - Previous
-    if Available <= 0 then return end
-    P.Checking, P.PackDebt = true, Raw
-    local Ok, Submitted = pcall(Manager.Use, Key, Row.ItemID, Available)
-    P.Checking = false
-    if not Ok or not Submitted then P.PackDebt = Previous end
-    if not Ok then ugcprint("[Commerce] " .. tostring(Submitted)) end
-end
-
-local function OnPackPurchase(_, Success, Key)
-    if not UGCGameSystem.IsServer() then return end
-    if Success == true then CheckCoinPack(Key) end
+    if Success == true then CheckAuto(Key) end
 end
 
 local function OnInventoryChanged(_, Key)
     if not UGCGameSystem.IsServer() then return end
     if Key then
-        CheckCoinPack(Key)
+        CheckAuto(Key)
     else
-        for PlayerKey in pairs(Players) do CheckCoinPack(PlayerKey) end
+        for PlayerKey in pairs(Players) do CheckAuto(PlayerKey) end
     end
 end
 
@@ -233,34 +249,33 @@ function Manager.ProcessPending(Key)
     if P.Waiting or not UE.IsValid(P.State) or UGCGameSystem.GetPlayerStateByPlayerKey(Key) ~= P.State then
         return false
     end
-    local Handler = Handlers[R.ObjectID]
-    if R.Stage ~= "Consumed" or not Handler then
+    local Entry = Handlers[R.ObjectID]
+    if R.Stage ~= "Consumed" or not Entry then
         Pending(Key, R)
         return false
     end
+    local Auto, Handler = Entry.Mode == "Auto", Entry.Handler
     P.Busy = true
     -- Commit 让交付内容与结清记录落在同一次整档写入，避免两次独立写入之间断档
     local bCommitted = false
     local function Commit(Changes)
         if bCommitted or Players[Key] ~= P or P.Record ~= R or not P.Busy then return false end
+        if Changes ~= nil and type(Changes) ~= "table" then return false end
+        if Auto and next(Changes or {}) == nil then return false end
         local Record = { Sequence = R.Sequence }
         local Data = { [ArchiveKey] = Record }
-        for K, V in pairs(Changes or {}) do Data[K] = V end
+        for K, V in pairs(Changes or {}) do
+            if K == ArchiveKey then return false end
+            Data[K] = V
+        end
         if not P.State:WriteBagChanges(Data) then return false end
         P.Record = Record
         bCommitted = true
         return true
     end
-    local Ok, Done = pcall(Handler, Key, R.ObjectID, R.Count, R.Sequence, Commit)
-    if not Ok then ugcprint("[Commerce] " .. tostring(Done)) end
-    local Saved = false
-    if Players[Key] == P then
-        if bCommitted then
-            Saved = true
-        elseif Ok and Done == true then
-            Saved = Save(P, { Sequence = R.Sequence })
-        end
-    end
+    local Ok, Error = pcall(Handler, Key, R.Count, R.Sequence, Commit)
+    if not Ok then ugcprint("[Commerce] " .. tostring(Error)) end
+    local Saved = Players[Key] == P and bCommitted
     P.Busy = false
     if not Saved then Pending(Key, R) end
     return Saved
@@ -274,14 +289,16 @@ local function Used(_, Success, Key, ID, Count, UID)
     if R.ObjectID ~= ID or R.Count ~= Count or P.State:GetArchiveUID() ~= tonumber(UID) then return end
     P.Waiting = false
     if Success == false then
-        if Handlers[ID] == CoinPackHandler then
-            P.PackDebt = math.max(0, (P.PackDebt or 0) - R.Count)
+        local Entry = Handlers[ID]
+        if Entry and Entry.Mode == "Auto" then
+            P.AutoDebt = P.AutoDebt or {}
+            P.AutoDebt[ID] = math.max(0, (P.AutoDebt[ID] or 0) - R.Count)
         end
         if not Save(P, { Sequence = R.Sequence }) then Pending(Key, R) end
     elseif Success == true and Save(P, {
         Sequence = R.Sequence, ObjectID = ID, Count = Count, Stage = "Consumed"
     }) then
-        if Manager.ProcessPending(Key) and not P.Checking then CheckCoinPack(Key) end
+        if Manager.ProcessPending(Key) and not P.Checking then CheckAuto(Key) end
     else
         Pending(Key, R)
     end
@@ -320,9 +337,8 @@ local function TryReady(Key, State)
         return
     end
     P.State, P.Record, P.Ready = State, R, true
-    EnsureCoinHandler()
     Manager.ProcessPending(Key)
-    CheckCoinPack(Key)
+    CheckAuto(Key)
     Manager.OnDataReady:Broadcast(Key)
 end
 
@@ -360,9 +376,8 @@ function Manager.Attach(PC)
         Manager.Bind()
         ClientReady()
         if UGCGameSystem.IsServer() then
-            Manager.OnBuyResult:Add(OnPackPurchase, Manager)
+            Manager.OnBuyResult:Add(OnVoucherPurchase, Manager)
             Manager.OnObjectsChanged:Add(OnInventoryChanged, Manager)
-            EnsureCoinHandler()
         end
     end
 end
@@ -378,9 +393,18 @@ function Manager.Detach(PC)
         Manager.Unbind()
         Manager.OnUseResult:Remove(Used, Manager)
         Manager.OnObjectsChanged:Remove(ClientReady, Manager)
-        Manager.OnBuyResult:Remove(OnPackPurchase, Manager)
+        Manager.OnBuyResult:Remove(OnVoucherPurchase, Manager)
         Manager.OnObjectsChanged:Remove(OnInventoryChanged, Manager)
         Manager.ClientReady = nil
+    end
+end
+
+-- 内置凭证含历史档位，需在模块返回前先占住 ItemID，外部注册不可覆盖
+if UGCGameSystem.IsServer() then
+    for _, Rule in ipairs(GameData.GetShopVouchers()) do
+        if not Manager.RegisterHandler(Rule.ItemID, MakeVoucherHandler(Rule), "Auto") then
+            ugcprint("[Commerce] 内置凭证注册失败 ItemID=" .. tostring(Rule and Rule.ItemID))
+        end
     end
 end
 
