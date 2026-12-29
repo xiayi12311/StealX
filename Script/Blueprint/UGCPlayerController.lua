@@ -503,7 +503,7 @@ end
 
 function UGCPlayerController:GetAvailableServerRPCs()
     return "RPC_QuickBar", "RPC_RecoverTrap", "RPC_TrapHand", "GM_Function", "RPC_RequestSdfHistory", "RPC_SetStrengthTraining", "C2S_CarryOriginalTreasure",
-        "C2S_RequestTreasurePage", "C2S_CarryTreasure", "C2S_SellTreasure", "C2S_ConfirmMutation", "C2S_StowMutationStone",
+        "C2S_RequestTreasurePage", "C2S_DisplayBestTreasures", "C2S_CarryTreasure", "C2S_SellTreasure", "C2S_ConfirmMutation", "C2S_StowMutationStone",
         "C2S_UpgradeRunningMachine", "C2S_UpgradeTerritory"
 end
 
@@ -635,6 +635,35 @@ function UGCPlayerController:GetTreasureBagState()
         and UGCGameSystem.GetPlayerKeyByPlayerState(State) == Key and UE.IsValid(self.YX_TreasureComponent) then
         return State, Key
     end
+end
+
+function UGCPlayerController:C2S_DisplayBestTreasures()
+    if not UGCGameSystem.IsServer() then return end
+    local State, Key = self:GetTreasureBagState()
+    local Originals = self.YXOriginalTreasureComponent
+    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
+    if not State or self:IsTrapped() or not UE.IsValid(Pawn) or not Pawn:IsAlive()
+        or UGCGameSystem.GetPlayerKeyByPlayerPawn(Pawn) ~= Key
+        or not UE.IsValid(Originals) or not Originals:PassActionInterval() then
+        ugcprint("[UGCPlayerController] 拒绝一键展示，身份、状态或频率异常 PlayerKey=" .. tostring(Key))
+        return
+    end
+    local Message, Count
+    if UE.IsValid(Originals.ActiveShowcaseOriginalTreasure) then
+        Message = "请先完成鉴定演出"
+    else
+        Message, Count = self.YX_TreasureComponent:DisplayBestTreasures(State, Key, Pawn)
+    end
+    if Count then
+        UnrealNetwork.CallUnrealRPC(self, self, "S2C_RefreshDisplayBag")
+    end
+    if UE.IsValid(self.YXWidgetMangerComponent) then self.YXWidgetMangerComponent:ShowTipsUI_Server(Message) end
+end
+
+function UGCPlayerController:S2C_RefreshDisplayBag()
+    if UGCGameSystem.IsServer() then return end
+    local View = self.TreasureBagView
+    if UE.IsValid(View) and not View.bOriginalTreasureTab then View:ShowTreasure(true) end
 end
 
 --- 向玩家反馈变异操作结果。
