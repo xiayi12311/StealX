@@ -515,6 +515,12 @@ end
 
 function UGCPlayerController:C2S_UpgradeTerritory(ShownLevel, ShownCost)
     if not UGCGameSystem.IsServer() then return end
+    self:HandleTerritoryUpgrade(ShownLevel, ShownCost, false)
+end
+
+-- 仅服务端 GM 可跳过距离检查，RPC 不接收该标志。
+function UGCPlayerController:HandleTerritoryUpgrade(ShownLevel, ShownCost, bGM)
+    if not UGCGameSystem.IsServer() then return end
     local Key = UGCGameSystem.GetPlayerKeyByPlayerController(self)
     local Now = UGCGameSystem.GetTimeSeconds(self)
     if not Now or Now < (self.NextTerritoryUpgradeTime or 0) then
@@ -529,6 +535,8 @@ function UGCPlayerController:C2S_UpgradeTerritory(ShownLevel, ShownCost)
     if not Key or Key <= 0 or not UE.IsValid(State) or UGCGameSystem.GetPlayerKeyByPlayerState(State) ~= Key
         or not UE.IsValid(Territory) or not Territory:IsOwnedByKey(Key) then
         Message = "拒绝升级，尚未绑定自己的领地"
+    elseif not bGM and not Territory:IsUpgradeInRange(UGCGameSystem.GetPlayerPawnByPlayerController(self)) then
+        Message = "请靠近自己的领地立牌再升级"
     elseif type(ShownLevel) ~= "number" or ShownLevel ~= State.TerritoryLevel
         or type(ShownCost) ~= "string" or #ShownCost > 48 then
         Message = "拒绝升级，领地等级或报价无效"
@@ -1915,7 +1923,7 @@ function UGCPlayerController:RegisterDefaultGMCommands()
             local State = UGCGameSystem.GetPlayerStateByPlayerController(PC)
             local Level = UE.IsValid(State) and State.TerritoryLevel or 0
             local _, Cost = GameData.GetTerritoryUpgrade(Level)
-            PC:C2S_UpgradeTerritory(Level, Cost or "")
+            PC:HandleTerritoryUpgrade(Level, Cost or "", true)
         end),
         -- SetRunningMachineLevel <等级>，仅修改发起者自己的存档。
         ["SetRunningMachineLevel"] = ServerCommand("SetRunningMachineLevel", function(PC, Args)
