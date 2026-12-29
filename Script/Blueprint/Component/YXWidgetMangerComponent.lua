@@ -3,6 +3,10 @@
 local YXWidgetMangerComponent = {}
 local Delegate = require("common.Delegate")
 
+-- 商城界面注册名与移动锁来源
+local CommerceShopName = "CommerceShop"
+local CommerceShopLockSource = "Shop"
+
 -- 界面初始化完成委托（参数：界面注册名）
 YXWidgetMangerComponent.YXWidgetInitCompletedDelegate = Delegate.New()
 
@@ -32,6 +36,11 @@ function YXWidgetMangerComponent:ReceiveBeginPlay()
                 ClassPath = UGCGameSystem.GetUGCResourcesFullPath("Asset/UI/BPWidget_TreasureShop.BPWidget_TreasureShop_C"),
                 ZOrder = 10000,
             },
+            CommerceShop = {
+                Res = "ShopUI",
+                ZOrder = 11999,
+                Tag = "bNotAutoCreate",
+            },
             DayNightCountdown = {
                 Res = "DayNightCountdown",
                 ZOrder = 10005,
@@ -57,6 +66,8 @@ function YXWidgetMangerComponent:ReceiveBeginPlay()
 end
 
 function YXWidgetMangerComponent:ReceiveEndPlay()
+    -- 组件销毁前先收尾商城会话，避免移动锁残留。
+    self:CloseCommerceShop()
     if self.ChaseWarningChanged then
         self.ChaseWarningChanged:Remove(self.SetGuardianChaseWarning, self)
         self.ChaseWarningChanged = nil
@@ -124,6 +135,7 @@ function YXWidgetMangerComponent:OnWidgetClassLoaded(UIName, UIClass)
     Data.bLoading = false
     if UIClass == nil or not UGCObjectUtility.IsObjectValid(UIClass) then
         ugcprint("[YXWidgetMangerComponent:OnWidgetClassLoaded] 加载界面类失败: " .. tostring(UIName) .. " Res: " .. tostring(Data.Res))
+        self:OnWidgetCreateFailed(UIName)
         return
     end
     if Data.Widget ~= nil then
@@ -132,6 +144,7 @@ function YXWidgetMangerComponent:OnWidgetClassLoaded(UIName, UIClass)
     local Widget = UserWidget.NewWidgetObjectBP(self:GetOwner(), UIClass)
     if Widget == nil then
         ugcprint("[YXWidgetMangerComponent:OnWidgetClassLoaded] 创建界面失败: " .. tostring(UIName))
+        self:OnWidgetCreateFailed(UIName)
         return
     end
     Widget:AddToViewport(Data.ZOrder)
@@ -235,6 +248,91 @@ function YXWidgetMangerComponent:ShowTipsUI(InString)
         return
     end
     Widget:ShowTipsUI(InString)
+end
+
+-- 界面类加载或创建失败：清掉待显示请求，商城会话同步收尾，避免卡住移动锁。
+function YXWidgetMangerComponent:OnWidgetCreateFailed(UIName)
+    if self.PendingShow then self.PendingShow[UIName] = nil end
+    if UIName == CommerceShopName then
+        self:CloseCommerceShop()
+    end
+end
+
+-- 打开商城：先停移再显示，界面异步就绪后补显示；重复进入只开一次。
+function YXWidgetMangerComponent:OpenCommerceShop(ShopActor)
+    if UGCGameSystem.IsServer() then return end
+    if self.WidgetTable == nil or self.WidgetTable[CommerceShopName] == nil then
+        ugcprint("[YXWidgetMangerComponent:OpenCommerceShop] 商城界面未注册")
+        return
+    end
+    if self.CommerceShopActor or not UE.IsValid(ShopActor) then return end
+    local GameState = UGCGameSystem.GetGameState()
+    if not UE.IsValid(GameState) or not UE.IsValid(GameState.YX_RPCComponent) then
+        ugcprint("[YXWidgetMangerComponent:OpenCommerceShop] 取不到 GameState 上的 YX_RPCComponent")
+        return
+    end
+    self.CommerceShopActor = ShopActor
+    self:BindCommerceShopPawn()
+    GameState.YX_RPCComponent:S2C_SetControlLock(true, CommerceShopLockSource)
+    ugcprint("[YXWidgetMangerComponent:OpenCommerceShop] 商摊=" .. tostring(ShopActor))
+    self:ShowUIByName(CommerceShopName)
+    local Data = self.WidgetTable[CommerceShopName]
+    if not Data or (not Data.Widget and not Data.bLoading) then
+        self:OnWidgetCreateFailed(CommerceShopName)
+    end
+end
+
+-- 关闭商城：无参是主动关闭，带商摊参数是商摊侧清理；只释放商城持有的锁。
+function YXWidgetMangerComponent:CloseCommerceShop(ShopActor)
+    if UGCGameSystem.IsServer() then return end
+    if not self.CommerceShopActor or (ShopActor and ShopActor ~= self.CommerceShopActor) then return end
+    -- 先清标记再关界面：界面 OnClose 会回调本函数，靠标记避免递归。
+    self.CommerceShopActor = nil
+    self:UnbindCommerceShopPawn()
+    self:ReleaseCommerceShopLock()
+    ugcprint("[YXWidgetMangerComponent:CloseCommerceShop] 商摊=" .. tostring(ShopActor))
+    self:CloseUIByName(CommerceShopName)
+end
+
+function YXWidgetMangerComponent:ReleaseCommerceShopLock()
+    local GameState = UGCGameSystem.GetGameState()
+    if not UE.IsValid(GameState) or not UE.IsValid(GameState.YX_RPCComponent) then return end
+    GameState.YX_RPCComponent:S2C_SetControlLock(false, CommerceShopLockSource)
+end
+
+-- 商城打开期间监听本机角色：强制传送或角色销毁时收尾本次交互。
+function YXWidgetMangerComponent:BindCommerceShopPawn()
+    local Pawn = UGCGameSystem.GetLocalPlayerPawn()
+    if not UE.IsValid(Pawn) or self.CommerceShopPawn == Pawn then return end
+    self:UnbindCommerceShopPawn()
+    self.CommerceShopPawn = Pawn
+    local Ok, Err = pcall(function()
+        Pawn.OnPlayerTeleport:Add(self.OnCommerceShopPawnTeleport, self)
+        Pawn.OnEndPlay:Add(self.OnCommerceShopPawnEndPlay, self)
+    end)
+    if not Ok then
+        ugcprint("[YXWidgetMangerComponent:BindCommerceShopPawn] 绑定角色事件失败: " .. tostring(Err))
+    end
+end
+
+function YXWidgetMangerComponent:UnbindCommerceShopPawn()
+    local Pawn = self.CommerceShopPawn
+    self.CommerceShopPawn = nil
+    if not UE.IsValid(Pawn) then return end
+    pcall(function()
+        Pawn.OnPlayerTeleport:Remove(self.OnCommerceShopPawnTeleport, self)
+        Pawn.OnEndPlay:Remove(self.OnCommerceShopPawnEndPlay, self)
+    end)
+end
+
+function YXWidgetMangerComponent:OnCommerceShopPawnTeleport()
+    self:CloseCommerceShop()
+end
+
+-- 角色正在销毁，委托随之失效，只收尾不再解绑。
+function YXWidgetMangerComponent:OnCommerceShopPawnEndPlay()
+    self.CommerceShopPawn = nil
+    self:CloseCommerceShop()
 end
 
 return YXWidgetMangerComponent

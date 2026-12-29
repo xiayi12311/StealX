@@ -63,6 +63,7 @@ Script/Blueprint/YXBlueprint/OriginalTreasure/BP_OriginalTreasure_Base.lua
 Script/Blueprint/YXBlueprint/OriginalTreasure/BP_SpawnOriginalTreasureArea_Base.lua
 Script/Blueprint/YXBlueprint/RunningMachine/BP_RunningMachine_Base.lua
 Script/Blueprint/YXBlueprint/RunningMachine/BP_RunningMachineSign_Base.lua
+Script/Blueprint/YXBlueprint/Shop/BP_Shop.lua
 Script/Blueprint/YXBlueprint/SpecialCharacter/BP_SpecialCharacter.lua
 Script/Blueprint/YXBlueprint/SpecialCharacter/Test_Visitor.lua
 Script/Blueprint/YXBlueprint/SpecialCharacter/Test_Visitor1.lua
@@ -96,6 +97,7 @@ Script/Common/WorldGuide/WorldGuideMarkers.lua
 Script/Common/WorldGuide/WorldGuideMonitor.lua
 Script/Common/WorldGuide/WorldGuideRouting.lua
 Script/Common/WorldGuide/WorldGuideSession.lua
+Script/Common/YX_CommerceManager.lua
 Script/Common/YX_PlayerJoinManager.lua
 Script/Common/YX_Res.lua
 Script/GameAttribute/game_attribute_type.lua
@@ -117,6 +119,7 @@ Script/UI/BPWidget_ProfesserSign_2.lua
 Script/UI/BPWidget_QuickBar.lua
 Script/UI/BPWidget_QuickSlot.lua
 Script/UI/BPWidget_RunningMachinePanel.lua
+Script/UI/BPWidget_ShopUI.lua
 Script/UI/BPWidget_TreasureAtlas.lua
 Script/UI/BPWidget_TreasureAtlasItem.lua
 Script/UI/BPWidget_TreasureBag.lua

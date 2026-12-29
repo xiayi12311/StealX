@@ -734,4 +734,41 @@ function UGCGameData.GetTreasureSalePrice(Config, bOriginal)
     if Price and Price ~= "0" then return Price end
 end
 
+local CommerceProducts
+UGCGameData.CommerceTablePath = "Asset/Data/Table/UGCShop.UGCShop"
+
+function UGCGameData.GetCommerceProducts()
+    if CommerceProducts then return CommerceProducts end
+    local Path = UGCGameData.CommerceTablePath
+    local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(Path))
+    if not Rows then return nil end
+    local Products = {}
+    for _, Row in pairs(Rows) do
+        local ID = Row.ProductId
+        if not ID or Products[ID] then
+            ugcprint("[Commerce] Invalid ProductId " .. tostring(ID))
+            return nil
+        end
+        Products[ID] = Row
+    end
+    CommerceProducts = Products
+    return Products
+end
+
+-- 已付费凭证下架后仍需兑换，售卖状态只在客户端购买入口判断。
+function UGCGameData.GetCoinPack()
+    local Products = UGCGameData.GetCommerceProducts()
+    local Row = Products and Products[9000001]
+    if Row and Row.ItemID == 1002 and Row.ItemNum == 1 then
+        return Row, "24000"
+    end
+end
+
+function UGCGameData.GetCommerceTestProduct()
+    if not UGCGameSystem.IsUGCPIE() then return nil end
+    local Products = UGCGameData.GetCommerceProducts()
+    local Row = Products and Products[9000000]
+    if Row and Row.ItemID == 1001 then return Row end
+end
+
 return UGCGameData

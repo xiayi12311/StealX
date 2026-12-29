@@ -38,6 +38,7 @@ function YX_RPCComponent:ReceiveEndPlay()
     if not UGCGameSystem.IsServer() and self.bShowcaseLocked then
         self:S2C_SetControlLock(false, "Showcase")
     end
+    if not UGCGameSystem.IsServer() and self.bShopLocked then self:S2C_SetControlLock(false, "Shop") end
     self:StopActionGuard()
     YX_RPCComponent.SuperClass.ReceiveEndPlay(self)
 end
@@ -469,34 +470,43 @@ function YX_RPCComponent:S2C_SetControlLock(bLock, Source)
     if UGCGameSystem.IsServer() then return end -- 仅客户端执行
     local PC = UGCGameSystem.GetLocalPlayerController()
     if not UE.IsValid(PC) then return end
-    -- 展演、跑步机、陷阱和硬直分别持有移动锁，最后一个来源退出时才恢复输入。
+    -- 展演、跑步机、陷阱和硬直分别持有移动锁，最后一个来源退出时才恢复输入；商城只停移，不参与动作压制。
     local bWasLocked = self.bShowcaseLocked or self.bTrainingLocked or self.bShovelLocked or self.bTrapLocked or false
+    local bWasMoveLocked = bWasLocked or self.bShopLocked or false
     if Source == "Showcase" then
         self.bShowcaseLocked = bLock == true
     elseif Source == "Trap" then
         self.bTrapLocked = bLock == true
     elseif Source == "Shovel" then
         self.bShovelLocked = bLock == true
+    elseif Source == "Shop" then
+        self.bShopLocked = bLock == true
     else
         self.bTrainingLocked = bLock == true
     end
     local bLocked = self.bShowcaseLocked or self.bTrainingLocked or self.bShovelLocked or self.bTrapLocked or false
+    local bMoveLocked = bLocked or self.bShopLocked or false
+    if bMoveLocked ~= bWasMoveLocked then
+        if bMoveLocked then
+            -- 锁输入只屏蔽操作，不会让已经跑起来的角色停下：先清零速度（惯性），
+            -- 否则传送吸附完成后角色仍带着入射速度继续冲，表现为「吸附后偏出中心」。
+            -- 玩家位置由客户端驱动，清速度必须在这个客户端做，服务端清会被移动预测覆盖
+            local Pawn = UGCGameSystem.GetLocalPlayerPawn()
+            if Source ~= "Shovel" and Pawn ~= nil and UE.IsValid(Pawn) then
+                local Movement = Pawn.STCharacterMovement
+                if Movement ~= nil and UE.IsValid(Movement) then
+                    Movement:StopMovementImmediately()
+                end
+            end
+            PC:SetIgnoreMoveInput(true)
+        else
+            PC:ResetIgnoreMoveInput()
+        end
+    end
     if bLocked == bWasLocked then return end
     if bLocked then
-        -- 锁输入只屏蔽操作，不会让已经跑起来的角色停下：先清零速度（惯性），
-        -- 否则传送吸附完成后角色仍带着入射速度继续冲，表现为「吸附后偏出中心」。
-        -- 玩家位置由客户端驱动，清速度必须在这个客户端做，服务端清会被移动预测覆盖
-        local Pawn = UGCGameSystem.GetLocalPlayerPawn()
-        if Source ~= "Shovel" and Pawn ~= nil and UE.IsValid(Pawn) then
-            local Movement = Pawn.STCharacterMovement
-            if Movement ~= nil and UE.IsValid(Movement) then
-                Movement:StopMovementImmediately()
-            end
-        end
-        PC:SetIgnoreMoveInput(true)
         self:StartActionGuard()
     else
-        PC:ResetIgnoreMoveInput()
         self:StopActionGuard()
     end
 end
