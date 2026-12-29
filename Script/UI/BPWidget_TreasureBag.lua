@@ -5,6 +5,7 @@
 ---@field Button_OriginalTreasure UButton
 ---@field Button_Return UButton
 ---@field Button_Shop UButton
+---@field Button_DisplayBest UButton
 ---@field Button_Treasure UButton
 ---@field CanvasPanel_Detail UCanvasPanel
 ---@field CanvasPanel_OriginalTreasure UCanvasPanel
@@ -53,6 +54,7 @@ function BPWidget_TreasureBag:Construct()
     self.Button_Close.OnClicked:Add(self.CloseMenu, self)
     self.Button_Cancel.OnClicked:Add(self.HideDetail, self)
     self.Button_Shop.OnClicked:Add(self.SwitchMenu, self)
+    self.Button_DisplayBest.OnClicked:Add(self.DisplayBest, self)
     self.CanvasPanel_OriginalTreasureEmpty:SetVisibility(ESlateVisibility.Collapsed)
     self.CanvasPanel_TreasureEmpty:SetVisibility(ESlateVisibility.Collapsed)
     self:BindActions()
@@ -187,6 +189,7 @@ function BPWidget_TreasureBag:Destruct()
     self.Button_Close.OnClicked:Remove(self.CloseMenu, self)
     self.Button_Cancel.OnClicked:Remove(self.HideDetail, self)
     self.Button_Shop.OnClicked:Remove(self.SwitchMenu, self)
+    self.Button_DisplayBest.OnClicked:Remove(self.DisplayBest, self)
     self:UnbindActions()
 end
 
@@ -321,6 +324,14 @@ function BPWidget_TreasureBag:RequestCarry(Position, Data, bReturn)
     end
     self:CloseMenu()
 end
+function BPWidget_TreasureBag:DisplayBest()
+    if UGCGameSystem.IsServer() or self.bOriginalTreasureTab then return end
+    local PC = UGCGameSystem.GetLocalPlayerController()
+    if not UE.IsValid(PC) or PC:IsTrapped() then return end
+    self:HideDetail()
+    UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_DisplayBestTreasures")
+end
+
 --- 显示原始宝物页。
 --- 执行端：仅客户端
 function BPWidget_TreasureBag:ShowOriginalTreasure()
@@ -414,6 +425,7 @@ function BPWidget_TreasureBag:SelectTab(bOriginalTreasure)
     self:HideDetail()
     local V = ESlateVisibility
     self.bOriginalTreasureTab = bOriginalTreasure
+    self.Button_DisplayBest:SetVisibility(bOriginalTreasure and V.Collapsed or V.Visible)
     self.WidgetSwitcher_Treasure:SetActiveWidgetIndex(bOriginalTreasure and 0 or 1)
     self:RefreshCapacity()
     self.Image_OriginalTreasureSelected:SetVisibility(bOriginalTreasure and V.HitTestInvisible or V.Collapsed)

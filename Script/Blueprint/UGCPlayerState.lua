@@ -1023,6 +1023,31 @@ function UGCPlayerState:ApplyTreasureMutation(PC, Item, Row, bGM)
     return Row.MutationName .. "变异成功", true
 end
 
+-- 批量换展不改变宝物格号。新展品与被换下的展品、快捷栏一并提交。
+function UGCPlayerState:SaveDisplayPlan(Plan)
+    if not UGCGameSystem.IsServer() then return false end
+    local Saved = UGCPlayerState.PackAppraisalItems(self.TreasureBag, false)
+    local Bar = self:GetQuickBar()
+    local Layout
+    if Bar and Bar.bRemoveDisplayedTreasure ~= false and self.QuickLayout then
+        Layout = {}
+        for I, Value in ipairs(self.QuickLayout) do Layout[I] = Value end
+    end
+    for _, Move in ipairs(Plan) do
+        if Move.OldSlot then Saved[(Move.OldSlot - 1) * TreasureRecordWidth + 4] = 0 end
+        Saved[(Move.Slot - 1) * TreasureRecordWidth + 4] = Move.ID
+        local Pos = Layout and QuickItem.Find(Layout, QuickItem.Treasure(false, Move.Slot))
+        if Pos then Layout[Pos] = QuickItem.Empty end
+    end
+    if not self:WriteBagChanges({[TreasureBagKey] = Saved}, Layout) then return false end
+    if Layout then self.QuickLayout = Layout end
+    for _, Move in ipairs(Plan) do
+        if Move.OldSlot then self.TreasureBag[Move.OldSlot].TableID = 0 end
+        self.TreasureBag[Move.Slot].TableID = Move.ID
+    end
+    return true
+end
+
 --- 保存成品的展台位置。
 ---@param Entry table 宝物数据条目
 ---@param TableID number 展台编号，0 表示未摆放

@@ -249,11 +249,9 @@ function BP_Treasure_Base:ApplyTreasureTrait(TraitMask, MutationMask)
     local Transition = self.YXMaterialTransitionComponent
     local bDirectMaterial = false
     if not bMutationMaterial and UE.IsValid(Transition) then
-        local ID, Direct = GameData.GetTraitMaterial(TraitMask)
-        if Direct then
-            bDirectMaterial = Transition:ApplyDirectMaterial(Direct)
-        elseif ID > 0 then
-            Transition:PlayByID(ID)
+        local ID = GameData.GetTraitMaterial(TraitMask)
+        if ID > 0 then
+            bDirectMaterial = Transition:PlayByID(ID)
         end
     end
     if Set.bSpin then
@@ -762,6 +760,13 @@ function BP_Treasure_Base:PlaceOnTable(Table, Top, bRestoring)
         self:RestoreDisplayTransform(Previous)
         return false
     end
+    self:FinishDisplay(Table, Name)
+    return true
+end
+
+-- 单件和批量摆放都在附着、存档成功后才切换展台占用并开始结算。
+function BP_Treasure_Base:FinishDisplay(Table, Name)
+    if not UGCGameSystem.IsServer() then return end
     Table.DisplayedTreasure = self
     self.DisplayTable = Table
     self.DisplayTableName = Name
@@ -771,7 +776,6 @@ function BP_Treasure_Base:PlaceOnTable(Table, Top, bRestoring)
     self:RefreshPresentation()
     LogDisplay(self, Name)
     self:StartIncome()
-    return true
 end
 
 return BP_Treasure_Base

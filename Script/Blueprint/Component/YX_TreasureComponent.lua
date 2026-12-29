@@ -257,4 +257,107 @@ function YX_TreasureComponent:TryTakeFromTable()
     end
 end
 
+-- 从收益最低的展台开始匹配，空台优先。同收益保留原展品，避免重置结算时间。
+function YX_TreasureComponent:BuildDisplayPlan(State, Key, Pawn, Displays, Territory)
+    if not UGCGameSystem.IsServer() then return end
+    local Index = GameData.GetTreasureIndex(GameData.TreasureTablePath)
+    if not Index then return nil, "宝物配置尚未就绪" end
+    local Candidates, Targets, Slots, Occupied = {}, {}, {}, {}
+    for Slot, Item in ipairs(State.TreasureBag) do
+        Slots[Item] = Slot
+        if Item.TableID > 0 then Occupied[Item.TableID] = true end
+        local bAvailable, bHeld = self:GetBagItemStatus(Item, Key)
+        local Config = Index.ByType[Item.TypeID]
+        if Config and bAvailable and (not bHeld or (Item.Actor.ArchiveState == State and Item.Actor.CarryPawn == Pawn)) then
+            local Income = GameData.TreasureIncome(Config, Item.Scale, Item.TraitMask, Item.MutationMask)
+            if BigNumber.IsAtLeast(Income, "1") then
+                Candidates[#Candidates + 1] = { Slot = Slot, Income = Income }
+            end
+        end
+    end
+    if #Candidates == 0 then return nil, "背包中没有可展示的宝物" end
+    local Seen = {}
+    for _, Stand in ipairs(Territory:GetConfiguredDisplayTables()) do
+        if UE.IsValid(Stand) and Territory:HasDisplayTable(Stand) and not Stand.bTerritoryLocked then
+            local ID = GameData.GetDisplayTableID(Stand)
+            if ID <= 0 or Seen[ID] then return nil, "展台编号异常，无法一键展示" end
+            Seen[ID] = true
+            local Old = Displays:GetDisplayedTreasure(Stand)
+            local OldSlot = Old and Slots[Old.ArchiveEntry]
+            local bEmpty = not UE.IsValid(Stand.DisplayedTreasure) and not Occupied[ID]
+            local bOwned = OldSlot ~= nil and Old.ArchiveState == State and Old:GetOwnerKey() == Key
+                and Old.DisplayTable == Stand and Old.ArchiveEntry.Actor == Old and Old.ArchiveEntry.TableID == ID
+            local Name = GameData.GetDisplayName(Stand)
+            local Top = Displays:GetDisplayLocation(Stand)
+            if (bEmpty or bOwned) and Top and Name and Name ~= "" then
+                Targets[#Targets + 1] = {
+                    Stand = Stand, ID = ID, Name = Name, Top = Top, Old = Old, OldSlot = OldSlot,
+                    Income = Old and BigNumber.Normalize(Old.CoinsPerSecond) or "0",
+                }
+            end
+        end
+    end
+    if #Targets == 0 then return nil, "暂无可用展台" end
+    table.sort(Candidates, function(A, B)
+        local Order = BigNumber.Compare(A.Income, B.Income)
+        return Order > 0 or (Order == 0 and A.Slot < B.Slot)
+    end)
+    table.sort(Targets, function(A, B)
+        if (A.Old == nil) ~= (B.Old == nil) then return A.Old == nil end
+        local Order = BigNumber.Compare(A.Income, B.Income)
+        return Order < 0 or (Order == 0 and A.ID < B.ID)
+    end)
+    local Plan = {}
+    for I, Target in ipairs(Targets) do
+        local Candidate = Candidates[I]
+        if not Candidate or BigNumber.IsAtLeast(Target.Income, Candidate.Income) then break end
+        Target.Slot = Candidate.Slot
+        Plan[#Plan + 1] = Target
+    end
+    if #Plan == 0 then return nil, "当前展台收益已最高" end
+    return Plan
+end
+
+function YX_TreasureComponent:DisplayBestTreasures(State, Key, Pawn)
+    if not UGCGameSystem.IsServer() then return end
+    local PC = self:GetOwner()
+    local Displays = PC.YX_DisplayTableComponent
+    local Territory = UE.IsValid(Displays) and Displays:GetPlacementTerritory()
+    if not UE.IsValid(Territory) then return "请先获得领地" end
+    local Plan, Reason = self:BuildDisplayPlan(State, Key, Pawn, Displays, Territory)
+    if not Plan then return Reason end
+
+    -- 先附着新实例，保留旧展品和手持物。任何一件失败都只需清理新实例。
+    local bReady = true
+    for _, Move in ipairs(Plan) do
+        Move.Actor = self:SpawnArchivedTreasure(State, State.TreasureBag[Move.Slot], Move.Top)
+        if not Move.Actor or not Move.Actor:AlignToDisplay(Move.Stand, Move.Top) then
+            bReady = false
+            break
+        end
+    end
+    if not bReady or not State:SaveDisplayPlan(Plan) then
+        for _, Move in ipairs(Plan) do
+            if UE.IsValid(Move.Actor) then UGCActorComponentUtility.DestroyActor(Move.Actor) end
+        end
+        ugcprint("[YX_TreasureComponent] 一键展示失败 PlayerKey=" .. Key .. " 已完成附着=" .. tostring(bReady))
+        return "展示失败，已保留原有展品"
+    end
+    for _, Move in ipairs(Plan) do
+        if Move.Old then
+            Move.Old:ReleaseDisplay()
+            Move.Old.ArchiveEntry.Actor = nil
+            UGCActorComponentUtility.DestroyActor(Move.Old)
+        end
+        local Item = State.TreasureBag[Move.Slot]
+        if UE.IsValid(Item.Actor) then UGCActorComponentUtility.DestroyActor(Item.Actor) end
+        Item.Actor = Move.Actor
+        PC.YXOriginalTreasureComponent:TrackAppraisalActor(Move.Actor)
+        Move.Actor:FinishDisplay(Move.Stand, Move.Name)
+    end
+    local Bar = State:GetQuickBar()
+    if Bar then Bar:Publish(State) end
+    return "已更新 " .. #Plan .. " 个展台", #Plan
+end
+
 return YX_TreasureComponent

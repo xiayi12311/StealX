@@ -1,4 +1,5 @@
 ---@class BP_Territory_Lv2_C:BP_Territory_Base_C
+---@field UpgradeSign UChildActorComponent
 ---@field DIsplayTable_9 UChildActorComponent
 ---@field DIsplayTable_8 UChildActorComponent
 ---@field DIsplayTable_7 UChildActorComponent

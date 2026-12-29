@@ -163,23 +163,6 @@ function UGCGameData.GetTreasureTrait(ID)
     return ByID and ByID[ID]
 end
 
--- TableDataStruct 可能省略字段末尾的 _1。仅基础色必填，其他贴图留空时沿用材质模板。
---- 读取词条材质贴图。
---- 执行端：仅客户端
----@param Row table 对应的数据表配置行
----@return UTexture|nil 基础颜色贴图
----@return UTexture|nil 法线贴图
----@return UTexture|nil RMA 贴图
-function UGCGameData.GetTraitTextures(Row)
-    if UGCGameSystem.IsServer() then return end
-    if not Row then return end
-    local BaseColor = Row.BaseColor_1 or Row.BaseColor
-    if not UE.IsValid(BaseColor) then return end
-    local Normal = Row.Normal_1 or Row.Normal
-    local RMA = Row.RMA_1 or Row.RMA
-    return BaseColor, Normal, RMA
-end
-
 -- 使用随表加载的材质对象。未加载的软引用在 TableDataStruct 中会读成 nil。
 --- 获取词条指定的材质。
 --- 执行端：仅客户端
@@ -196,7 +179,6 @@ end
 --- 执行端：仅客户端
 ---@param Mask number 天然词条位掩码
 ---@return number|nil 材质编号，0 表示默认
----@return UMaterialInterface|nil 直接使用的材质
 function UGCGameData.GetTraitMaterial(Mask)
     if UGCGameSystem.IsServer() then return end
     if not Mask or Mask == 0 or not UGCGameData.LoadTreasureTraits() then return 0 end
@@ -204,8 +186,9 @@ function UGCGameData.GetTraitMaterial(Mask)
         local ID = TraitOrder[Index]
         local Row = Traits[ID]
         if math.floor(Mask / Row.Key) % 2 == 1 then
-            local Direct = UGCGameData.GetDirectMaterial(Row)
-            if Direct or UGCGameData.GetTraitTextures(Row) then return ID, Direct end
+            if UGCGameData.GetDirectMaterial(Row) or UE.IsValid(Row.DisTex) then
+                return ID
+            end
         end
     end
     return 0

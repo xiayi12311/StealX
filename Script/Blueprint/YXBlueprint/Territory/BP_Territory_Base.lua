@@ -45,6 +45,7 @@ end
 --- 清理展台索引和范围缓存。
 --- 执行端：双端可用
 function BP_Territory_Base:ReceiveEndPlay()
+    if not UGCGameSystem.IsServer() then self:ClearUpgradeSign() end
     if self.LayoutRetry then
         UGCTimerUtility.RemoveLuaTimer(self.LayoutRetry)
         self.LayoutRetry = nil
@@ -350,8 +351,11 @@ end
 function BP_Territory_Base:OnRep_LayoutLevel()
     if UGCGameSystem.IsServer() then return end
     if self.bLayoutOnly then return end
-    if not self:ApplyLayout(self.LayoutLevel) and self.DisplayTables and self.DisplayTables:Num() > 0 then
-        self:RetryLayout()
+    if self:ApplyLayout(self.LayoutLevel) then
+        self:RefreshUpgradeSign()
+    else
+        self:ClearUpgradeSign()
+        if self.DisplayTables and self.DisplayTables:Num() > 0 then self:RetryLayout() end
     end
 end
 
@@ -389,11 +393,78 @@ function BP_Territory_Base:HasDisplayTable(Stand)
     return UE.IsValid(Stand) and self.DisplayTableSet ~= nil and self.DisplayTableSet[Stand] == true
 end
 
+-- 1 级使用领地主体，升级后读取当前布局的 UpgradeSign 组件。实例由蓝图管理。
+function BP_Territory_Base:GetLayoutSign()
+    if self.bLayoutOnly or self.Level ~= self.LayoutLevel then return nil end
+    local Layout = self
+    if self.LayoutLevel > 1 then Layout = self.LayoutActor end
+    if not UE.IsValid(Layout) or not UE.IsValid(Layout.UpgradeSign) then return nil end
+    local Component = Layout.UpgradeSign
+    local Sign = Component.ChildActor
+    if UE.IsValid(Sign) then return Sign end
+    -- 子实例尚未通过组件读到时，按展台相同的附着关系查找。
+    for _, Child in ipairs(Actors.GetAttachedActors(Layout, false) or {}) do
+        if UE.IsValid(Child) and Child:GetParentComponent() == Component then return Child end
+    end
+end
+
+-- 双端按当前布局的实际面板中心验距，单位厘米。
+function BP_Territory_Base:IsUpgradeInRange(Pawn)
+    if not UE.IsValid(Pawn) then return false end
+    local Sign = self:GetLayoutSign()
+    if not UE.IsValid(Sign) or not UE.IsValid(Sign.Widget) then return false end
+    local Center = Sign.Widget:K2_GetComponentLocation()
+    local Player = Actors.GetActorLocation(Pawn)
+    local X, Y, Z = Player.X - Center.X, Player.Y - Center.Y, Player.Z - Center.Z
+    return X * X + Y * Y + Z * Z <= 1000 * 1000
+end
+
+function BP_Territory_Base:ClearUpgradeSign()
+    if UGCGameSystem.IsServer() then return end
+    if self.SignRetry then
+        UGCTimerUtility.RemoveLuaTimer(self.SignRetry)
+        self.SignRetry = nil
+    end
+    if UE.IsValid(self.ActiveSign) then self.ActiveSign:HideUpgradeSign() end
+    self.ActiveSign = nil
+end
+
+function BP_Territory_Base:RefreshUpgradeSign(Attempt)
+    if UGCGameSystem.IsServer() or self.bLayoutOnly or not self.LayoutChangedDelegate then return end
+    local Key = tonumber(UGCGameSystem.GetLocalPlayerKey()) or 0
+    local bOwner = self:IsOwnedByKey(Key)
+    local Sign = bOwner and self:GetLayoutSign() or nil
+    if UE.IsValid(Sign) and UE.IsValid(Sign.Widget) then
+        if self.ActiveSign ~= Sign then
+            self:ClearUpgradeSign()
+            self.ActiveSign = Sign
+        end
+        Sign:StartUpgradeInput(self)
+        return
+    end
+
+    self:ClearUpgradeSign()
+    -- 归属同步可能早于本地玩家或布局子 Actor 初始化。
+    if self:IsUnclaimed() or (Key > 0 and not bOwner) or self.Level ~= self.LayoutLevel then return end
+    Attempt = (Attempt or 0) + 1
+    if bOwner and Attempt > 20 then
+        ugcprint("[BP_Territory_Base] UpgradeSign 未就绪 TerritoryID=" .. tostring(self.TerritoryID)
+            .. " Level=" .. tostring(self.LayoutLevel))
+        return
+    end
+    self.SignRetry = UGCTimerUtility.CreateLuaTimer(0.25, function()
+        if not UE.IsValid(self) then return end
+        self.SignRetry = nil
+        self:RefreshUpgradeSign(bOwner and Attempt or 0)
+    end, false)
+end
+
 -- 归属同步回调（客户端）
 --- 记录客户端收到的新领地归属。
 --- 执行端：仅客户端
 function BP_Territory_Base:OnRep_OwnerKey()
     if UGCGameSystem.IsServer() then return end
+    self:RefreshUpgradeSign()
     ugcprint("[BP_Territory_Base] OnRep_OwnerKey " .. tostring(self.OwnerKey))
 end
 
