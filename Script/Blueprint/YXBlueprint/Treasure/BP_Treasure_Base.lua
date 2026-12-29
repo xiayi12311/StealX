@@ -249,11 +249,9 @@ function BP_Treasure_Base:ApplyTreasureTrait(TraitMask, MutationMask)
     local Transition = self.YXMaterialTransitionComponent
     local bDirectMaterial = false
     if not bMutationMaterial and UE.IsValid(Transition) then
-        local ID, Direct = GameData.GetTraitMaterial(TraitMask)
-        if Direct then
-            bDirectMaterial = Transition:ApplyDirectMaterial(Direct)
-        elseif ID > 0 then
-            Transition:PlayByID(ID)
+        local ID = GameData.GetTraitMaterial(TraitMask)
+        if ID > 0 then
+            bDirectMaterial = Transition:PlayByID(ID)
         end
     end
     if Set.bSpin then

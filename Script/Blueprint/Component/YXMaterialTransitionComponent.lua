@@ -5,16 +5,7 @@ local Transition = YXMaterialTransitionComponent
 
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local MaterialPath = "Asset/Art/Room/Materials/Dissolve/MI_Dissolve_inst.MI_Dissolve_inst"
-local Curve = {
-    DissolveVisible = -0.10,            -- 覆盖材质完全显现时的溶解参数（无单位），须与材质的可见端点匹配。
-    DissolveInterval = 1 / 30,          -- 材质过渡的刷新间隔（秒）。1/30 表示每秒约 30 次，总时长由数据表控制。
-    DissolveHidden = 1.36,              -- 覆盖材质完全隐藏时的溶解参数（无单位），须与材质的隐藏端点匹配。
-    DissolveBreak = 0.10,               -- 从显现到隐藏的分段位置（比例，严格大于 0 且小于 1）。调大可拉长第一段。
-    DissolveFirstGain = 0.14,           -- 第一段从可见端点开始的参数增量（无单位），调大可加快前段溶解。
-    DissolveSecondBase = 0.04,          -- 第二段起始参数（无单位）。希望过渡连续时，设为可见端点与第一段增量之和。
-    DissolveSecondGain = 0.58,          -- 第二段的参数增量（无单位），调大可加快后段溶解。完全隐藏时使用隐藏端点。
-}
-local Visible, Hidden = Curve.DissolveVisible, Curve.DissolveHidden
+local DissolveInterval = 1 / 30
 
 --- 直接设置目标材质。
 --- 执行端：仅客户端
@@ -32,56 +23,60 @@ function Transition:ApplyDirectMaterial(Material)
     return true
 end
 
---- 按材质编号播放过渡。
---- 执行端：仅客户端
----@param MaterialID number 材质配置编号
----@return boolean|nil 直接设置材质时返回应用结果
-function Transition:PlayByID(MaterialID)
+-- 与成品模型共用外观下标，从重载前的款式材质中读取 Albedo。
+function Transition:GetTreasureBaseTexture()
     if UGCGameSystem.IsServer() then return end
-    local Row = GameData.GetTreasureTrait(MaterialID)
-    local Direct = GameData.GetDirectMaterial(Row)
-    if Direct then return self:ApplyDirectMaterial(Direct) end
-    self:Reset()
-    if MaterialID == 0 then return end
-    self:PlayConfig(Row, MaterialID)
+    local Owner = self:GetOwner()
+    local Data = UE.IsValid(Owner) and Owner.TreasureAppearance
+    if not Data then return end
+    local Index = GameData.GetTreasureIndex(GameData.TreasureTablePath)
+    local Config = Index and Index.ByType[Data.TypeID]
+    local Slot = GameData.TreasureAppearanceIndex(Config, false, Data.Hidden)
+    local Path = GameData.TreasureArrayItem(Config and Config.TexturePath, Slot)
+    local Material = GameData.LoadTreasureAsset(GameData.TreasureAssetPath(Path))
+    if UE.IsValid(Material) then
+        local Source = KismetMaterialLibrary.CreateDynamicMaterialInstance(self, Material)
+        if UE.IsValid(Source) then return Source:K2_GetTextureParameterValue("Albedo") end
+    end
 end
 
--- 成品变异传入独立表行；天然词条仍使用自己的时长、停留和循环配置。
---- 播放后天变异材质效果。
---- 执行端：仅客户端
----@param Row table 对应的数据表配置行
----@return boolean 是否成功应用材质或创建叠加层
+--- 天然词条可同时重载槽 0 和使用覆盖层。返回是否重载了槽 0，供彩虹效果判定。
+function Transition:PlayByID(MaterialID)
+    if UGCGameSystem.IsServer() then return false end
+    return self:ApplyMaterialRow(GameData.GetTreasureTrait(MaterialID), "MaterialID", MaterialID)
+end
+
+--- 后天变异按优先级尝试，重载或溶解任一成功即占用材质效果。
 function Transition:PlayMutation(Row)
     if UGCGameSystem.IsServer() then return false end
-    local Direct = GameData.GetDirectMaterial(Row)
-    if Direct then return self:ApplyDirectMaterial(Direct) end
-    if not GameData.GetTraitTextures(Row) then return false end
-    self:Reset()
-    self:PlayConfig(Row, Row.MutationID, true)
-    return UE.IsValid(self.Overlay)
+    if not Row then return false end
+    local bDirect = self:ApplyMaterialRow(Row, "MutationID", Row.MutationID)
+    return bDirect or UE.IsValid(self.Overlay)
 end
 
---- 按配置播放材质过渡。
---- 执行端：仅客户端
----@param Config table 材质过渡配置
----@param MaterialID number 材质配置编号
----@param bMutation boolean 是否使用后天变异材质
-function Transition:PlayConfig(Config, MaterialID, bMutation)
-    if UGCGameSystem.IsServer() then return end
-    local BaseColor, Normal, RMA = GameData.GetTraitTextures(Config)
-    if not BaseColor or not Config.Duration or Config.Duration < 0
-        or not Config.HoldTime or Config.HoldTime < 0 then
-        ugcprint("[YXMaterialTransitionComponent] invalid config id=" .. tostring(MaterialID))
-        return
+--- 两张表统一使用成品基础色和同一溶解模板。返回值仅表示槽 0 是否已重载。
+function Transition:ApplyMaterialRow(Row, IDField, ID)
+    if UGCGameSystem.IsServer() then return false end
+    local Direct = GameData.GetDirectMaterial(Row)
+    local bDirect = false
+    if Direct then
+        bDirect = self:ApplyDirectMaterial(Direct)
+    else
+        self:Reset()
     end
-    self.Config = Config
-    if bMutation then
-        self.OverridePath = GameData.TreasureAssetPath(Config.OverrideMaterial)
+    if not Row then return bDirect end
+    if UE.IsValid(Row.DisTex) then
+        local Texture = self:GetTreasureBaseTexture()
+        if not UE.IsValid(Texture) or not Row.Dissolve or not Row.DIsColor02
+            or not Row.Duration or Row.Duration < 0 or not Row.HoldTime or Row.HoldTime < 0 then
+            ugcprint("[YXMaterialTransitionComponent] 无效溶解配置或缺少 Albedo " .. IDField .. "=" .. tostring(ID))
+            return bDirect
+        end
+        self.Config = Row
+        self.BaseTexture = Texture
+        self:Play(Row.bLoop == true)
     end
-    self.BaseTexture = BaseColor
-    self.NormalTexture = Normal
-    self.RMATexture = RMA
-    self:Play(self.Config.bLoop == true)
+    return bDirect
 end
 
 --- 创建过渡叠加层。
@@ -89,39 +84,25 @@ end
 ---@return UMaterialInstanceDynamic|nil 叠加层使用的动态材质实例
 function Transition:CreateOverlay()
     if UGCGameSystem.IsServer() then return end
-    local Material = GameData.LoadTreasureAsset(self.OverridePath or UGCGameSystem.GetUGCResourcesFullPath(MaterialPath))
+    local Material = GameData.LoadTreasureAsset(UGCGameSystem.GetUGCResourcesFullPath(MaterialPath))
     if not UE.IsValid(Material) then return end
     local Overlay = KismetMaterialLibrary.CreateDynamicMaterialInstance(self, Material)
     if not UE.IsValid(Overlay) then return end
     Overlay:SetTextureParameterValue("BaseColor_1", self.BaseTexture)
-    if UE.IsValid(self.NormalTexture) then
-        Overlay:SetTextureParameterValue("Normal_1", self.NormalTexture)
-    end
-    if UE.IsValid(self.RMATexture) then
-        Overlay:SetTextureParameterValue("RMA_1", self.RMATexture)
-    end
-    Overlay:SetScalarParameterValue("Dissolve", Hidden)
+    local Color = self.Config.DIsColor02
+    Overlay:SetVectorParameterValue("DIsColor02", KismetMathLibrary.MakeColor(Color.X, Color.Y, Color.Z, 1))
+    Overlay:SetTextureParameterValue("DisTex", self.Config.DisTex)
     return Overlay
 end
 
--- 0 显示原外观，1 完全覆盖。沿用预览模板的非线性溶解区间。
 --- 应用材质过渡进度。
 --- 执行端：仅客户端
 ---@param Progress number 过渡进度（0 到 1）
 function Transition:ApplyProgress(Progress)
     if UGCGameSystem.IsServer() then return end
     self.Progress = math.max(0, math.min(1, Progress))
-    local Amount = 1 - self.Progress
-    local Value
-    if Amount <= 0 then
-        Value = Visible
-    elseif Amount >= 1 then
-        Value = Hidden
-    elseif Amount < Curve.DissolveBreak then
-        Value = Visible + Curve.DissolveFirstGain * Amount / Curve.DissolveBreak
-    else
-        Value = Curve.DissolveSecondBase + Curve.DissolveSecondGain * (Amount - Curve.DissolveBreak) / (1 - Curve.DissolveBreak)
-    end
+    local Range = self.Config.Dissolve
+    local Value = Range.X * (1 - self.Progress) + Range.Y * self.Progress
     if self.LastValue ~= Value then
         self.Overlay:SetScalarParameterValue("Dissolve", Value)
         self.LastValue = Value
@@ -166,10 +147,7 @@ function Transition:Reset()
     end
     self.DirectMesh, self.DirectMaterial, self.OriginalMaterial = nil, nil, nil
     self.Config = nil
-    self.OverridePath = nil
     self.BaseTexture = nil
-    self.NormalTexture = nil
-    self.RMATexture = nil
 end
 
 --- 准备材质过渡资源。
@@ -213,7 +191,7 @@ end
 function Transition:SetProgress(Progress)
     if UGCGameSystem.IsServer() then return end
     self:Stop()
-    if self:Prepare() then self:ApplyProgress(Progress) end
+    if self.BaseTexture and self:Prepare() then self:ApplyProgress(Progress) end
 end
 
 --- 启动正向或反向过渡。
@@ -223,7 +201,7 @@ end
 function Transition:StartTransition(bReverse, bLoop)
     if UGCGameSystem.IsServer() then return end
     self:Stop()
-    if not self:Prepare() then return end
+    if not self.BaseTexture or not self:Prepare() then return end
     local Duration = self.Config.Duration
     local Half = Duration + self.Config.HoldTime
     -- 瞬切时直接到达目标。只有配置了停留时间的循环才需要继续切换。
@@ -253,7 +231,7 @@ function Transition:StartTransition(bReverse, bLoop)
         end
         local Progress = Offset / Duration
         self:ApplyProgress(bReverse and 1 - Progress or Progress)
-    end, Duration == 0 and Half or Curve.DissolveInterval, true)
+    end, Duration == 0 and Half or DissolveInterval, true)
 end
 
 --- 正向播放材质过渡。

@@ -8,14 +8,12 @@ local Motion = {
     RainbowCenter = 1,                 -- 变异彩虹的颜色通道中心强度（无单位），与天然彩虹独立。
     RainbowAmplitude = 1,              -- 变异彩虹的通道摆幅（无单位），0 表示固定颜色。
     LightningSourceLift = 2048,         -- 雷劫闪电束发射源额外抬高的距离（厘米）。环身特效仍按变异表的偏移摆放。
-    -- 环绕龙形挂件的材质染色（RGBA，无单位）。RGB 可超过 1 增强亮度。
-    DecorationTint = { R = 2.5, G = 1.25, B = 0.18, A = 1 },
     MotionInterval = 0.05,              -- 悬浮、环绕和动态变色的刷新间隔（秒）。越小越平滑，刷新开销越高。
     ExtraEmitterThreshold = 3,          -- 追加次要粒子特效时的数量阈值（个，非负整数）。达到后停止追加，不裁剪主特效。
     MotionSpeed = 2,                    -- 变异动画的基础相位速度（弧度/秒）。影响悬浮、环绕和动态颜色，正值越大变化越快。
     FloatHeight = 8,                    -- 悬浮中心相对模型初始高度的偏移（厘米），正值抬高。
     FloatAmplitude = 7,                 -- 模型向上或向下偏离悬浮中心的最大距离（厘米），全程高差为此值的两倍。
-    OrbitRadius = 28,                   -- 环绕挂件或粒子与中心的水平距离（厘米）。调大可扩大环绕圈。
+    OrbitRadius = 28,                   -- 环绕粒子与中心的水平距离（厘米）。调大可扩大环绕圈。
     OrbitAmplitude = 8,                 -- 环绕时相对变异表设定高度的上下摆幅（厘米），0 表示保持固定高度。
     OrbitFrequency = 2,                 -- 环绕时上下摆动的频率倍率（倍）。2 表示绕一圈上下摆动两次。
     PulseRed = 1.6,                     -- 脉冲材质红色通道的中心强度（无单位），可大于 1。
@@ -45,52 +43,12 @@ function YXMutationComponent:ClearEffects()
     for _, FX in ipairs(self.Emitters or {}) do
         if UE.IsValid(FX) then FX:K2_DestroyComponent(FX) end
     end
-    for _, Actor in ipairs(self.Attachments or {}) do
-        if UE.IsValid(Actor) then UGCActorComponentUtility.DestroyActor(Actor) end
-    end
-    self.Mesh, self.Origin, self.Emitters, self.Attachments = nil, nil, nil, nil
-    self.OrbitEmitter, self.OrbitRoot = nil, nil
+    self.Mesh, self.Origin, self.Emitters = nil, nil, nil
+    self.OrbitEmitter = nil
     self.MotionMaterial, self.OrbitHeight = nil, nil
     self.bRainbow, self.bPulse = false, false
 end
 
---- 挂接变异装饰物。
---- 执行端：仅客户端
----@param Row table 对应的数据表配置行
-function YXMutationComponent:AttachDecoration(Row)
-    if UGCGameSystem.IsServer() then return end
-    local Path = GameData.TreasureAssetPath(Row.AttachmentClass)
-    if not Path then return end
-    local Class = UGCObjectUtility.LoadClass(Path)
-    if not UE.IsValid(Class) then
-        ugcprint("[YXMutationComponent] 挂件类加载失败 ID=" .. Row.MutationID .. " Path=" .. Path)
-        return
-    end
-    local Owner = self:GetOwner()
-    local Actor = UGCActorComponentUtility.SpawnActor(Owner, Class, UGCActorComponentUtility.GetActorLocation(Owner),
-        Rotator.New(0, 0, 0), Vector.New(1, 1, 1), nil)
-    if not UE.IsValid(Actor) then return end
-    Actor:SetActorEnableCollision(false)
-    local Root = UGCActorComponentUtility.GetRootComponent(Actor)
-    local Snap = EAttachmentRule.SnapToTarget
-    if UE.IsValid(Root) and Root:K2_AttachToComponent(self.Mesh, "", Snap, Snap, Snap, false) then
-        self.Attachments[#self.Attachments + 1] = Actor
-        if Row.AnimationType == "Orbit" then
-            self.OrbitRoot, self.OrbitHeight = Root, Row.EffectOffset
-            if UE.IsValid(Actor.DragonMesh) then
-                for Slot = 0, 2 do
-                    local Material = Actor.DragonMesh:CreateDynamicMaterialInstance(Slot, nil)
-                    if UE.IsValid(Material) then
-                        Material:SetVectorParameterValue("ColorTint", KismetMathLibrary.MakeColor(Motion.DecorationTint.R,
-                            Motion.DecorationTint.G, Motion.DecorationTint.B, Motion.DecorationTint.A))
-                    end
-                end
-            end
-        end
-    else
-        UGCActorComponentUtility.DestroyActor(Actor)
-    end
-end
 
 --- 按资源路径生成粒子效果。
 --- 执行端：仅客户端
@@ -168,14 +126,10 @@ function YXMutationComponent:UpdateMotion()
         local P = self.Origin
         self.Mesh:K2_SetRelativeLocation(Vector.New(P.X, P.Y, P.Z + Motion.FloatHeight + Motion.FloatAmplitude * math.sin(T)), false, nil, true)
     end
-    if UE.IsValid(self.OrbitEmitter) or UE.IsValid(self.OrbitRoot) then
+    if UE.IsValid(self.OrbitEmitter) then
         local Position = Vector.New(Motion.OrbitRadius * math.cos(T), Motion.OrbitRadius * math.sin(T),
             self.OrbitHeight + Motion.OrbitAmplitude * math.sin(Motion.OrbitFrequency * T))
-        if UE.IsValid(self.OrbitEmitter) then self.OrbitEmitter:K2_SetRelativeLocation(Position, false, nil, true) end
-        if UE.IsValid(self.OrbitRoot) then
-            self.OrbitRoot:K2_SetRelativeLocation(Position, false, nil, true)
-            self.OrbitRoot:K2_SetRelativeRotation(Rotator.New(0, math.deg(T) % 360, 0), false, nil, true)
-        end
+        self.OrbitEmitter:K2_SetRelativeLocation(Position, false, nil, true)
     end
     if not UE.IsValid(self.MotionMaterial) then return end
     local R, G, B
@@ -218,7 +172,7 @@ function YXMutationComponent:ApplyEffects(Mask)
     local Set = GameData.GetMutations(Mask)
     local Owner = self:GetOwner()
     if not Set or not UE.IsValid(Owner) or not UE.IsValid(Owner.StaticMesh) then return false end
-    self.Mesh, self.Emitters, self.Attachments = Owner.StaticMesh, {}, {}
+    self.Mesh, self.Emitters = Owner.StaticMesh, {}
     self.RepeatTimers = {}
     local bHasMaterial = false
     local Extras = {}
@@ -228,7 +182,6 @@ function YXMutationComponent:ApplyEffects(Mask)
             local P = self.Mesh.RelativeLocation
             self.Origin = Vector.New(P.X, P.Y, P.Z)
         end
-        self:AttachDecoration(Row)
         -- 先给每条变异一个粒子槽，剩余位置再按优先级补充附加特效。
         local bFirst = true
         local Index = 1
@@ -252,7 +205,7 @@ function YXMutationComponent:ApplyEffects(Mask)
         self:SpawnEffect(Extra.Row, Extra.Path)
     end
     self:UpdateMotion()
-    if self.Origin or self.OrbitRoot or self.OrbitEmitter or self.bRainbow or self.bPulse then
+    if self.Origin or self.OrbitEmitter or self.bRainbow or self.bPulse then
         self.MotionTimer = UGCTimerUtility.CreateLuaTimer(Motion.MotionInterval, function()
             if UE.IsValid(self) then self:UpdateMotion() end
         end, true)
