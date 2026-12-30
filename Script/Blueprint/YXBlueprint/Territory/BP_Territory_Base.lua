@@ -325,7 +325,7 @@ function BP_Territory_Base:CommitLayout(Plan)
         if UE.IsValid(Stand) then
             local bLocked = not Plan.Set[Stand]
             Stand.TerritorySlotID, Stand.bTerritoryLocked = ID, bLocked
-            Stand.DisplayBounds, Stand.VisitPoints = nil, nil
+            Stand.DisplayBounds = nil
             Stand:SetActorHiddenInGame(bLocked)
             Stand:SetActorEnableCollision(not bLocked)
         end

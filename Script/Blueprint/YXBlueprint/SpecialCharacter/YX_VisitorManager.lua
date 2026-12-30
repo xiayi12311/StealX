@@ -1,22 +1,7 @@
 ---@class YX_VisitorManager_C:AActor
 ---@field Territory BP_Territory_Base_C
----@field Right_05 UArrowComponent
----@field Right_04 UArrowComponent
----@field Right_03 UArrowComponent
----@field Right_02 UArrowComponent
----@field Right_01 UArrowComponent
----@field Left_05 UArrowComponent
----@field Left_04 UArrowComponent
----@field Left_03 UArrowComponent
----@field Left_02 UArrowComponent
----@field Left_01 UArrowComponent
 ---@field Exit UArrowComponent
----@field LeftStart UArrowComponent
----@field RightStart UArrowComponent
 ---@field Entrance UArrowComponent
----@field RightSpline USplineComponent
----@field LeftSpline USplineComponent
----@field MainSpline USplineComponent
 ---@field DefaultSceneRoot USceneComponent
 ---@field BaseCount int32
 ---@field PerTreasure int32
@@ -868,8 +853,31 @@ function YX_VisitorManager:BeginNavigationBuild()
         or not IsFiniteNumber(Bounds.MinY) or not IsFiniteNumber(Bounds.MaxY) then
         return self:FailNavigation("领地范围无效")
     end
-    local EntrancePoint = { X = EntranceLoc.X, Y = EntranceLoc.Y, Z = EntranceLoc.Z }
-    local ExitPoint = { X = ExitLoc.X, Y = ExitLoc.Y, Z = ExitLoc.Z }
+    local BaseBounds = Territory.ReadLayoutBounds and Territory:ReadLayoutBounds(Territory.Box)
+    if type(BaseBounds) ~= "table" or not IsFiniteNumber(BaseBounds.MinX) or not IsFiniteNumber(BaseBounds.MaxX)
+        or not IsFiniteNumber(BaseBounds.MinY) or not IsFiniteNumber(BaseBounds.MaxY) then
+        return self:FailNavigation("领地一级范围无效")
+    end
+    -- 按一级边界中心选边并加对应边增量，不修改箭头组件，降级或重建不累计。
+    local CenterX = (BaseBounds.MinX + BaseBounds.MaxX) * 0.5
+    local CenterY = (BaseBounds.MinY + BaseBounds.MaxY) * 0.5
+    local function LayoutPoint(Location)
+        local X = Location.X
+        if Location.X <= CenterX then
+            X = X + (Bounds.MinX - BaseBounds.MinX)
+        else
+            X = X + (Bounds.MaxX - BaseBounds.MaxX)
+        end
+        local Y = Location.Y
+        if Location.Y <= CenterY then
+            Y = Y + (Bounds.MinY - BaseBounds.MinY)
+        else
+            Y = Y + (Bounds.MaxY - BaseBounds.MaxY)
+        end
+        return { X = X, Y = Y, Z = Location.Z }
+    end
+    local EntrancePoint = LayoutPoint(EntranceLoc)
+    local ExitPoint = LayoutPoint(ExitLoc)
     local MinX = math.min(Bounds.MinX, EntrancePoint.X, ExitPoint.X) - NavStep
     local MaxX = math.max(Bounds.MaxX, EntrancePoint.X, ExitPoint.X) + NavStep
     local MinY = math.min(Bounds.MinY, EntrancePoint.Y, ExitPoint.Y) - NavStep
