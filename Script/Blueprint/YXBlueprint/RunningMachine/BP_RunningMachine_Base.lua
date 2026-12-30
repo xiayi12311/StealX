@@ -1,8 +1,8 @@
 ---@class BP_RunningMachine_Base_C:AActor
+---@field Runway_01 UStaticMeshComponent
 ---@field Widget UWidgetComponent
 ---@field StaticMesh_Sign UStaticMeshComponent
 ---@field StaticMesh UStaticMeshComponent
----@field Belt_ClosedEnds UStaticMeshComponent
 ---@field Box UBoxComponent
 ---@field DefaultSceneRoot USceneComponent
 ---@field RunningMachineID int32
@@ -49,8 +49,8 @@ function BP_RunningMachine_Base:RefreshMachineCollision()
     if UE.IsValid(self.StaticMesh) then
         self.StaticMesh:SetCollisionResponseToChannel(ECollisionChannel.ECC_Pawn, Response)
     end
-    if UE.IsValid(self.Belt_ClosedEnds) then
-        self.Belt_ClosedEnds:SetCollisionResponseToChannel(ECollisionChannel.ECC_Pawn, Response)
+    if UE.IsValid(self.Runway_01) then
+        self.Runway_01:SetCollisionResponseToChannel(ECollisionChannel.ECC_Pawn, Response)
     end
 end
 
@@ -80,7 +80,7 @@ end
 ---@return number|nil 目标世界 Z 坐标（厘米），缺少碰撞信息时使用备用高度
 function BP_RunningMachine_Base:GetRunningCenterZ(Pawn, FallbackZ)
     if not UGCGameSystem.IsServer() then return end
-    local Belt = self.Belt_ClosedEnds
+    local Belt = self.Runway_01
     local Capsule = Pawn.CapsuleComponent
     if not UE.IsValid(Belt) or not UE.IsValid(Capsule) then return FallbackZ end
     local Center, Extent = Belt:GetBoundsOirgin(), Belt:GetBoundsBoxExtent()
@@ -284,7 +284,7 @@ function BP_RunningMachine_Base:RefreshMachineVisibility()
     local bHidden = OwnerKey <= 0 or (not bIsOwner and not self.bBeltRunning)
     self:SetUpgradeVisible(bIsOwner)
     if UE.IsValid(self.StaticMesh) then self.StaticMesh:SetHiddenInGame(bHidden, false) end
-    if UE.IsValid(self.Belt_ClosedEnds) then self.Belt_ClosedEnds:SetHiddenInGame(bHidden, false) end
+    if UE.IsValid(self.Runway_01) then self.Runway_01:SetHiddenInGame(bHidden, false) end
     if bHidden or not self.bBeltRunning then
         self:StopBeltScroll()
     else
@@ -327,7 +327,7 @@ function BP_RunningMachine_Base:ApplyMachineLevel()
     if UE.IsValid(self.StaticMesh) and UE.IsValid(Row.MachineMesh) and self.StaticMesh.StaticMesh ~= Row.MachineMesh then
         self.StaticMesh:SetStaticMesh(Row.MachineMesh)
     end
-    local Belt = self.Belt_ClosedEnds
+    local Belt = self.Runway_01
     if UE.IsValid(Belt) and UE.IsValid(Row.BeltMesh) and Belt.StaticMesh ~= Row.BeltMesh then
         -- 清除旧履带的动态材质覆盖，让新网格使用自己的第 0 槽材质。
         if not bServer and UE.IsValid(self.BeltMaterial) then Belt:SetMaterial(0, nil) end
@@ -393,7 +393,7 @@ function BP_RunningMachine_Base:StartBeltScroll()
     if not self:IsStrengthTrainingMachine() and (tonumber(self.MachineOwnerKey) or 0) <= 0 then return end
     local BeltOffsetSpeed = self.BeltSpeed or 0
     if not self.bBeltRunning or BeltOffsetSpeed == 0 then return end
-    local Belt = self.Belt_ClosedEnds
+    local Belt = self.Runway_01
     if not UE.IsValid(Belt) then return end
     if not self:IsBeltInRange(false) then
         self:WaitForBeltRange()
@@ -416,7 +416,7 @@ function BP_RunningMachine_Base:StartBeltScroll()
     local Timer
     Timer = UGCTimerUtility.CreateLuaTimer(0, function()
         if not UE.IsValid(self) or self.BeltTimer ~= Timer or not self.bBeltRunning then return end
-        if not UE.IsValid(self.Belt_ClosedEnds) or not UE.IsValid(self.BeltMaterial) then
+        if not UE.IsValid(self.Runway_01) or not UE.IsValid(self.BeltMaterial) then
             self:StopBeltScroll()
             return
         end
@@ -443,7 +443,7 @@ function BP_RunningMachine_Base:WaitForBeltRange()
     local Timer
     Timer = UGCTimerUtility.CreateLuaTimer(BeltDistanceCheckInterval, function()
         if not UE.IsValid(self) or self.BeltTimer ~= Timer then return end
-        if not self.bBeltRunning or not UE.IsValid(self.Belt_ClosedEnds) then
+        if not self.bBeltRunning or not UE.IsValid(self.Runway_01) then
             self:StopBeltScroll()
         elseif self:IsBeltInRange(false) then
             self:StopBeltScroll()
