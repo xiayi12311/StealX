@@ -41,6 +41,15 @@ YX_StealXConfig.Treasure = {
 }
 
 ------------------------------------原始宝物与鉴定------------------------------------
+YX_StealXConfig.Coffin = {
+    SpawnChance = 0.1, -- 每个区域每轮至多一个，占用普通刷新点。
+    RewardWeights = { [2] = 6000, [3] = 3400, [4] = 580, [5] = 20 },
+    DropRadius = 150, -- 成品散落半径（厘米）
+    AutoCollectSeconds = 180, -- 无人拾取时自动收入开棺者背包
+    KnockSound = "/Game/Actor_Timeliness/CG025_Junliang_PK/Audio/WwiseEvent/Play_CG025_Junliang_Hammer_Ground.Play_CG025_Junliang_Hammer_Ground",
+    GoldEffect = "/Game/Arts_Effect/ParticleSystems/Drop/P_Drop_Light_Gold.P_Drop_Light_Gold",
+}
+
 YX_StealXConfig.OriginalTreasure = {
     PickRange = 300,                    -- 以玩家为中心筛选拾取、变异、完成鉴定等交互目标的半径（厘米）。
     LoseTargetGraceTime = 0.8,          -- 持有者连续离开所有野外区域多久后，门卫才放弃追击（秒）。调大可容忍区域间隙。

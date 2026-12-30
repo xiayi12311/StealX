@@ -65,8 +65,9 @@ end
 ---@param State UGCPlayerState_C 所属玩家状态
 ---@param Item table 宝物数据条目
 ---@param Location FVector 目标世界坐标（厘米）
+---@param bPublic boolean|nil 开棺掉落物在拾取前无归属
 ---@return BP_Treasure_Base_C|nil 新生成的实例，失败时为空
-function YX_TreasureComponent:SpawnArchivedTreasure(State, Item, Location)
+function YX_TreasureComponent:SpawnArchivedTreasure(State, Item, Location, bPublic)
     if not UGCGameSystem.IsServer() then return nil end
     local Index = GameData.GetTreasureIndex(GameData.TreasureTablePath)
     local Config = Index and Index.ByType[Item.TypeID]
@@ -77,10 +78,16 @@ function YX_TreasureComponent:SpawnArchivedTreasure(State, Item, Location)
     local Actor = UGCActorComponentUtility.SpawnActor(UGCGameSystem.GetGameState(), Class, Location,
         { Roll = 0, Pitch = 0, Yaw = 0 }, Vector.New(Item.Scale, Item.Scale, Item.Scale), nil)
     if not UE.IsValid(Actor) then return nil end
-    Actor.OwnerKey = UGCGameSystem.GetPlayerKeyByPlayerState(State)
+    Actor.OwnerKey = bPublic and 0 or UGCGameSystem.GetPlayerKeyByPlayerState(State)
     Actor.CoinsPerSecond = GameData.TreasureIncome(Config, Item.Scale, Item.TraitMask, Item.MutationMask)
     Actor:SetTreasureScale(Item.Scale)
-    Actor:SetTreasureAppearance(Item.TypeID, Item.Hidden, Item.TraitMask, Item.MutationMask)
+    Actor:SetTreasureAppearance(Item.TypeID, Item.Hidden, Item.TraitMask, Item.MutationMask, bPublic and Item.Burst or nil)
+    if bPublic then
+        Actor.DropSource, Actor.DropEntry = State, Item
+        Actor.TreasureState = Actor.STATE_COFFIN_DROP
+        Actor:RefreshPresentation()
+        return Actor
+    end
     Actor.ArchiveEntry = Item
     Actor.ArchiveState = State
     return Actor

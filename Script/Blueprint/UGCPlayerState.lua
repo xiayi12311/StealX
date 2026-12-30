@@ -45,6 +45,9 @@ local OriginalTreasureBagKey = "OriginalTreasureBag"
 --     -- TypeID, Scale, Variant, FinishAt, X, Y, Z, NightEnd, MutationMask（领取时带入成品）
 --     2, 2.36, 1, 1800000000, 100, 200, 0, 0, 2,  -- 玉化
 -- }
+local CoffinDropKey = "CoffinDrops"
+-- 最新批次独立保存，清空最新掉落后也不能回退到上次开棺。
+local CoffinBatchKey = "LastCoffinBatch"
 local IncubatingKey = "IncubatingTreasures"
 
 -- 3. 已鉴定宝物，每件固定 5 项，按背包记录顺序保存，包含展台上的宝物。
@@ -392,9 +395,13 @@ end
 ---@param TypeID number 宝物类型编号
 ---@param Scale number 宝物尺寸倍率
 ---@param Variant number 隐藏款标志与天然词条组合编码
+---@param bFinished boolean|nil 成品记录不接受棺材编号
 ---@return table|nil 解码后的原始宝物条目
-function UGCPlayerState.MakeOriginalTreasure(TypeID, Scale, Variant)
+function UGCPlayerState.MakeOriginalTreasure(TypeID, Scale, Variant, bFinished)
     TypeID, Scale = tonumber(TypeID), tonumber(Scale)
+    if not bFinished and GameData.IsCoffin(TypeID) and Scale == 1 and tonumber(Variant) == 0 then
+        return { TypeID = TypeID, Scale = 1, Hidden = 0, TraitMask = 0 }
+    end
     if not TypeID or TypeID <= 0 or TypeID % 1 ~= 0 then return end
     if not Scale or not (Scale > 0 and Scale < math.huge) then return end
     local Hidden, TraitMask = GameData.DecodeTreasureVariant(Variant)
@@ -598,7 +605,8 @@ function UGCPlayerState.PackAppraisalItems(Items, bIncubating, FinishOverrides, 
         if bIncubating then
             Saved[N + 4] = (FinishOverrides and FinishOverrides[Item]) or Item.FinishAt
             Saved[N + 5], Saved[N + 6], Saved[N + 7] = Item.X, Item.Y, Item.Z
-            Saved[N + 8], Saved[N + 9] = Item.NightEnd, Mask
+            -- 开棺掉落不参与夜间加速，第八位改存批次，旧存档为 0。
+            Saved[N + 8], Saved[N + 9] = Item.CoffinBatch or Item.NightEnd, Mask
         else
             Saved[N + 4] = Item.TableID
             Saved[N + 5] = Mask
@@ -686,8 +694,9 @@ end
 --- 执行端：双端可用
 ---@param Saved table 已保存的宝物数据
 ---@param bIncubating boolean 是否按鉴定中的记录格式处理
+---@param bDrop boolean|nil 同为九字段的开棺掉落只接受成品编号
 ---@return table|nil 还原后的宝物列表
-function UGCPlayerState.UnpackAppraisalItems(Saved, bIncubating)
+function UGCPlayerState.UnpackAppraisalItems(Saved, bIncubating, bDrop)
     if type(Saved) ~= "table" then return end
     local Values, Count = {}, 0
     for Key, Value in pairs(Saved) do
@@ -700,7 +709,7 @@ function UGCPlayerState.UnpackAppraisalItems(Saved, bIncubating)
     if Count % Width ~= 0 then return end
     local Items = {}
     for I = 1, Count, Width do
-        local Item = UGCPlayerState.MakeOriginalTreasure(Values[I], Values[I + 1], Values[I + 2])
+        local Item = UGCPlayerState.MakeOriginalTreasure(Values[I], Values[I + 1], Values[I + 2], not bIncubating or bDrop)
         if not Item then return end
         Item.MutationMask = tonumber(Values[I + Width - 1])
         if not Item.MutationMask or not GameData.GetMutations(Item.MutationMask) then return end
@@ -712,6 +721,7 @@ function UGCPlayerState.UnpackAppraisalItems(Saved, bIncubating)
             end
             Item.FinishAt = Values[I + 3]
             Item.NightEnd = Values[I + 7]
+            if bDrop then Item.CoffinBatch, Item.NightEnd = Item.NightEnd, 0 end
             Item.X, Item.Y, Item.Z = Values[I + 4], Values[I + 5], Values[I + 6]
         else
             Item.TableID = tonumber(Values[I + 3])
@@ -749,6 +759,253 @@ function UGCPlayerState:PublishTreasureAtlas(Value)
     if UE.IsValid(PC) then PC.TreasureAtlas = Value end
 end
 
+---服务端。待领取成品单独保存，沿用九字段布局，FinishAt 为自动入包时间，不参与夜间加速。
+function UGCPlayerState:OpenCoffin(Actor, Rewards)
+    if not UGCGameSystem.IsServer() then return false end
+    local Entry = Actor.AppraisalEntry
+    local Now = UGCTimeSystem.Now()
+    if not self.CoffinDrops or not self.TreasureBag or not self.IncubatingTreasures or not Now or Now <= 0
+        or not Entry or Entry.Actor ~= Actor or not GameData.IsCoffin(Entry.TypeID)
+        or not Actor:IsHatched() or Actor.IncubateOwnerKey ~= UGCGameSystem.GetPlayerKeyByPlayerState(self)
+        or #Rewards < 2 or #Rewards > 5 then return false end
+    local Pending, Drops = {}, {}
+    for _, Item in ipairs(self.IncubatingTreasures) do
+        if Item ~= Entry then Pending[#Pending + 1] = Item end
+    end
+    if #Pending + 1 ~= #self.IncubatingTreasures then return false end
+    for I, Item in ipairs(self.CoffinDrops) do Drops[I] = Item end
+    local Rules = StealXConfig.Coffin
+    local Start = UGCGameSystem.GetGameState():GetServerWorldTimeSeconds()
+    local Batch = (self.LastCoffinBatch or 0) + 1
+    for I, Item in ipairs(Rewards) do
+        Item.CoffinBatch = Batch
+        local Angle = I * 2 * math.pi / #Rewards
+        Item.X = Entry.X + math.cos(Angle) * Rules.DropRadius
+        Item.Y = Entry.Y + math.sin(Angle) * Rules.DropRadius
+        Item.Z, Item.FinishAt, Item.NightEnd = Entry.Z, Now + Rules.AutoCollectSeconds, 0
+        Item.Burst = { X = Entry.X - Item.X, Y = Entry.Y - Item.Y, Start = Start }
+        Drops[#Drops + 1] = Item
+    end
+    if not self:WriteBagChanges({
+        [IncubatingKey] = UGCPlayerState.PackAppraisalItems(Pending, true),
+        [CoffinDropKey] = UGCPlayerState.PackAppraisalItems(Drops, true),
+        [CoffinBatchKey] = Batch,
+    }) then return false end
+    self.LastCoffinBatch = Batch
+    self.IncubatingTreasures, self.CoffinDrops = Pending, Drops
+    Actor.AppraisalEntry, Entry.Actor = nil, nil
+    self:RefreshCoffinDrops()
+    return true
+end
+
+---服务端。销毁场景副本，存档仅在领取成功时移除。
+function UGCPlayerState.RemoveCoffinActor(Item)
+    if not UGCGameSystem.IsServer() then return end
+    local Actor = Item.Actor
+    Item.Actor = nil
+    if UE.IsValid(Actor) then
+        Actor.DropSource, Actor.DropEntry = nil, nil
+        UGCActorComponentUtility.DestroyActor(Actor)
+    end
+end
+
+function UGCPlayerState:ShowCoffinTip(Text, bRefreshBag)
+    if not UGCGameSystem.IsServer() then return end
+    local PC = UGCGameSystem.GetPlayerControllerByPlayerState(self)
+    if UE.IsValid(PC) and UE.IsValid(PC.YXWidgetMangerComponent) then
+        PC.YXWidgetMangerComponent:ShowTipsUI_Server(Text)
+    end
+    if bRefreshBag and UE.IsValid(PC) then
+        UnrealNetwork.CallUnrealRPC(PC, PC, "S2C_RefreshTreasureBag")
+    end
+end
+
+---服务端。只向开棺玩家同步仍可领取的最新批次。
+function UGCPlayerState:PublishCoffinBatch()
+    if not UGCGameSystem.IsServer() then return end
+    local PC = UGCGameSystem.GetPlayerControllerByPlayerState(self)
+    if not UE.IsValid(PC) then return end
+    local Now = UGCTimeSystem.Now() or 0
+    local Batch = self.LastCoffinBatch or 0
+    for _, Item in ipairs(self.CoffinDrops or {}) do
+        if Item.CoffinBatch == Batch and Item.FinishAt > Now and Now > 0 then
+            PC.CoffinCollectBatch = Batch
+            return
+        end
+    end
+    PC.CoffinCollectBatch = 0
+end
+
+---仅服务端。按开棺者存档筛选，整批写入成功后再播放表现。
+function UGCPlayerState:CollectLatestCoffin(Batch)
+    if not UGCGameSystem.IsServer() then return false end
+    local Now = UGCTimeSystem.Now()
+    if not Now or Now <= 0 or not self.CoffinDrops or not self.TreasureBag
+        or Batch ~= self.LastCoffinBatch or not Batch or Batch <= 0 then return false end
+    local Items, Remaining = {}, {}
+    for _, Item in ipairs(self.CoffinDrops) do
+        if Item.CoffinBatch == Batch and Item.FinishAt > Now then
+            if Item.bClaiming then return false end
+            Items[#Items + 1] = Item
+        else
+            Remaining[#Remaining + 1] = Item
+        end
+    end
+    if #Items == 0 or #Items > 5 then return false end
+    if self:GetTreasureBagUsed() + #Items > GameData.TreasureBagCapacity then
+        self:ShowCoffinTip("宝物背包空间不足，请先腾出 " .. #Items .. " 个空位")
+        return false
+    end
+    if not self:CollectOwnDrops(Items, Remaining, true) then
+        self:ShowCoffinTip("收集失败，请重试")
+        return false
+    end
+    self:RefreshCoffinDrops()
+    self:ShowCoffinTip("宝物已收入背包", true)
+    return true
+end
+
+---服务端。本人领取和超时入包合并写档，避免重复计入背包或图鉴。
+function UGCPlayerState:CollectOwnDrops(Items, Remaining, bFly)
+    if not UGCGameSystem.IsServer() then return false end
+    local Bag = {}
+    for I, Item in ipairs(self.TreasureBag) do Bag[I] = Item end
+    for _, Item in ipairs(Items) do
+        Bag[#Bag + 1] = { TypeID = Item.TypeID, Scale = Item.Scale, Hidden = Item.Hidden,
+            TraitMask = Item.TraitMask, MutationMask = Item.MutationMask, TableID = 0 }
+    end
+    local Atlas = UGCPlayerState.BuildTreasureAtlas(self.TreasureAtlas, Items)
+    if not self:WriteBagChanges({
+        [CoffinDropKey] = UGCPlayerState.PackAppraisalItems(Remaining, true),
+        [TreasureBagKey] = UGCPlayerState.PackAppraisalItems(Bag, false),
+        [AtlasKey] = Atlas,
+    }) then return false end
+    self.CoffinDrops, self.TreasureBag = Remaining, Bag
+    self:PublishTreasureAtlas(Atlas)
+    local Key = UGCGameSystem.GetPlayerKeyByPlayerState(self)
+    for I, Item in ipairs(Items) do
+        local Actor = Item.Actor
+        if bFly and UE.IsValid(Actor) then
+            Item.Actor, Actor.DropSource, Actor.DropEntry = nil, nil, nil
+            Actor:FlyToCollector(Key, I)
+        else
+            UGCPlayerState.RemoveCoffinActor(Item)
+        end
+    end
+    return true
+end
+
+---服务端。跨玩家领取先从来源扣除，收件人写档失败时恢复原记录。
+function UGCPlayerState:ClaimCoffinDrop(Actor, Receiver)
+    if not UGCGameSystem.IsServer() then return false end
+    local Entry = Actor.DropEntry
+    local Now = UGCTimeSystem.Now()
+    if not Now or Now <= 0 or not Entry or Entry.Actor ~= Actor or Actor.DropSource ~= self or not Actor:IsCoffinDrop()
+        or Entry.bClaiming or Entry.FinishAt <= Now or not Receiver.bArchiveInited
+        or not Receiver:HasTreasureBagSpace(false) then return false end
+    local Remaining = {}
+    for _, Item in ipairs(self.CoffinDrops) do
+        if Item ~= Entry then Remaining[#Remaining + 1] = Item end
+    end
+    if #Remaining ~= #self.CoffinDrops - 1 then return false end
+    Entry.bClaiming = true
+    local bSaved = false
+    if Receiver == self then
+        bSaved = self:CollectOwnDrops({ Entry }, Remaining)
+    elseif self:WriteBagChanges({[CoffinDropKey] = UGCPlayerState.PackAppraisalItems(Remaining, true)}) then
+        if Receiver:AddAppraisedTreasure(Entry) then
+            self.CoffinDrops = Remaining
+            UGCPlayerState.RemoveCoffinActor(Entry)
+            bSaved = true
+        elseif not self:WriteBagChanges({[CoffinDropKey] = UGCPlayerState.PackAppraisalItems(self.CoffinDrops, true)}) then
+            self.bRetryCoffinSave = true
+            self:RefreshCoffinDrops()
+            ugcprint("[UGCPlayerState] 掉落回滚失败，将重试 TypeID=" .. Entry.TypeID)
+        end
+    end
+    Entry.bClaiming = nil
+    if bSaved then
+        self:PublishCoffinBatch()
+        Receiver:ShowCoffinTip("宝物已收入背包", true)
+        if #self.CoffinDrops == 0 and self.CoffinTimer then
+            UGCTimerUtility.RemoveLuaTimer(self.CoffinTimer)
+            self.CoffinTimer = nil
+        end
+    end
+    return bSaved
+end
+
+function UGCPlayerState:RetryCoffinSave()
+    if not UGCGameSystem.IsServer() then return false end
+    if not self.bRetryCoffinSave then return true end
+    if not self:WriteBagChanges({[CoffinDropKey] = UGCPlayerState.PackAppraisalItems(self.CoffinDrops, true)}) then return false end
+    self.bRetryCoffinSave = nil
+    return true
+end
+
+---服务端。共用一个定时器，最早到期时批量收取，背包满或写档失败保留待收记录。
+function UGCPlayerState:RefreshCoffinDrops()
+    if not UGCGameSystem.IsServer() then return end
+    if self.CoffinTimer then
+        UGCTimerUtility.RemoveLuaTimer(self.CoffinTimer)
+        self.CoffinTimer = nil
+    end
+    self:PublishCoffinBatch()
+    if not self.CoffinDrops or #self.CoffinDrops == 0 or not self.TreasureBag then return end
+    self:RetryCoffinSave()
+    local Now = UGCTimeSystem.Now()
+    local PC = UGCGameSystem.GetPlayerControllerByPlayerState(self)
+    local Originals = UE.IsValid(PC) and PC.YXOriginalTreasureComponent
+    local Treasures = UE.IsValid(PC) and PC.YX_TreasureComponent
+    local Center, Territory
+    if UE.IsValid(Originals) then Center, Territory = Originals:GetAppraisalOrigin() end
+    local Free = GameData.TreasureBagCapacity - self:GetTreasureBagUsed()
+    local Due, Remaining = {}, {}
+    local Delay = (Now or 0) > 0 and StealXConfig.Coffin.AutoCollectSeconds or 1
+    local bFull = false
+    for _, Item in ipairs(self.CoffinDrops) do
+        local bExpired = (Now or 0) > 0 and Item.FinishAt <= Now
+        if bExpired and #Due < Free then
+            Due[#Due + 1] = Item
+        else
+            Remaining[#Remaining + 1] = Item
+            if bExpired then
+                UGCPlayerState.RemoveCoffinActor(Item)
+                bFull = true
+                Delay = math.min(Delay, 3)
+            elseif Now and Now > 0 then
+                Delay = math.min(Delay, Item.FinishAt - Now)
+                if not UE.IsValid(Item.Actor) and UE.IsValid(Treasures) then
+                    if Center and Territory:IsOwnedByKey(UGCGameSystem.GetPlayerKeyByPlayerState(self)) then
+                        local Pos = Vector.New(Center.X + Item.X, Center.Y + Item.Y, Center.Z + Item.Z)
+                        if not Territory:IsPointInside(Pos) then Pos = Vector.New(Center.X, Center.Y, Pos.Z) end
+                        Item.Actor = Treasures:SpawnArchivedTreasure(self, Item, Pos, true)
+                    end
+                end
+            end
+            if not bExpired and not UE.IsValid(Item.Actor) then Delay = math.min(Delay, 1) end
+        end
+    end
+    if #Due > 0 then
+        if self:CollectOwnDrops(Due, Remaining, true) then
+            self:ShowCoffinTip("宝物自动收入背包", true)
+        else
+            for _, Item in ipairs(Due) do UGCPlayerState.RemoveCoffinActor(Item) end
+            Delay = math.min(Delay, 3)
+            ugcprint("[UGCPlayerState] 开棺奖励入包失败，将重试 Count=" .. #Due)
+        end
+    end
+    if bFull and not self.bCoffinFullTip then self:ShowCoffinTip("宝物背包已满，腾出空间后将自动收入") end
+    self.bCoffinFullTip = bFull
+    if #self.CoffinDrops == 0 then return end
+    if self.bRetryCoffinSave then Delay = math.min(Delay, 1) end
+    self.CoffinTimer = UGCTimerUtility.CreateLuaTimer(Delay, function()
+        if not UE.IsValid(self) then return end
+        self.CoffinTimer = nil
+        self:RefreshCoffinDrops()
+    end, false)
+end
+
 --- 加载鉴定和成品存档。
 --- 执行端：仅服务端
 function UGCPlayerState:LoadAppraisalArchive()
@@ -759,12 +1016,16 @@ function UGCPlayerState:LoadAppraisalArchive()
         ugcprint("[UGCPlayerState] 鉴定或成品存档异常，停止转移 UID=" .. tostring(self:GetArchiveUID()))
         return
     end
+    self.LastCoffinBatch = tonumber(self:GetDataByKey(CoffinBatchKey, 0)) or 0
+    self.CoffinDrops = UGCPlayerState.UnpackAppraisalItems(self:GetDataByKey(CoffinDropKey, {}), true, true)
+    if not self.CoffinDrops then ugcprint("[UGCPlayerState] 开棺记录异常，暂停开棺 UID=" .. tostring(self:GetArchiveUID())) end
     local Saved = self:GetDataByKey(AtlasKey, "")
     self:PublishTreasureAtlas(UGCPlayerState.BuildTreasureAtlas(Saved, self.TreasureBag))
     local PC = UGCGameSystem.GetPlayerControllerByPlayerState(self)
     if UE.IsValid(PC) and UE.IsValid(PC.YXTerritoryComponent) then
         PC.YXTerritoryComponent:RestoreTerritory(self)
     end
+    self:RefreshCoffinDrops()
 end
 
 -- 领地和金币一次写档。切换期间沿用原展台，展品的 TableID 无需重写。
@@ -1103,7 +1364,14 @@ function UGCPlayerState:StoreOriginalTreasure(OriginalTreasure)
         or OriginalTreasure.BagSlot or OriginalTreasure.bStoredInBag or not OriginalTreasure:IsHeld()
         or not OriginalTreasure:IsHeldByKey(UGCGameSystem.GetPlayerKeyByPlayerState(self)) then return false end
     local Entry = UGCPlayerState.MakeOriginalTreasure(OriginalTreasure.TypeID, OriginalTreasure.OriginalTreasureScale, GameData.TreasureVariant(OriginalTreasure))
-    if not Entry or not OriginalTreasure.Config or tonumber(OriginalTreasure.Config.TypeID or OriginalTreasure.Config.ID) ~= Entry.TypeID then
+    local Config = OriginalTreasure.Config
+    local Expected
+    if Config and OriginalTreasure.bIsCoffin then
+        Expected = -Config.CoffinID
+    elseif Config then
+        Expected = tonumber(Config.TypeID or Config.ID)
+    end
+    if not Entry or Expected ~= Entry.TypeID then
         ugcprint("[UGCPlayerState] 原始宝物数据无效 TypeID=" .. tostring(OriginalTreasure.TypeID)
             .. " Scale=" .. tostring(OriginalTreasure.OriginalTreasureScale))
         return false
@@ -1464,6 +1732,7 @@ function UGCPlayerState:FlushArchive()
     local bSaved = self:SaveStrength()
     if not self:SaveCoins() then bSaved = false end
     if not self:SavePendingAppraisals() then bSaved = false end
+    if not self:RetryCoffinSave() then bSaved = false end
     if not self:SavePanelSpeed() then bSaved = false end
     for _, Item in ipairs(self.ArchiveFlushHandlers or {}) do
         local bOk, Result = pcall(Item.Handler, Item.Self)
@@ -1538,6 +1807,11 @@ end
 
 function UGCPlayerState:ReceiveEndPlay()
     if UGCGameSystem.IsServer() then
+        if self.CoffinTimer then
+            UGCTimerUtility.RemoveLuaTimer(self.CoffinTimer)
+            self.CoffinTimer = nil
+        end
+        for _, Item in ipairs(self.CoffinDrops or {}) do UGCPlayerState.RemoveCoffinActor(Item) end
         self.PendingOriginalTreasure = nil
         self.bCoinsEnding = true
         if self.CoinSaveTimer then

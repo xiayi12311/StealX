@@ -148,7 +148,7 @@ function BPWidget_TreasureShop:RefreshOriginalTreasureBag(Items)
     -- 同步表可能原地变化，格子只缓存公开字段的副本。
     local Rows = {}
     for Slot, Item in ipairs(Items or {}) do
-        Rows[Slot] = { BagSlot = Slot, TypeID = tonumber(Item.TypeID), Scale = Item.Scale }
+        Rows[#Rows + 1] = { BagSlot = Slot, TypeID = tonumber(Item.TypeID), Scale = Item.Scale }
     end
     self:ApplyRows(true, Rows)
 end
@@ -284,15 +284,14 @@ function BPWidget_TreasureShop:ApplyRows(bOriginal, Rows)
     local Choice = self.bOriginalTreasureTab == bOriginal and self.Selection
     local SelectedRow
     for _, Row in ipairs(Rows) do
-        local Config = Index and Index.ByType[Row.TypeID]
+        local Config = GameData.GetCoffinConfig(Row.TypeID) or (Index and Index.ByType[Row.TypeID])
         if Config then
             local Item = Slots[Count + 1] or self:CreateItem(Wrap)
             if not UE.IsValid(Item) then break end
             Count = Count + 1
             Slots[Count] = Item
             if not BPWidget_TreasureShop.SameRow(Item.ItemData, Row) then
-                local Appearance = GameData.TreasureAppearanceIndex(Config, bOriginal, Row.Hidden)
-                local Icon = GameData.TreasureArrayItem(Config.Image, Appearance)
+                local Icon = GameData.GetBagIcon(Row.TypeID, Config, bOriginal, Row.Hidden)
                 Item:SetItem(Row, Config, self, Row.BagSlot, Icon, bOriginal)
             end
             if Choice and BPWidget_TreasureShop.SameRow(Choice.Data, Row) then SelectedRow = Row end
@@ -377,7 +376,7 @@ end
 function BPWidget_TreasureShop:RefreshSelection()
     if UGCGameSystem.IsServer() then return end
     local Choice = self.Selection
-    local Price = GameData.GetTreasureSalePrice(Choice.Config, self.bOriginalTreasureTab)
+    local Price = GameData.GetBagSalePrice(Choice.Data.TypeID, self.bOriginalTreasureTab)
     Choice.Price = Price
     local bCanSell = Choice.Position ~= nil and Choice.Held < Choice.Position and Price ~= nil
     local bRefreshing = not self.bOriginalTreasureTab and self.PendingTreasure ~= nil
@@ -386,6 +385,8 @@ function BPWidget_TreasureShop:RefreshSelection()
     local Info = "该物品暂不可出售"
     if Choice.Position and Choice.Held >= Choice.Position then
         Info = "请先返回背包收回手持物"
+    elseif bCanSell and GameData.IsCoffin(Choice.Data.TypeID) then
+        Info = string.format("售价 %s 金币", GameData.FormatCoins(Price))
     elseif bCanSell then
         Info = string.format("缩放 %.2f    售价 %s 金币", Choice.Data.Scale, GameData.FormatCoins(Price))
     end

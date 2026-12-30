@@ -36,6 +36,12 @@ BP_Treasure_Base.STATE_FREE = 0
 BP_Treasure_Base.STATE_HELD = 1
 BP_Treasure_Base.STATE_PLACED = 2
 BP_Treasure_Base.STATE_SHOWCASE = 3
+BP_Treasure_Base.STATE_COFFIN_DROP = 4
+BP_Treasure_Base.STATE_COLLECTING = 5
+
+function BP_Treasure_Base:IsCoffinDrop()
+    return self.TreasureState == self.STATE_COFFIN_DROP
+end
 
 -- 当前状态（复制属性）
 BP_Treasure_Base.TreasureState = 0
@@ -154,6 +160,11 @@ end
 --- 注销成品并清理展台、收益及特效资源。
 --- 执行端：双端可用
 function BP_Treasure_Base:ReceiveEndPlay()
+    if self.CollectTimer then
+        UGCTimerUtility.RemoveLuaTimer(self.CollectTimer)
+        self.CollectTimer = nil
+    end
+    if not UGCGameSystem.IsServer() then self:StopDropBurst() end
     if self.RegistryRetry then
         UGCTimerUtility.RemoveLuaTimer(self.RegistryRetry)
         self.RegistryRetry = nil
@@ -209,9 +220,10 @@ end
 ---@param Hidden number 隐藏款标志，1 表示隐藏款
 ---@param TraitMask number 天然词条位掩码
 ---@param MutationMask number 后天变异位掩码
-function BP_Treasure_Base:SetTreasureAppearance(TypeID, Hidden, TraitMask, MutationMask)
+---@param Burst table|nil 开棺时从落点指回棺材的偏移和服务端起始时间
+function BP_Treasure_Base:SetTreasureAppearance(TypeID, Hidden, TraitMask, MutationMask, Burst)
     if not UGCGameSystem.IsServer() then return end
-    self.TreasureAppearance = { TypeID = TypeID, Hidden = Hidden, TraitMask = TraitMask or 0, MutationMask = MutationMask or 0, Income = self.CoinsPerSecond }
+    self.TreasureAppearance = { TypeID = TypeID, Hidden = Hidden, TraitMask = TraitMask or 0, MutationMask = MutationMask or 0, Income = self.CoinsPerSecond, Burst = Burst }
     self:ApplyTreasureAppearance()
 end
 
@@ -424,6 +436,13 @@ function BP_Treasure_Base:StopResultRetry()
     end
 end
 
+--- 客户端。仅本机最近的开棺掉落物可以显示详情，重试与属性同步也遵循该状态。
+function BP_Treasure_Base:SetCoffinResultFocused(bFocused)
+    if UGCGameSystem.IsServer() then return end
+    self.bCoffinResultFocused = bFocused
+    self:RefreshAuthenticateResult()
+end
+
 -- 状态与外观可能分批到达，先填充实际数据再显示，避免闪出设计器示例。
 --- 填充鉴定结果控件，数据未齐时限次重试。
 --- 执行端：仅客户端
@@ -432,7 +451,8 @@ function BP_Treasure_Base:RefreshAuthenticateResult()
     local Component = self.Widget
     if not UE.IsValid(Component) then return end
     local TypeID = self.TreasureAppearance and tonumber(self.TreasureAppearance.TypeID)
-    if self.TreasureState == self.STATE_SHOWCASE and TypeID then
+    local bShowDrop = self.bCoffinResultFocused and self:IsCoffinDrop()
+    if (self.TreasureState == self.STATE_SHOWCASE or bShowDrop) and TypeID then
         local Index = GameData.GetTreasureIndex(GameData.TreasureTablePath)
         local Config = Index and Index.ByType[TypeID]
         local Widget = UGCWidgetUtility.GetWidgetComponentUserWidget(Component)
@@ -459,14 +479,132 @@ function BP_Treasure_Base:RefreshAuthenticateResult()
     UGCActorComponentUtility.SetComponentVisible(Component, false)
 end
 
+function BP_Treasure_Base:StopDropBurst()
+    if UGCGameSystem.IsServer() then return end
+    local Flight = self.DropFlight
+    self.DropFlight = nil
+    if Flight and UE.IsValid(Flight.PC) then Flight.PC:SetCoffinVisual(self, nil) end
+end
+
+local DropFlightSeconds = 0.65
+
+---客户端。用本地帧间隔推进，避免服务器时钟校正导致轨迹跳跃。
+function BP_Treasure_Base:TickDropBurst(DeltaTime)
+    if UGCGameSystem.IsServer() then return false end
+    local Flight = self.DropFlight
+    if not Flight or not self:IsCoffinDrop() or not UE.IsValid(self.StaticMesh) then
+        self.DropFlight = nil
+        return false
+    end
+    Flight.Elapsed = Flight.Elapsed + DeltaTime
+    local T = math.min(1, Flight.Elapsed / DropFlightSeconds)
+    local Rest, Burst = Flight.Rest, Flight.Burst
+    local K = (1 - T) / math.max(0.001, self.TreasureScale or 1)
+    self.StaticMesh:K2_SetRelativeLocation(Vector.New(Rest.X + Burst.X * K, Rest.Y + Burst.Y * K,
+        Rest.Z + (65 + 380 * T) * K), false, nil, true)
+    if T >= 1 then self.DropFlight = nil end
+    return T < 1
+end
+
+---客户端。仅首次收到抛出数据时读取服务器时间，后续尺寸同步只更新落点。
+function BP_Treasure_Base:PlayDropBurst(Rest)
+    if not UGCGameSystem.IsServer() then
+        local Burst = self.TreasureAppearance and self.TreasureAppearance.Burst
+        if not Burst or not Burst.Start then return false end
+        if self.LastBurstStart == Burst.Start then
+            if not self.DropFlight then return false end
+            self.DropFlight.Rest = Rest
+            return self:TickDropBurst(0)
+        end
+        local State = UGCGameSystem.GetGameState()
+        local PC = UGCGameSystem.GetLocalPlayerController()
+        if not UE.IsValid(State) or not UE.IsValid(PC) then return false end
+        self:StopDropBurst()
+        self.LastBurstStart = Burst.Start
+        if State:GetServerWorldTimeSeconds() - Burst.Start >= DropFlightSeconds then return false end
+        self.DropFlight = { PC = PC, Rest = Rest, Burst = Burst, Elapsed = 0 }
+        PC:SetCoffinVisual(self, self.TickDropBurst)
+        return self:TickDropBurst(0)
+    end
+    return false
+end
+
 -- 复制属性可能分批到达。只刷新表现，客户端不改动服务器复制的世界坐标。
 --- 同步手持索引、尺寸和模型可见性。
 --- 执行端：双端可用
+local CollectSeconds = 0.55
+
+---服务端先退出公共拾取列表，只保留短暂的飞行表现。
+function BP_Treasure_Base:FlyToCollector(Key, Order)
+    if not UGCGameSystem.IsServer() then return end
+    local Delay = 0.1 + (Order - 1) * 0.12
+    local Appearance = {}
+    for K, V in pairs(self.TreasureAppearance) do Appearance[K] = V end
+    Appearance.Burst = nil
+    Appearance.Collect = { Key = Key, Start = UGCGameSystem.GetGameState():GetServerWorldTimeSeconds() + Delay }
+    self.TreasureState = self.STATE_COLLECTING
+    self.TreasureAppearance = Appearance
+    self:RefreshPresentation()
+    self.CollectTimer = UGCTimerUtility.CreateLuaTimer(Delay + CollectSeconds + 0.25, function()
+        if not UE.IsValid(self) then return end
+        self.CollectTimer = nil
+        UGCActorComponentUtility.DestroyActor(self)
+    end, false)
+end
+
+---客户端逐帧追踪开棺玩家，途中移动也能落到人物身上。
+function BP_Treasure_Base:TickCollectFlight(DeltaTime)
+    if UGCGameSystem.IsServer() then return false end
+    local Flight = self.DropFlight
+    if not Flight or not Flight.Collect or not UE.IsValid(self.StaticMesh) then return false end
+    Flight.Elapsed = Flight.Elapsed + DeltaTime
+    if Flight.Elapsed < 0 then return true end
+    local T = math.min(1, Flight.Elapsed / CollectSeconds)
+    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(Flight.Collect.Key)
+    local Target = UE.IsValid(Pawn) and UGCActorComponentUtility.GetActorLocation(Pawn)
+    if Target then
+        local From = Flight.From
+        self.StaticMesh:K2_SetWorldLocation(Vector.New(From.X + (Target.X - From.X) * T,
+            From.Y + (Target.Y - From.Y) * T, From.Z + (Target.Z - From.Z) * T + 480 * T * (1 - T)), false, nil, true)
+    end
+    if T < 1 then return true end
+    self.DropFlight = nil
+    self:SetActorHiddenInGame(true)
+    return false
+end
+
+function BP_Treasure_Base:PlayCollectFlight()
+    if UGCGameSystem.IsServer() then return end
+    local Collect = self.TreasureAppearance and self.TreasureAppearance.Collect
+    if not Collect or self.LastCollectStart == Collect.Start or not UE.IsValid(self.StaticMesh) then return end
+    local PC = UGCGameSystem.GetLocalPlayerController()
+    local State = UGCGameSystem.GetGameState()
+    if not UE.IsValid(PC) or not UE.IsValid(State) then return end
+    self:StopDropBurst()
+    self.LastCollectStart = Collect.Start
+    self.DropFlight = { PC = PC, Collect = Collect, From = self.StaticMesh:K2_GetComponentLocation(),
+        Elapsed = State:GetServerWorldTimeSeconds() - Collect.Start }
+    PC:SetCoffinVisual(self, self.TickCollectFlight)
+end
+
 function BP_Treasure_Base:RefreshPresentation()
     if UE.IsValid(self.TreasureRegistry) then self.TreasureRegistry:UpdateHeldTreasure(self) end
     self:ApplyTreasureScale(self.TreasureScale)
     if not UGCGameSystem.IsServer() then self:RefreshAuthenticateResult() end
-    if not self:IsHeld() and not self:IsPlaced() then return end
+    if self.TreasureState == self.STATE_COLLECTING then
+        if not UGCGameSystem.IsServer() then self:PlayCollectFlight() end
+        return
+    end
+    if self:IsCoffinDrop() then
+        local Mesh = UE.IsValid(self.StaticMesh) and self.StaticMesh.StaticMesh
+        local Box = UE.IsValid(Mesh) and Mesh:GetBoundingBox()
+        if Box and Box.Min and Box.Max then
+            local Rest = Vector.New(-(Box.Min.X + Box.Max.X) / 2, -(Box.Min.Y + Box.Max.Y) / 2, -Box.Min.Z)
+            if UGCGameSystem.IsServer() or not self:PlayDropBurst(Rest) then
+                self.StaticMesh:K2_SetRelativeLocation(Rest, false, nil, true)
+            end
+        end
+    elseif not self:IsHeld() and not self:IsPlaced() then return end
     self:SetActorHiddenInGame(false)
     local Root = UGCActorComponentUtility.GetRootComponent(self)
     if Root and UGCObjectUtility.IsObjectValid(Root) then

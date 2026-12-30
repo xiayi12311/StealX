@@ -5,6 +5,7 @@
 ---@field Button_Incubate UButton
 ---@field Button_Mutate UButton
 ---@field Button_PutIn UButton
+---@field Button_CollectCoffin UButton
 ---@field Button_RecoverTrap UButton
 ---@field Button_SdfRope UButton
 ---@field Button_Steal UButton
@@ -47,11 +48,14 @@ function BPWidget_IteractionButtons:Construct()
 	local PutInText = UGCWidgetUtility.GetSubWidget(self, "TextBlock_5")
 	if UE.IsValid(PutInText) then PutInText:SetText("收入背包") end
 	self.Button_StowDumbbell.OnClicked:Add(self.OnStowDumbbell, self)
+	self.Button_CollectCoffin.OnClicked:Add(self.OnCollectCoffin, self)
 	self.Button_RecoverTrap.OnClicked:Add(self.OnRecoverTrap, self)
 	self.Button_Mutate.OnClicked:Add(self.OnMutate, self)
 	if self.Button_SdfRope then self.Button_SdfRope:SetVisibility(ESlateVisibility.Collapsed) end
 	self:RefreshState()
 	if UE.IsValid(PC) then
+		self.CoffinBatchChanged = PC:GetCoffinBatchChanged()
+		self.CoffinBatchChanged:Add(self.RefreshState, self)
 		self.TrapHoldChanged = PC:GetTrapHoldChanged()
 		self.TrapHoldChanged:Add(self.RefreshState, self)
 	end
@@ -76,6 +80,11 @@ function BPWidget_IteractionButtons:Destruct()
 		self.HeldBagTreasureChanged = nil
 	end
 	self.Button_StowDumbbell.OnClicked:Remove(self.OnStowDumbbell, self)
+	self.Button_CollectCoffin.OnClicked:Remove(self.OnCollectCoffin, self)
+	if self.CoffinBatchChanged then
+		self.CoffinBatchChanged:Remove(self.RefreshState, self)
+		self.CoffinBatchChanged = nil
+	end
 	self.Button_RecoverTrap.OnClicked:Remove(self.OnRecoverTrap, self)
 	self.Button_Mutate.OnClicked:Remove(self.OnMutate, self)
 	self:BindStrengthTrainingDelegate(nil)
@@ -112,6 +121,15 @@ end
 --- 按下偷取按钮开始长按。
 --- 执行端：仅客户端
 function BPWidget_IteractionButtons:Button_Steal_OnPressed()
+	if UGCGameSystem.IsServer() then return end
+	local State, Target = self:GetInteractionState()
+	if State == "CollectDrop" then
+		local PC = self:GetInteractionController()
+		if UE.IsValid(PC) and UE.IsValid(Target) then
+			UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_InteractCoffin", Target, false)
+		end
+		return
+	end
 	self:StartOriginalTreasureHold("Pick", "OriginalTreasurePickUp")
 end
 --- 松开偷取按钮结束长按。
@@ -137,7 +155,14 @@ end
 --- 请求完成鉴定。
 --- 执行端：仅客户端
 function BPWidget_IteractionButtons:Button_FinishAuthenticate_OnClicked()
+	if UGCGameSystem.IsServer() then return end
 	local controller = self:GetInteractionController()
+	local State, Target = self:GetInteractionState()
+	if State == "OpenCoffin" and UE.IsValid(controller) and UE.IsValid(Target) then
+		UnrealNetwork.CallUnrealRPC(controller, controller, "C2S_InteractCoffin", Target, true)
+		return
+	end
+	if State ~= "FinishHatch" then return end
 	local originalTreasureComponent = controller and controller.YXOriginalTreasureComponent
 	if UE.IsValid(originalTreasureComponent) then
 		originalTreasureComponent:StartHatchShowcase()
@@ -402,6 +427,14 @@ function BPWidget_IteractionButtons:BindStrengthTrainingDelegate(Delegate)
 end
 -- 按当前交互状态刷新显示与切换项
 --- 处理陷阱回收操作。
+function BPWidget_IteractionButtons:OnCollectCoffin()
+	if UGCGameSystem.IsServer() or not UE.IsValid(self) then return end
+	local PC = self:GetInteractionController()
+	if UE.IsValid(PC) and (self.CollectBatch or 0) > 0 and PC.CoffinCollectBatch == self.CollectBatch then
+		UnrealNetwork.CallUnrealRPC(PC, PC, "C2S_CollectCoffin", self.CollectBatch)
+	end
+end
+
 function BPWidget_IteractionButtons:OnRecoverTrap()
     if UGCGameSystem.IsServer() then return end
     local pc = self:GetInteractionController()
@@ -420,10 +453,20 @@ function BPWidget_IteractionButtons:RefreshState()
 	self:RefreshTakeBack()
 	local State, Target, Serial = self:GetInteractionState()
 	self.MutationTarget, self.MutationSerial = Target, Serial
+	if self.LastInteractionLabel ~= State then
+		local Pick = UGCWidgetUtility.GetSubWidget(self, "TextBlock_0")
+		local Finish = UGCWidgetUtility.GetSubWidget(self, "TextBlock_4")
+		if UE.IsValid(Pick) then Pick:SetText(State == "CollectDrop" and "拾取" or "偷取") end
+		if UE.IsValid(Finish) then Finish:SetText(State == "OpenCoffin" and "开启" or "完成鉴定") end
+		self.LastInteractionLabel = State
+	end
 	local bShowcase = State == "PutIn" or State == "ShowcasePending"
 	local TrainingMode, _, _, TrainingDelegate, BarMode = self:GetTrainingButtonMode()
 	local pc = self:GetInteractionController()
 	local traps = UE.IsValid(pc) and pc.YXTrapComponent
+	self.CollectBatch = UE.IsValid(pc) and pc.CoffinCollectBatch or 0
+	self.Button_CollectCoffin:SetVisibility(not bShowcase and self.CollectBatch > 0
+		and ESlateVisibility.Visible or ESlateVisibility.Collapsed)
 	local bCanRecover = not bShowcase and not BarMode and not TrainingMode and UE.IsValid(traps)
 		and UGCGameSystem.GetTimeSeconds(self) >= (self.TrapRequestAfter or 0)
 		and UE.IsValid(traps:NearestTrap())
@@ -460,7 +503,7 @@ function BPWidget_IteractionButtons:RefreshState()
 	elseif State == "PutIn" then
 		self.WidgetSwitcher_PickDrop:SetActiveWidgetIndex(4)
 		self.WidgetSwitcher_PickDrop:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
-	elseif State == "FinishHatch" then
+	elseif State == "FinishHatch" or State == "OpenCoffin" then
 		self.WidgetSwitcher_PickDrop:SetActiveWidgetIndex(3)
 		self.WidgetSwitcher_PickDrop:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
 	elseif State == "Incubate" then
@@ -469,7 +512,7 @@ function BPWidget_IteractionButtons:RefreshState()
 	elseif State == "Drop" then
 		self.WidgetSwitcher_PickDrop:SetActiveWidgetIndex(1)
 		self.WidgetSwitcher_PickDrop:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
-	elseif State == "Pick" then
+	elseif State == "Pick" or State == "CollectDrop" then
 		self.WidgetSwitcher_PickDrop:SetActiveWidgetIndex(0)
 		self.WidgetSwitcher_PickDrop:SetVisibility(ESlateVisibility.SelfHitTestInvisible)
 	else
@@ -487,7 +530,7 @@ function BPWidget_IteractionButtons:GetInteractionState()
 	if not UE.IsValid(originalTreasureComponent) then return "None" end
 	local State, Target, Serial = originalTreasureComponent:GetInteractionState()
 	if controller:IsTrapped() and (State == "Pick" or State == "Drop" or State == "Incubate"
-		or State == "TakeFromTable" or State == "Display") then
+		or State == "TakeFromTable" or State == "Display" or State == "CollectDrop" or State == "OpenCoffin") then
 		return "None"
 	end
 	return State, Target, Serial

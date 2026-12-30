@@ -72,7 +72,7 @@ end
 --- 刷新语义：生成成功后清掉本点位上一轮留下的原始宝物（详见 ClearSpawnedOriginalTreasures）
 --- 执行端：仅服务端
 ---@return BP_OriginalTreasure_Base_C|nil 生成的宝物，失败时返回 nil
-function BP_SpawnOriginalTreasureArea_Base:SpawnOriginalTreasureByAreaID()
+function BP_SpawnOriginalTreasureArea_Base:SpawnOriginalTreasureByAreaID(Coffin, bCoffinOnly)
     if not UGCGameSystem.IsServer() then
         return nil
     end
@@ -80,7 +80,7 @@ function BP_SpawnOriginalTreasureArea_Base:SpawnOriginalTreasureByAreaID()
     local AreaID = tonumber(self.AreaID) or 0
     local Index = GameData.GetTreasureIndex(self.TreasureTablePath)
     if not Index then return nil end
-    local Entry = GameData.PickTreasureEntry(Index.ByArea[AreaID])
+    local Entry = Coffin or GameData.PickTreasureEntry(Index.ByArea[AreaID])
     if not Entry then
         ugcprint("[BP_SpawnOriginalTreasureArea_Base] 无有效宝物或正刷新权重，AreaID=" .. tostring(AreaID))
         return nil
@@ -88,6 +88,10 @@ function BP_SpawnOriginalTreasureArea_Base:SpawnOriginalTreasureByAreaID()
     local TypeID, Row = Entry.TypeID, Entry.Row
 
     local OriginalTreasureClass = self:GetOriginalTreasureClass()
+    if Coffin then
+        OriginalTreasureClass = GameData.GetCoffinClass()
+        if not OriginalTreasureClass and not bCoffinOnly then return self:SpawnOriginalTreasureByAreaID() end
+    end
     if OriginalTreasureClass == nil then
         return nil
     end
@@ -102,6 +106,12 @@ function BP_SpawnOriginalTreasureArea_Base:SpawnOriginalTreasureByAreaID()
     local SpawnLoc = Vector.New(Loc.X, Loc.Y, Loc.Z + (tonumber(self.SpawnOffsetZ) or 0))
     local SpawnRot = Rot or Rotator.New(0, 0, 0)
     local OriginalTreasure = UGCActorComponentUtility.SpawnActor(self, OriginalTreasureClass, SpawnLoc, SpawnRot, Vector.New(1, 1, 1), nil)
+    if Coffin and (not UE.IsValid(OriginalTreasure) or not OriginalTreasure:InitOriginalTreasureType(TypeID)) then
+        if UE.IsValid(OriginalTreasure) then UGCActorComponentUtility.DestroyActor(OriginalTreasure) end
+        ugcprint("[BP_SpawnOriginalTreasureArea_Base] 棺材生成或初始化失败 CoffinID=" .. tostring(-TypeID))
+        if bCoffinOnly then return nil end
+        return self:SpawnOriginalTreasureByAreaID()
+    end
     if OriginalTreasure == nil then
         ugcprint("[BP_SpawnOriginalTreasureArea_Base] 生成原始宝物失败，AreaID=" .. tostring(self.AreaID))
         return nil
@@ -112,7 +122,7 @@ function BP_SpawnOriginalTreasureArea_Base:SpawnOriginalTreasureByAreaID()
     self.SpawnedOriginalTreasures = { OriginalTreasure }
 
     -- 原始宝物的 BeginPlay 早于这里，生成时 TypeID 还是 0，需要再初始化一次配置
-    OriginalTreasure:InitOriginalTreasureType(TypeID)
+    if not Coffin then OriginalTreasure:InitOriginalTreasureType(TypeID) end
 
     -- 记录出生信息（仅服务端，不需要同步）：放下时若在对应区域内，原始宝物会传回这个位置
     OriginalTreasure.OriginalTreasureSpawnArea = self

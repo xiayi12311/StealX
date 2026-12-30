@@ -274,18 +274,14 @@ end
 function QuickBarItem.TreasureView(Ref, TypeID, Hidden, bEnabled)
     if UGCGameSystem.IsServer() then return end
     local Index = GameData.GetTreasureIndex(GameData.TreasureTablePath)
-    local Config = Index and Index.ByType[TypeID]
-    local Icon
-    if Config then
-        local N = GameData.TreasureAppearanceIndex(Config, QuickBarItem.Kind(Ref) == "O", Hidden)
-        Icon = GameData.TreasureArrayItem(Config.Image, N)
-    end
-    return {Ref = Ref, Icon = Icon, bRemovable = true, bEnabled = bEnabled, Label = "宝物"}
+    local Config = GameData.GetCoffinConfig(TypeID) or (Index and Index.ByType[TypeID])
+    local Icon = GameData.GetBagIcon(TypeID, Config, QuickBarItem.Kind(Ref) == "O", Hidden)
+    return {Ref = Ref, Icon = Icon, bRemovable = true, bEnabled = bEnabled, Label = GameData.IsCoffin(TypeID) and "棺材" or "宝物"}
 end
 
 function QuickBarItem.ReadView(Text)
     if UGCGameSystem.IsServer() then return end
-    local Ref, TypeID, Hidden, Available = string.match(Text, "^([^:]+):(%d+):(%d+):(%d+)$")
+    local Ref, TypeID, Hidden, Available = string.match(Text, "^([^:]+):(%-?%d+):(%d+):(%d+)$")
     if Ref then return QuickBarItem.TreasureView(Ref, tonumber(TypeID), tonumber(Hidden), Available == "1") end
     local Row = QuickBarItem.Row(Text)
     return {Ref=Text, bRemovable=Row and not Row.bRequired and not QuickBarItem.LockedSlot(Text)}
