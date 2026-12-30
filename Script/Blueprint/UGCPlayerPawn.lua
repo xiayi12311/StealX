@@ -14,6 +14,7 @@ local UGCPlayerPawn = {
     RopeTerrainId = 0, -- 专服确认进入的体素，0 表示地表。
     RopeAnimState = 0, -- 0 脱离，1 悬停，2 升降，3 绳顶腾空上升（仅姿势）
 }
+local Entry = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
 local NewGuide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
@@ -24,7 +25,7 @@ local CarrySideSpeed = 360  -- 搬运动画左右横移的采样速度上限（�
 local CarryBackSpeed = 373  -- 搬运动画后退的采样速度上限（厘米/秒，填正值），代码自动取负方向。
 local CarryForwardSpeed = 480  -- 搬运动画前进的采样速度上限（厘米/秒），抱着宝物上跑步机时固定使用该值。
 local MutationStoneOffsetZ = -7  -- 手持变异石模型相对挂点的竖直偏移（厘米）。负值下移，正值上移。
-local OrientationCheckFrames = 10  -- 未上机时检查角色朝向及手持变异石状态的间隔（帧，正整数）。上机时仍每帧对齐。
+local OrientationCheckFrames = 10  -- 未上机时检查手持变异石状态的间隔（帧，正整数）。上机时仍每帧对齐。
 
 
 
@@ -85,9 +86,8 @@ end
 
 -- 本机停止连挥，专服独立拦截起手、命中和挥空补判。
 function UGCPlayerPawn:IsShovelSwingBlocked()
-    local rope = self.YXRopeClimbingComponent
     local training = self.YXDumbbellTrainingComponent
-    return self:IsActionRestricted() or (UE.IsValid(rope) and rope:IsUsingRope())
+    return self:IsActionRestricted()
         or (UE.IsValid(training) and training:BlocksShovelSwing())
 end
 
@@ -170,16 +170,12 @@ function UGCPlayerPawn:ReceiveShovelHit(attacker)
             UGCGameplayTaskSystem.PlayerPawn.HitBack.NewTask(pc, self, direction, shovelHitBack)
         end
     end
-    local rope = self.YXRopeClimbingComponent
-    if not UE.IsValid(rope) or not rope:InterruptClimbing(launch) then launch() end
+    launch()
     return true
 end
 
 function UGCPlayerPawn:ReceiveBeginPlay()
     UGCPlayerPawn.SuperClass.ReceiveBeginPlay(self)
-
-    -- 移动朝向模式：左摇杆定角色朝向，右摇杆只转镜头（全局生效，双端都要设）
-    self:InitMoveOrientationMode()
 
     -- 玩家对地表特殊体积常驻忽略，双端都要设。
     local gameState = UGCGameSystem.GetGameState()
@@ -209,6 +205,7 @@ end
 
 -- 转向镜头左侧或右侧，不转动镜头；第一人称保持原生跟随。
 function UGCPlayerPawn:UpdateRopeFacing(controller,turn,dt)
+    do return end
     if turn == 0 or self.bUseControllerRotationYaw then return end
     local rotation = UGCActorComponentUtility.GetActorRotation(self)
     local yaw = controller:GetControlRotation().Yaw + turn*90
@@ -223,62 +220,46 @@ function UGCPlayerPawn:UpdateRopeFacing(controller,turn,dt)
     end
 end
 
---- 按视角模式写移动朝向属性（唯一的属性写入点）
----@param IsFPP boolean 是否使用第一人称视角
-function UGCPlayerPawn:ApplyMoveOrientationMode(IsFPP)
-    self.MoveOrientAppliedFPP = IsFPP
-
+-- 跑步机临时接管朝向，下机后交回框架。
+function UGCPlayerPawn:EnsureMoveOrientationMode()
+    local Saved = self.PreMachineOrientation
+    if self.RunningMachineYaw < 0 and not Saved then return end
     local MoveComp = self:GetCharacterMovementComponent()
+    if not MoveComp then return end
 
-    local Running = self.RunningMachineYaw >= 0
-    if IsFPP and not Running then
-        -- 第一人称还原框架原生：角色 Yaw 严格跟控制器（镜头）
-        self.bUseControllerRotationYaw = true
-        self.bShouldDisableFaceRotation = false
-        self.bDisableFaceRotation = false
-        if MoveComp then
-            MoveComp.bOrientRotationToMovement = false
-            MoveComp.bUseControllerDesiredRotation = false
-        end
-        -- 八方向等速是第三人称的补偿，第一人称还原默认
-        self.bIsEightWayUniformSpeedEnabled = false
+    if self.RunningMachineYaw < 0 then
+        self.bUseControllerRotationYaw = Saved.ControllerYaw
+        self.bShouldDisableFaceRotation = Saved.ShouldDisableFace
+        self.bDisableFaceRotation = Saved.DisableFace
+        self.bIsEightWayUniformSpeedEnabled = Saved.UniformSpeed
+        MoveComp.bOrientRotationToMovement = Saved.OrientToMovement
+        MoveComp.bUseControllerDesiredRotation = Saved.ControllerDesired
+        self.PreMachineOrientation = nil
         return
     end
 
-    -- 第三人称或跑步机上：角色 Yaw 不跟镜头
+    if not Saved then
+        self.PreMachineOrientation = {
+            ControllerYaw = self.bUseControllerRotationYaw,
+            ShouldDisableFace = self.bShouldDisableFaceRotation,
+            DisableFace = self.bDisableFaceRotation,
+            UniformSpeed = self.bIsEightWayUniformSpeedEnabled,
+            OrientToMovement = MoveComp.bOrientRotationToMovement,
+            ControllerDesired = MoveComp.bUseControllerDesiredRotation,
+        }
+    end
+    local UniformSpeed = UGCPlayerPawnSystem.GetIsFPP(self) ~= true
+    if not self.bUseControllerRotationYaw and self.bShouldDisableFaceRotation
+        and self.bDisableFaceRotation and self.bIsEightWayUniformSpeedEnabled == UniformSpeed
+        and not MoveComp.bOrientRotationToMovement and not MoveComp.bUseControllerDesiredRotation then
+        return
+    end
     self.bUseControllerRotationYaw = false
-    -- 框架层每帧会把 Yaw 拉回控制器旋转，必须一并关掉
     self.bShouldDisableFaceRotation = true
     self.bDisableFaceRotation = true
-    if MoveComp then
-        MoveComp.bOrientRotationToMovement = not Running and not self.bRopeControlsFacing
-        MoveComp.bUseControllerDesiredRotation = false
-        MoveComp.RotationRate = { Pitch = 0, Yaw = UGCPlayerPawn.MoveOrientRotationRate, Roll = 0 }
-    end
-    -- 各方向等速，否则后退/斜跑比前进慢
-    self.bIsEightWayUniformSpeedEnabled = not IsFPP
-end
-
---- 初始化移动朝向。
-function UGCPlayerPawn:InitMoveOrientationMode()
-    self:ApplyMoveOrientationMode(UGCPlayerPawnSystem.GetIsFPP(self) == true)
-end
-
---- Pawn 池复用不走 BeginPlay、切换视角后属性会被重置，检测到偏离才重设
-function UGCPlayerPawn:EnsureMoveOrientationMode()
-    local IsFPP = UGCPlayerPawnSystem.GetIsFPP(self) == true
-    local MoveComp = self:GetCharacterMovementComponent()
-    local Running = self.RunningMachineYaw >= 0
-    local FollowCamera = IsFPP and not Running
-    if self.MoveOrientAppliedFPP == IsFPP
-        and self.bUseControllerRotationYaw == FollowCamera
-        and self.bShouldDisableFaceRotation == (not FollowCamera)
-        and self.bDisableFaceRotation == (not FollowCamera)
-        and self.bIsEightWayUniformSpeedEnabled == (not IsFPP)
-        and MoveComp and MoveComp.bOrientRotationToMovement == (not IsFPP and not Running and not self.bRopeControlsFacing) then
-        return
-    end
-    self:ApplyMoveOrientationMode(IsFPP)
+    self.bIsEightWayUniformSpeedEnabled = UniformSpeed
+    MoveComp.bOrientRotationToMovement = false
+    MoveComp.bUseControllerDesiredRotation = false
 end
 
 --- 服务端保留机器引用，只把水平朝向同步给客户端。
@@ -288,7 +269,7 @@ function UGCPlayerPawn:SetFacingMachine(Machine)
     if not UGCGameSystem.IsServer() then return end
     self.FacingMachine = Machine
     self.RunningMachineYaw = Machine and Machine:GetRunningYaw() or -1
-    self:InitMoveOrientationMode()
+    self:EnsureMoveOrientationMode()
     self:AlignToRunningMachine()
 end
 
@@ -313,9 +294,9 @@ function UGCPlayerPawn:AlignToRunningMachine()
 end
 
 -- 仅供本角色使用。所有地形共用蓝图开关，关闭时也要显式关闭引擎翻越，保留普通跳跃。
-function UGCPlayerPawn:UpdateNativeVault(controller,bUsingRope)
+function UGCPlayerPawn:UpdateNativeVault(controller)
     local training = self.YXDumbbellTrainingComponent
-    local bEnable = self.bEnableNativeVault == true and not bUsingRope
+    local bEnable = self.bEnableNativeVault == true
         and not (UE.IsValid(training) and training:IsTraining())
     if self.NativeVaultController == controller and self.bNativeVaultActive == bEnable
         and (bEnable or (not self.bVaultIsOpen and not self.bEnableAutoVaultWhenJumpBtnPressed)) then return end
@@ -345,7 +326,7 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
         self:EndShovelStagger()
     end
 
-    -- 跑步期间每帧校准，平时按配置的帧间隔检查池复用或视角切换。
+    -- 跑步期间每帧校准，平时只定期检查手持变异石。
     self.MoveOrientCheckTick = (self.MoveOrientCheckTick or 0) + 1
     if self.RunningMachineYaw >= 0 or self.MoveOrientCheckTick >= OrientationCheckFrames then
         self.MoveOrientCheckTick = 0
@@ -357,17 +338,14 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
                 self:StowMutationStone()
             end
         end
-        self:EnsureMoveOrientationMode()
-        self:AlignToRunningMachine()
+        if self.RunningMachineYaw >= 0 or self.PreMachineOrientation then
+            self:EnsureMoveOrientationMode()
+            self:AlignToRunningMachine()
+        end
     end
     local controller = UGCGameSystem.GetPlayerControllerByPlayerPawn(self)
-    local climbing = self.YXRopeClimbingComponent
-    local bUsingRope = false
-    if UE.IsValid(climbing) then
-        climbing:UpdateClimbing(DeltaTime,controller)
-        bUsingRope = climbing:IsUsingRope()
-    end
-    self:UpdateNativeVault(controller,bUsingRope)
+    if UGCGameSystem.IsServer() then Entry.TrackTerrainEntry(self,controller) end
+    self:UpdateNativeVault(controller)
     self:UpdateCarryAnim()
 end
 
@@ -429,7 +407,7 @@ function UGCPlayerPawn:RPC_RequestWorldGuideGoal(route, runId)
 end
 
 function UGCPlayerPawn:GetReplicatedProperties()
-    return "RopeTerrainId", "RopeAnimState", "RunningMachineYaw", "HeldTreasureCount", "RunningTrackID", "HeldMutationSerial"
+    return "RunningMachineYaw", "HeldTreasureCount", "RunningTrackID", "HeldMutationSerial"
 end
 
 -- 切换地形时不沿用上一段接近轨迹，落地前的高度仍由攀爬组件维护。
@@ -539,11 +517,12 @@ end
 --- 执行端：仅客户端
 function UGCPlayerPawn:OnRep_RunningMachineYaw()
     if UGCGameSystem.IsServer() then return end
-    self:InitMoveOrientationMode()
+    self:EnsureMoveOrientationMode()
     self:AlignToRunningMachine()
 end
 
 function UGCPlayerPawn:OnRep_RopeAnimState()
+    do return end
     if UGCGameSystem.IsServer() then return end
     if self.RopeClimbChanged then
         self.RopeClimbChanged:Broadcast(self.RopeAnimState)
@@ -551,6 +530,8 @@ function UGCPlayerPawn:OnRep_RopeAnimState()
 end
 
 function UGCPlayerPawn:SetRopeClimbing(bClimbing, Direction, bAirPose)
+    -- 返程绳停用：不进入爬绳动画和朝向锁定，旧代码保留。
+    do return end
     -- 悬停和升降都屏蔽移动自动转身，脱绳立即交回原来的朝向规则。
     if self.bRopeControlsFacing ~= bClimbing then
         -- 短暂上绳后即使已经松手，上绳前的挥击也不能恢复。
@@ -596,7 +577,7 @@ end
 --- 执行端：仅服务端
 function UGCPlayerPawn:CleanupOnDeath()
     if not UGCGameSystem.IsServer() then return end
-    self.RopeTerrainId = 0
+    self.TerrainEntrySample = nil
     self:StowMutationStone()
     self.NativeVaultController = nil
     if self.TrapHolder then self:EndTrapHold() end
@@ -609,8 +590,6 @@ end
 --- 初始化抱持动画。
 function UGCPlayerPawn:InitCarryAnim()
     if not UGCGameSystem.IsServer() then
-        self.RopeClimbChanged = UGCDelegateUtility.CreateLuaDelegate()
-        self.RopeClimbChanged:Add(self.ApplyCarryAnim, self)
         self:ApplyCarryAnim()
     end
     local Message = "YX.OriginalTreasure.HolderKeyChanged"

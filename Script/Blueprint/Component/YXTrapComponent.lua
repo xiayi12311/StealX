@@ -2,7 +2,8 @@
 local YXTrapComponent = {}
 
 local Query = UGCGameSystem.UGCRequire("Script.Common.Voxel.SdfTerrainQuery")
-local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
+-- 返程绳逻辑关闭，保留旧代码。
+-- local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 local ItemID, Capacity = 8310004, 3
 local TrapPath = "Asset/Blueprint/YXBlueprint/Trap/BP_Trap.BP_Trap_C"
 local TerrainPath = "Asset/Blueprint/Voxel/BP_SdfTerrain.BP_SdfTerrain_C"
@@ -23,9 +24,9 @@ function YXTrapComponent:BindAreaEvents()
     local game = UGCGameSystem.GetGameState()
     if not UE.IsValid(game) then return end
     self.Entered = game:GetVoxelPawnEnteredTrigger()
-    self.RopeEvents = Rope.GetEvents()
+    -- self.RopeEvents = Rope.GetEvents()
     self.Entered:Add(self.OnTerrainEntered,self)
-    self.RopeEvents:Add(self.OnRopeEvent,self)
+    -- self.RopeEvents:Add(self.OnRopeEvent,self)
     UGCGenericMessageSystem.ListenGlobalMessage(self,UGCGenericMessageSystem.Messages.UGC.PlayerPawn.PawnRespawn,
         self,function(first,key)
             if UE.IsValid(self) and not self.bClosing then self:OnSurfaceRestored(tonumber(key or first)) end
@@ -429,7 +430,7 @@ function YXTrapComponent:ReceiveEndPlay()
     self.bClosing = true
     if UGCGameSystem.IsServer() and self.Entered then
         self.Entered:Remove(self.OnTerrainEntered,self)
-        self.RopeEvents:Remove(self.OnRopeEvent,self)
+        -- self.RopeEvents:Remove(self.OnRopeEvent,self)
         UGCGenericMessageSystem.UnListenMessage(self,UGCGenericMessageSystem.Messages.UGC.PlayerPawn.PawnRespawn)
         self.Entered,self.RopeEvents = nil,nil
     end

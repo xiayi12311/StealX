@@ -2,7 +2,6 @@
 local BP_NewPlayerGuide = {}
 local Delegate = require("common.Delegate")
 local Guide = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.NewPlayerGuide")
-local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 local Markers = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.WorldGuideMarkers")
 local Monitor = UGCGameSystem.UGCRequire("Script.Common.WorldGuide.WorldGuideMonitor")
 local ArchiveKey = "NewPlayerGuideVersion"
@@ -11,6 +10,25 @@ local ArchiveKey = "NewPlayerGuideVersion"
 function BP_NewPlayerGuide.Same(a,b)
     return UE.IsValid(a) and UE.IsValid(b) and (a == b
         or UGCObjectUtility.GetObjectPathName(a) == UGCObjectUtility.GetObjectPathName(b))
+end
+
+function BP_NewPlayerGuide.PointInBox(point,box)
+    if not point or not UE.IsValid(box) then return false end
+    local ok,inside = pcall(function()
+        local transform = UGCActorComponentUtility.GetSceneComponentWorldTransform(box)
+        local extent = box:GetUnscaledBoxExtent()
+        if not transform or not extent then return false end
+        local p = KismetMathLibrary.InverseTransformLocation(transform,Vector.New(point.X,point.Y,point.Z))
+        return math.abs(p.X)<=extent.X and math.abs(p.Y)<=extent.Y and math.abs(p.Z)<=extent.Z
+    end)
+    return ok and inside == true
+end
+
+function BP_NewPlayerGuide.PointInBounds(point,actor)
+    local ok,center,extent = pcall(UGCActorComponentUtility.GetActorBounds,actor,true)
+    if not ok or not center or not extent then return false end
+    return math.abs(point.X-center.X)<=extent.X and math.abs(point.Y-center.Y)<=extent.Y
+        and math.abs(point.Z-center.Z)<=extent.Z
 end
 
 function BP_NewPlayerGuide:ReceiveBeginPlay()
@@ -62,8 +80,8 @@ function BP_NewPlayerGuide:Listen(bEnable)
         self.Events = Delegate.New()
         self.Events:Add(self.OnGuideEvent,self)
         game.NewPlayerGuideEvents = self.Events
-        self.RopeEvents = Rope.GetEvents()
-        self.RopeEvents:Add(self.OnGuideEvent,self)
+        self.TombExited = game:GetTombExited()
+        if self.TombExited then self.TombExited:Add(self.OnTombExited,self) end
         self.Entered = game:GetVoxelPawnEnteredTrigger()
         self.Entered:Add(self.OnTerrainEntered,self)
         local events = self.Events
@@ -75,8 +93,8 @@ function BP_NewPlayerGuide:Listen(bEnable)
     elseif not bEnable and self.Events then
         UGCGenericMessageSystem.UnListenMessage(self,UGCGenericMessageSystem.Messages.UGC.PlayerPawn.PawnRespawn)
         for _,s in pairs(self.Players) do self:ClearRespawnRetry(s) end
-        self.RopeEvents:Remove(self.OnGuideEvent,self)
-        self.RopeEvents = nil
+        if self.TombExited then self.TombExited:Remove(self.OnTombExited,self) end
+        self.TombExited = nil
         self.Entered:Remove(self.OnTerrainEntered,self)
         self.Events:Remove(self.OnGuideEvent,self)
         if UE.IsValid(game) and game.NewPlayerGuideEvents == self.Events then game.NewPlayerGuideEvents = nil end
@@ -205,19 +223,19 @@ function BP_NewPlayerGuide:RegisterPlayer(ps,bArchiveTimeout)
 end
 
 -- 阶段、目标或复活信息变化时才重发快照。复活序号也覆盖 Pawn 复用且目标未变的情况。
-function BP_NewPlayerGuide:Publish(s,goal,ropeRadius)
+function BP_NewPlayerGuide:Publish(s,goal)
     if not UGCGameSystem.IsServer() then return end
     local old = s.ctrl.NewPlayerGuideState
     local pawn = UE.IsValid(s.respawnPawn) and s.respawnPawn or nil
     local x,y,z
     if goal then x,y,z = goal.X,goal.Y,goal.Z end
     if type(old) == "table" and old.step == s.step and old.x == x and old.y == y
-        and old.z == z and old.ropeRadius == ropeRadius and old.respawnRevision == s.respawnRevision
+        and old.z == z and old.respawnRevision == s.respawnRevision
         and old.pawn == pawn then return end
-    s.ctrl.NewPlayerGuideState = {step=s.step,x=x,y=y,z=z,ropeRadius=ropeRadius,respawnRevision=s.respawnRevision,pawn=pawn}
+    s.ctrl.NewPlayerGuideState = {step=s.step,x=x,y=y,z=z,respawnRevision=s.respawnRevision,pawn=pawn}
     if self.bLogTutorial then
-        ugcprint(string.format("[NewPlayerGuide] player=%s step=%d target=%s rope=%s",
-            tostring(s.key),s.step,goal and string.format("%.0f,%.0f,%.0f",x,y,z) or "none",tostring(s.serial)))
+        ugcprint(string.format("[NewPlayerGuide] player=%s step=%d target=%s",
+            tostring(s.key),s.step,goal and string.format("%.0f,%.0f,%.0f",x,y,z) or "none"))
     end
 end
 
@@ -247,30 +265,23 @@ function BP_NewPlayerGuide:FindTreasure(pawn,excluded)
     return best
 end
 
-function BP_NewPlayerGuide:ReturnPoint(s,pawn)
+-- 返程路线终点节点放在目标墓门处，同时作为引导目标和是否对应门的匹配依据。
+function BP_NewPlayerGuide:ReturnPoint()
     if not UGCGameSystem.IsServer() then return end
-    -- 返程路线的终点节点标记洞底所在层。世界坐标在目标改变时读一次。
-    local floor = self.ReturnRoute:WorldGuideNode(self.ReturnRoute.GoalNode)
-    if not floor then return end
-    local rope = s.serial and Rope.GetBySerial(s.serial)
-    if UE.IsValid(rope) and Rope.BelongsToTerrain(rope,self.TargetTerrain) then
-        return Rope.GetGuideLocation(rope,floor.Z)
+    if not self.ReturnRoute.GoalNode then return end
+    return self.ReturnRoute:WorldGuideNode(self.ReturnRoute.GoalNode)
+end
+
+-- 门有 InnerBox/OuterBox 时按盒范围匹配，否则退回整体包围盒。
+function BP_NewPlayerGuide:MatchesTombDoor(door)
+    if not UGCGameSystem.IsServer() or not UE.IsValid(door) then return false end
+    local point = self:ReturnPoint()
+    if not point then return false end
+    local inner,outer = door.InnerBox,door.OuterBox
+    if UE.IsValid(inner) or UE.IsValid(outer) then
+        return BP_NewPlayerGuide.PointInBox(point,inner) or BP_NewPlayerGuide.PointInBox(point,outer)
     end
-    s.serial = nil
-    local origin = pawn:K2_GetActorLocation()
-    local best,dist,radius
-    for serial,actor in Rope.ActiveRopes() do
-        if UE.IsValid(actor) and Rope.BelongsToTerrain(actor,self.TargetTerrain) then
-            local p,interactionRadius = Rope.GetGuideLocation(actor,floor.Z)
-            if p then
-                local d = (p.X-origin.X)^2+(p.Y-origin.Y)^2
-                if not dist or d<dist then
-                    best,dist,s.serial,radius = p,d,serial,interactionRadius
-                end
-            end
-        end
-    end
-    return best,radius
+    return BP_NewPlayerGuide.PointInBounds(point,door)
 end
 
 -- 0 出生入口，1 寻宝，2 持宝返回，3 完成。掉落保留返程轮次，重拾时继续。
@@ -291,14 +302,14 @@ function BP_NewPlayerGuide:RefreshPlayer(s,excluded)
             s.step = 2
         end
     end
-    local goal,ropeRadius
+    local goal
     if s.step == 1 then
         goal = self:FindTreasure(pawn,excluded)
     elseif s.step == 2 and bHeld then
         s.backRun = s.backRun or self.ReturnRoute:GetWorldGuideRunId(pawn)
-        goal,ropeRadius = self:ReturnPoint(s,pawn)
+        goal = self:ReturnPoint()
     end
-    self:Publish(s,goal,ropeRadius)
+    self:Publish(s,goal)
 end
 
 function BP_NewPlayerGuide:OnTerrainEntered(key,pawn,terrain)
@@ -310,11 +321,12 @@ function BP_NewPlayerGuide:OnTerrainEntered(key,pawn,terrain)
     self:RefreshPlayer(s)
 end
 
-function BP_NewPlayerGuide:Finish(s,rope)
+-- 持宝从返程路线目标节点对应的墓门离开时完成引导并写入存档。
+function BP_NewPlayerGuide:Finish(s,door)
     if not UGCGameSystem.IsServer() then return end
-    if not s or s.step ~= 2 or not s.backRun or not UE.IsValid(s.ctrl) or not UE.IsValid(s.ps) or not UE.IsValid(rope)
-        or not UE.IsValid(s.originalTreasure) or not s.originalTreasure:IsHeldByKey(s.key) or not s.originalTreasure:IsHeld()
-        or not Rope.BelongsToTerrain(rope,self.TargetTerrain) then return end
+    if not s or s.step ~= 2 or not s.backRun or not UE.IsValid(s.ctrl) or not UE.IsValid(s.ps)
+        or not self:MatchesTombDoor(door)
+        or not UE.IsValid(s.originalTreasure) or not s.originalTreasure:IsHeldByKey(s.key) or not s.originalTreasure:IsHeld() then return end
     local pawn = UGCGameSystem.GetPlayerPawnByPlayerController(s.ctrl)
     if not self.ReturnRoute:CompleteWorldGuide(pawn,s.backRun) then return end
     s.step = 3
@@ -330,32 +342,28 @@ function BP_NewPlayerGuide:Finish(s,rope)
     self:ForgetPlayer(ps)
 end
 
+function BP_NewPlayerGuide:OnTombExited(key,pawn,door)
+    if not UGCGameSystem.IsServer() then return end
+    key = tonumber(key)
+    local s = key and self.Players[key]
+    if not s or s.step ~= 2 or not UE.IsValid(s.ctrl) then return end
+    if not UE.IsValid(pawn) or UGCGameSystem.GetPlayerPawnByPlayerController(s.ctrl) ~= pawn then return end
+    self:Finish(s,door)
+end
+
 function BP_NewPlayerGuide:OnGuideEvent(kind,actor,key)
     if not UGCGameSystem.IsServer() then return end
+    if kind ~= "originalTreasure" and kind ~= "lost" then return end
     local s = type(key) == "number" and self.Players[key]
-    if kind == "returned" then
-        self:Finish(s,actor)
-    elseif kind == "rope" or kind == "removed" then
-        if kind == "rope" and (not UE.IsValid(actor) or not Rope.BelongsToTerrain(actor,self.TargetTerrain)) then return end
-        local serial = kind == "removed" and key or Rope.GetSerial(actor)
-        if not serial then return end
-        if kind == "removed" then s = nil end
-        if kind == "rope" and s and not s.serial then s.serial = serial end
-        for _,other in pairs(self.Players) do
-            if kind == "removed" and other.serial == serial then other.serial = nil end
-            if other.step == 2 and other.originalTreasure and (not other.serial or other == s) then self:RefreshPlayer(other) end
-        end
-    elseif kind == "originalTreasure" or kind == "lost" then
-        -- EndPlay 时宝物可能已失效，销毁通知单独传入生成点。
-        local spawn = kind == "lost" and key or (UE.IsValid(actor) and actor.OriginalTreasureSpawnArea)
-        if not self:MatchesSpawn(spawn) then return end
-        if kind == "originalTreasure" and s and actor:IsHeldByKey(key) then s.originalTreasure = actor end
-        -- 同一个生成点可能有多名新手在找。被拿走或刷新时同步撤下旧目标。
-        for _,other in pairs(self.Players) do
-            if other.step == 1 or other.originalTreasure == actor or other == s then
-                if kind == "lost" and other.originalTreasure == actor then other.originalTreasure = nil end
-                self:RefreshPlayer(other,kind == "lost" and actor or nil)
-            end
+    -- EndPlay 时宝物可能已失效，销毁通知单独传入生成点。
+    local spawn = kind == "lost" and key or (UE.IsValid(actor) and actor.OriginalTreasureSpawnArea)
+    if not self:MatchesSpawn(spawn) then return end
+    if kind == "originalTreasure" and s and actor:IsHeldByKey(key) then s.originalTreasure = actor end
+    -- 同一个生成点可能有多名新手在找。被拿走或刷新时同步撤下旧目标。
+    for _,other in pairs(self.Players) do
+        if other.step == 1 or other.originalTreasure == actor or other == s then
+            if kind == "lost" and other.originalTreasure == actor then other.originalTreasure = nil end
+            self:RefreshPlayer(other,kind == "lost" and actor or nil)
         end
     end
 end

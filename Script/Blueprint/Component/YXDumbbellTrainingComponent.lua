@@ -43,8 +43,9 @@ local IgnoreShift, BlendShift = 0.015, 0.11
 -- 仅供本模块使用。搬运、爬绳和现有训练都有自己的动画或移动状态。
 function YXDumbbellTrainingComponent.CanUse(Pawn)
     if not Pawn:IsAlive() or Pawn:NeedsCarryPose() then return false end
-    local climbing = Pawn.YXRopeClimbingComponent
-    if UE.IsValid(climbing) and climbing:IsUsingRope() then return false end
+    -- 返程绳逻辑关闭，保留旧代码。
+    -- local climbing = Pawn.YXRopeClimbingComponent
+    -- if UE.IsValid(climbing) and climbing:IsUsingRope() then return false end
     local State = UGCGameSystem.GetPlayerStateByPlayerPawn(Pawn)
     return UE.IsValid(State) and State.StrengthTrainingState ~= "active"
 end

@@ -12,12 +12,14 @@ local outlineThickness = 3
 local outlineWhite = {R=1,G=1,B=1,A=1}
 local outlineDistance = 2000
 local outlineRefreshInterval = 0.2
+-- 返程绳停用，保留旧代码但不执行初始化、客户端注册和描边。
 
 function BP_SdfReturnRope:GetReplicatedProperties()
-    return {"SdfRopeData","Lazy"}
+    return
 end
 
 function BP_SdfReturnRope:ReceiveBeginPlay()
+    do return end
     if UGCGameSystem.IsServer() then return end
     if self.SdfRopeData then self:OnRep_SdfRopeData() end
     -- 玩家会走动，描边按距离定时重判。
@@ -28,6 +30,7 @@ function BP_SdfReturnRope:ReceiveBeginPlay()
 end
 
 function BP_SdfReturnRope:InitializeSdfRope(serial, terrain, contact, variant, radius, top, minimum, length)
+    do return end
     if not UGCGameSystem.IsServer() then return end
     self.SdfRopeTerrain = terrain
     self.SdfRopeReturnPoint = contact
@@ -86,6 +89,7 @@ function BP_SdfReturnRope:ApplySdfRopeLength(length)
 end
 
 function BP_SdfReturnRope:OnRep_SdfRopeData()
+    do return end
     if UGCGameSystem.IsServer() then return end
     local data = self.SdfRopeData
     if not data or data == "" then return end
@@ -105,6 +109,7 @@ end
 
 -- 只在本局客户端按入洞盒编号登记。复制早于 GameState 就绪时由描边定时器补登。
 function BP_SdfReturnRope:UpdateClientRegistry(bAdd)
+    do return end
     if UGCGameSystem.IsServer() then return end
     local info = self.SdfRopeInfo
     if not info or not info.zone or info.zone <= 0 then return end
@@ -129,6 +134,7 @@ end
 
 -- 绳索对所有玩家可见，只描边本地玩家附近的。
 function BP_SdfReturnRope:RefreshSdfRopeOutline()
+    do return end
     if UGCGameSystem.IsServer() then return end
     local bShow = false
     if self.SdfRopeInfo then
@@ -147,6 +153,7 @@ function BP_SdfReturnRope:RefreshSdfRopeOutline()
 end
 
 function BP_SdfReturnRope:ReceiveEndPlay()
+    do return end
     if UGCGameSystem.IsServer() then
         Rope.Unregister(self)
     else

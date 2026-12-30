@@ -214,8 +214,9 @@ function BP_Trap:TryCapture(pawn)
     end
     if self.bReturnAfterHold ~= false then self.RefundAt = self.StageEnd end
     self.TriggerCapsule:SetCollisionEnabled(0)
-    local rope = pawn.YXRopeClimbingComponent
-    if UE.IsValid(rope) then rope:DetachForTrap() end
+    -- 返程绳逻辑关闭，保留旧代码。
+    -- local rope = pawn.YXRopeClimbingComponent
+    -- if UE.IsValid(rope) then rope:DetachForTrap() end
     pawn:BeginTrapHold(self,pc,destination)
     if UE.IsValid(bag) then bag:ForceDropOriginalTreasure(pawn,destination) end
     -- 延迟返还时由 ReceiveEndPlay 统一清账，期间仍占用放置者的一个名额。

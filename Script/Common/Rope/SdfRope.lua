@@ -5,6 +5,7 @@ local Rope = {}
 local legacyLengths = {200,400,500,600,700,800,900,1000}
 local voxelPath = "Asset/Blueprint/Voxel/"
 local ropeClassPath = voxelPath .. "BP_SdfReturnRope.BP_SdfReturnRope_C"
+-- 返程绳停用：生成、扫描与延迟检测入口保留旧代码但不执行，进洞盒登记与高速补判仍保留。
 
 -- 仅供本模块使用，类引用随当前 GameState 缓存。
 function Rope.GetRopeClass()
@@ -78,6 +79,7 @@ end
 
 -- 新触发点落在已有绳的触发盒内就复用，避免同一个洞里堆多根绳。
 function Rope.FindReusable(terrain,point,triggerTransform,triggerExtent)
+    do return nil end
     local game = UGCGameSystem.GetGameState()
     local active = UE.IsValid(game) and game.SdfActiveRopes
     if not active then return end
@@ -97,6 +99,7 @@ function Rope.FindReusable(terrain,point,triggerTransform,triggerExtent)
 end
 
 function Rope.Create(terrain, pawn, contact, triggerTransform, triggerExtent)
+    do return false,"rope_disabled" end
     if not UGCGameSystem.IsServer() then return false end
     local anchor,reason,waitAt = Query.FindBottomAnchor(terrain,contact)
     if not anchor then return false,reason or "no_anchor",nil,waitAt end
@@ -244,6 +247,7 @@ function Rope.DestroyAttached(terrain)
         game.SdfEntryZones[terrain.SdfEntryZone] = nil
     end
     terrain.SdfEntryZone,terrain.SdfRopeEntries = nil,nil
+    do return end
     local active = UE.IsValid(game) and game.SdfActiveRopes
     local matching = {}
     for _, rope in pairs(active or {}) do
@@ -413,6 +417,7 @@ end
 
 -- 门卫可能已追到外区，按绑定区域筛绳。回位时不传距离上限。
 function Rope.FindNearestInArea(pawn, area, maxDistance)
+    do return end
     if not UGCGameSystem.IsServer() then return end
     if not UE.IsValid(pawn) or not UE.IsValid(area) then return end
     if maxDistance and maxDistance <= 0 then return end
@@ -442,6 +447,7 @@ end
 
 -- 客户端只看当前进洞盒的绳索。远处只比距离平方，提前留出一个远扫周期的移动量。
 function Rope.GetReachable(pawn,excluded,bAirborne,groundZ,path,exited)
+    do return end
     if UGCGameSystem.IsServer() then return end
     local game = UGCGameSystem.GetGameState()
     local ropes = UE.IsValid(game) and game.SdfClientRopes and game.SdfClientRopes[pawn.RopeTerrainId]
@@ -589,11 +595,36 @@ function Rope.CheckEntryBoxes(pawn, prev, current)
         local contact = Rope.EntryContact(zone,prev,current)
         if contact then
             local terrain = zone.terrain
-            if UE.IsValid(terrain) and terrain.bEnableReturnRope then
+            -- 进洞高速补判脱离 bEnableReturnRope。
+            if UE.IsValid(terrain) then
                 terrain:HandleSdfEntry(pawn,terrain.RopeTriggerBox,false,nil,contact)
             end
         end
     end
+end
+
+function Rope.TrackTerrainEntry(pawn,pc)
+    if not UGCGameSystem.IsServer() then return end
+    local movement = pawn.STCharacterMovement
+    if not UE.IsValid(pc) or not UE.IsValid(movement) or pc:IsGameplayPawnDead(pawn)
+        or UGCGameSystem.GetPlayerPawnByPlayerController(pc) ~= pawn
+        or movement.bJustTeleported == true or movement.bJustTeleported == 1 then
+        pawn.TerrainEntrySample = nil
+        return
+    end
+    local grounded = movement:IsMovingOnGround()
+    local falling = not grounded and movement:IsFalling()
+    if not grounded and not falling then pawn.TerrainEntrySample = nil return end
+    local current = pawn:K2_GetActorLocation()
+    local prev = pawn.TerrainEntrySample
+    if prev and prev.pc == pc then
+        if (falling or prev.falling) and prev.Z > current.Z then Rope.CheckEntryBoxes(pawn,prev,current) end
+    elseif falling and pawn:GetVelocity().Z < -1 then
+        Rope.CheckEntryBoxes(pawn,current,current)
+    end
+    prev = prev or {}
+    prev.X,prev.Y,prev.Z,prev.falling,prev.pc = current.X,current.Y,current.Z,falling,pc
+    pawn.TerrainEntrySample = prev
 end
 
 -- 仅供本模块使用。区分原生事件与中心轨迹补判，碰撞等待期间不重复输出。
@@ -604,6 +635,7 @@ end
 
 -- 仅供本模块使用。等待期间其他玩家可能已生成绳索，每次尝试均先查复用。
 function Rope.TryEntry(terrain,entry)
+    do return end
     if not UGCGameSystem.IsServer() then return end
     local contact,transform,extent = entry.contact,entry.transform,entry.extent
     local actor = Rope.FindReusable(terrain,contact,transform,extent)
@@ -635,6 +667,7 @@ end
 
 -- 仅供本模块使用。等待原生点的碰撞时记下首次穿盒点，原生点失败后最多补试一次。
 function Rope.RetryAtCenter(terrain,entry,center)
+    do return end
     if not UGCGameSystem.IsServer() or entry.source ~= "overlap" or not center then return end
     if entry.waitAt then
         entry.centerContact = entry.centerContact or center
@@ -648,6 +681,17 @@ end
 -- 仅由服务端地形更新驱动。玩家穿过盒子后仍使用入洞点，碰撞未提交时不重复搜索底层。
 function Rope.UpdateEntries(terrain)
     if not UGCGameSystem.IsServer() then return end
+    -- 返程绳停用：只保留进洞去重记录的过期清理，旧生成与补试逻辑保留但不执行。
+    do
+        local entries = terrain.SdfRopeEntries
+        if not entries then return end
+        local now = UGCGameSystem.GetTimeSeconds(terrain)
+        for owner,entry in pairs(entries) do
+            if now >= entry.expires then entries[owner] = nil end
+        end
+        if not next(entries) then terrain.SdfRopeEntries = nil end
+        return
+    end
     local entries = terrain.SdfRopeEntries
     local now = UGCGameSystem.GetTimeSeconds(terrain)
     for owner,entry in pairs(entries) do
@@ -676,6 +720,7 @@ end
 
 -- 原生重叠按脚底穿过盒顶判定。中心轨迹已在专服验证，落地帧垂直速度可能已清零。
 function Rope.OnTerrainEntry(terrain,entry,box,bFromSweep,hit,fallback)
+    do return end
     if not UGCGameSystem.IsServer() then return end
     if entry.contact then
         if fallback then Rope.RetryAtCenter(terrain,entry,fallback) end

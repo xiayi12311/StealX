@@ -579,7 +579,7 @@ function YX_RPCComponent:GetAvailableServerRPCs()
     "C2S_DisplayTreasure",
     "C2S_TakeFromTable",
     "C2S_SetViewMode",
-    "C2S_RopeInput",
+    -- "C2S_RopeInput", -- 返程绳逻辑关闭，保留旧代码
     "C2S_StartRunning",
     "C2S_StopRunning",
     "C2S_RequestPhase"
@@ -587,6 +587,8 @@ end
 
 -- S2C：硬直期间的上绳请求被拒绝，旧角色的回执不能影响新角色。
 function YX_RPCComponent:RPC_RopeEntryRejected(Pawn, Serial, Request)
+    -- 返程绳逻辑关闭，保留旧代码。
+    do return end
     if UGCGameSystem.IsServer() then return end
     if not UE.IsValid(Pawn) or UGCGameSystem.GetLocalPlayerPawn() ~= Pawn then return end
     local Climbing = Pawn.YXRopeClimbingComponent
@@ -595,6 +597,8 @@ end
 
 -- C2S：上绳、更新升降方向与悬停转身、主动脱离。发送者始终在最后。
 function YX_RPCComponent:C2S_RopeInput(action, serial, attempt, input, turn, senderKey)
+    -- 返程绳逻辑关闭，保留旧代码。
+    do return end
     if not UGCGameSystem.IsServer() then return end
     local pc = self:GetSenderPC(senderKey)
     if UE.IsValid(pc) then pc:HandleRopeInput(action, serial, attempt, input, turn) end

@@ -59,6 +59,13 @@ function UGCGameState:GetVoxelPawnEnteredTrigger()
     return self.VoxelPawnEnteredTrigger
 end
 
+-- 专服本局的玩家离开墓门事件。墓门脚本在服务端广播玩家键、Pawn 与门 Actor。
+function UGCGameState:GetTombExited()
+    if not UGCGameSystem.IsServer() then return end
+    if not self.TombExited then self.TombExited = Delegate.New() end
+    return self.TombExited
+end
+
 function UGCGameState:GetReplicatedProperties()
     return "WorldGuideCompleted"
 end

@@ -66,14 +66,15 @@ function Guardian_Attack:DropPawnOriginalTreasure()
     if DropOrigin and UE.IsValid(Controller.YXOriginalTreasureComponent) then
         Controller.YXOriginalTreasureComponent:ForceDropOriginalTreasure(Target, DropOrigin, true)
     end
-    -- 下绳结束后再击飞，避免落地逻辑覆盖速度。
+    -- 返程绳逻辑关闭，命中后直接击飞。
     local function Launch()
         if UE.IsValid(Controller) and UE.IsValid(Target) and UGCGameSystem.GetPlayerPawnByPlayerController(Controller) == Target then
             UGCGameplayTaskSystem.PlayerPawn.HitBack.NewTask(Controller, Target, Direction, HitBack)
         end
     end
-    local Rope = Target.YXRopeClimbingComponent
-    if not UE.IsValid(Rope) or not Rope:InterruptClimbing(Launch) then Launch() end
+    -- local Rope = Target.YXRopeClimbingComponent
+    -- if not UE.IsValid(Rope) or not Rope:InterruptClimbing(Launch) then Launch() end
+    Launch()
 end
 
 return Guardian_Attack

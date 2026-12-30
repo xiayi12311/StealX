@@ -762,7 +762,14 @@ function UGCGameData.GetTreasureSalePrice(Config, bOriginal)
 end
 
 local CommerceProducts
+local CommerceObjects
+local CommerceIconPaths = {}
+local CommerceIcons = {}
+local ShopCatalogWithAll
+local TestProductID = 9000000
+local TestItemID = 1001
 UGCGameData.CommerceTablePath = "Asset/Data/Table/UGCShop.UGCShop"
+UGCGameData.CommerceObjectTablePath = "Asset/Data/Table/UGCObject.UGCObject"
 
 function UGCGameData.GetCommerceProducts()
     if CommerceProducts then return CommerceProducts end
@@ -782,14 +789,64 @@ function UGCGameData.GetCommerceProducts()
     return Products
 end
 
-UGCGameData.ShopPackCategories = { "Coin", "Speed", "Strength" }
+function UGCGameData.GetCommerceObjects()
+    if CommerceObjects then return CommerceObjects end
+    local Path = UGCGameData.CommerceObjectTablePath
+    local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(Path))
+    if not Rows then return nil end
+    local Objects = {}
+    for _, Row in pairs(Rows) do
+        local ID = tonumber(Row.ItemID)
+        if not ID or Objects[ID] then
+            ugcprint("[Commerce] Invalid ItemID " .. tostring(Row.ItemID))
+        else
+            Objects[ID] = Row
+        end
+    end
+    CommerceObjects = Objects
+    return Objects
+end
 
--- 现售行按 TabID 归类并校验对应凭证；旧凭证只保留 ItemID 兑换规则，不依赖现售行。
-local ShopTabs = {
-    Coin = { TabID = 1, ItemID = 1016 },
-    Speed = { TabID = 2, ItemID = 1017 },
-    Strength = { TabID = 3, ItemID = 1018 },
-}
+--- 读取商品凭证图标路径，按 ItemID 缓存结果。
+--- 执行端：双端可用
+function UGCGameData.GetCommerceIconPath(ItemID)
+    local ID = tonumber(ItemID)
+    if not ID then return nil end
+    local Cached = CommerceIconPaths[ID]
+    if Cached then return Cached end
+    local Objects = UGCGameData.GetCommerceObjects()
+    if not Objects then return nil end
+    local Row = Objects[ID]
+    local Icon = Row and Row.ItemSmallIcon
+    local Path
+    if Icon ~= nil then
+        local Ok, Raw = pcall(UGCObjectUtility.GetPathBySoftObjectPath, Icon)
+        if Ok then
+            Path = UGCGameData.TreasureAssetPath(Raw)
+        else
+            ugcprint("[Commerce] 商品图标路径解析失败 ItemID=" .. tostring(ID))
+        end
+    end
+    if Path then CommerceIconPaths[ID] = Path end
+    return Path
+end
+
+--- 加载商品凭证图标，按路径缓存有效资源。
+--- 执行端：双端可用
+function UGCGameData.LoadCommerceIcon(ItemID)
+    local Path = UGCGameData.GetCommerceIconPath(ItemID)
+    if not Path then return nil end
+    local Cached = CommerceIcons[Path]
+    if Cached and UE.IsValid(Cached) then return Cached end
+    local Asset = UGCObjectUtility.LoadObject(Path)
+    if not UGCObjectUtility.IsObjectValid(Asset) then
+        ugcprint("[Commerce] 商品图标加载失败 Path=" .. Path)
+        return nil
+    end
+    CommerceIcons[Path] = Asset
+    return Asset
+end
+
 -- Amount 是单份凭证面额（十进制字符串），旧 1002..1015 保持原档面额。
 local VoucherRules = {
     { ItemID = 1002, Category = "Coin", Amount = "24000" },
@@ -810,11 +867,7 @@ local VoucherRules = {
     { ItemID = 1017, Category = "Speed", Amount = "50000" },
     { ItemID = 1018, Category = "Strength", Amount = "400000" },
 }
-local ShopPackCache = {}
-
-local function IsPositiveInt(Value)
-    return type(Value) == "number" and Value > 0 and Value % 1 == 0
-end
+local VoucherRuleByItemID
 
 --- 返回全部凭证兑换规则（含旧凭证），按 ItemID 升序。
 --- 执行端：双端可用
@@ -823,41 +876,93 @@ function UGCGameData.GetShopVouchers()
     return VoucherRules
 end
 
---- 按类别返回 UGCShop 现售商品，按 SortPriority 再 ProductId 升序，映射无效的行直接过滤。
+--- 按凭证物品 ID 查找交付规则，未注册交付时返回 nil。
 --- 执行端：双端可用
----@param Category string 'Coin' | 'Speed' | 'Strength'
----@return table 元素为 { Row = 商品表行 }
-function UGCGameData.GetShopPacks(Category)
-    local Cached = ShopPackCache[Category]
-    if Cached then return Cached end
-    local Tab = ShopTabs[Category]
-    if not Tab then return {} end
+function UGCGameData.GetShopVoucher(ItemID)
+    if not VoucherRuleByItemID then
+        VoucherRuleByItemID = {}
+        for _, Rule in ipairs(VoucherRules) do
+            VoucherRuleByItemID[Rule.ItemID] = Rule
+        end
+    end
+    return VoucherRuleByItemID[tonumber(ItemID)]
+end
+
+local function IsShopProductVisible(Row)
+    if tonumber(Row.ProductId) == TestProductID or tonumber(Row.ItemID) == TestItemID then return false end
+    return Row.AvailableForSale == EAvailableForSale.PermanentSale
+        and Row.CurrencyType == ECurrencyType.OasisCoin
+        and Row.StoreId == EStoreId.InGame
+end
+
+local function CompareShopPacks(A, B)
+    local PA, PB = tonumber(A.Row.SortPriority) or 0, tonumber(B.Row.SortPriority) or 0
+    if PA ~= PB then return PA < PB end
+    return (tonumber(A.Row.ProductId) or 0) < (tonumber(B.Row.ProductId) or 0)
+end
+
+--- 整理全部在售分类与商品，与凭证白名单无关；有商品的分类按 TabID 升序。
+--- 执行端：双端可用
+function UGCGameData.GetShopCatalog()
+    if ShopCatalogWithAll and (#ShopCatalogWithAll == 0 or ShopCatalogWithAll[1].TabID == "All") then
+        return ShopCatalogWithAll
+    end
     local Products = UGCGameData.GetCommerceProducts()
     if not Products then return {} end
-    local Packs = {}
+    local Groups = {}
+    local AllPacks = {}
     for _, Row in pairs(Products) do
-        if Row.TabID == Tab.TabID and Row.ProductId ~= 9000000 and Row.ItemID ~= 1001 then
-            if Row.ItemID == Tab.ItemID and IsPositiveInt(Row.ItemNum) then
-                Packs[#Packs + 1] = { Row = Row }
+        if IsShopProductVisible(Row) then
+            local TabID = tonumber(Row.TabID)
+            if TabID and TabID % 1 == 0 then
+                local Packs = Groups[TabID]
+                if not Packs then
+                    Packs = {}
+                    Groups[TabID] = Packs
+                end
+                local Pack = { Row = Row }
+                Packs[#Packs + 1] = Pack
+                AllPacks[#AllPacks + 1] = Pack
             else
-                ugcprint("[Commerce] 商品映射无效 ProductId=" .. tostring(Row.ProductId))
+                ugcprint("[Commerce] 商品缺少有效 TabID ProductId=" .. tostring(Row.ProductId))
             end
         end
     end
-    table.sort(Packs, function(A, B)
-        local PA, PB = tonumber(A.Row.SortPriority) or 0, tonumber(B.Row.SortPriority) or 0
-        if PA ~= PB then return PA < PB end
-        return tonumber(A.Row.ProductId) < tonumber(B.Row.ProductId)
-    end)
-    ShopPackCache[Category] = Packs
-    return Packs
+    local TabIDs = {}
+    for TabID in pairs(Groups) do TabIDs[#TabIDs + 1] = TabID end
+    table.sort(TabIDs)
+    local Tabs = {}
+    local Names = StealXConfig.ShopTabs
+    if #AllPacks > 0 then
+        table.sort(AllPacks, CompareShopPacks)
+        Tabs[1] = { TabID = "All", Name = "全部", Packs = AllPacks }
+    end
+    for _, TabID in ipairs(TabIDs) do
+        local Packs = Groups[TabID]
+        table.sort(Packs, CompareShopPacks)
+        local Name = Names and Names[TabID]
+        if type(Name) ~= "string" or Name == "" then Name = "分类" .. tostring(TabID) end
+        Tabs[#Tabs + 1] = { TabID = TabID, Name = Name, Packs = Packs }
+    end
+    ShopCatalogWithAll = Tabs
+    return Tabs
+end
+
+--- 按 TabID 返回分类下的商品，按 SortPriority 再 ProductId 升序。
+--- 执行端：双端可用
+function UGCGameData.GetShopPacksByTab(TabID)
+    local ID = TabID == "All" and "All" or tonumber(TabID)
+    for _, Tab in ipairs(UGCGameData.GetShopCatalog()) do
+        if Tab.TabID == ID then return Tab.Packs end
+    end
+    return {}
 end
 
 function UGCGameData.GetCommerceTestProduct()
     if not UGCGameSystem.IsUGCPIE() then return nil end
     local Products = UGCGameData.GetCommerceProducts()
-    local Row = Products and Products[9000000]
-    if Row and Row.ItemID == 1001 then return Row end
+    local Row = Products and Products[TestProductID]
+    if Row and tonumber(Row.ItemID) == TestItemID then return Row end
 end
 
 return UGCGameData

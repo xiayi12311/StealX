@@ -178,8 +178,9 @@ function YX_DayNightComponent:SendPlayerHome(PC, NightStart, FallbackStart)
     local Target = UE.IsValid(NightStart) and UGCActorComponentUtility.GetActorLocation(NightStart)
         or self:GetHomeLocation(PC, FallbackStart)
     if Target ~= nil then
-        local Rope = Pawn.YXRopeClimbingComponent
-        if UE.IsValid(Rope) then Rope:DetachForTrap() end
+        -- 返程绳逻辑关闭，保留旧代码。
+        -- local Rope = Pawn.YXRopeClimbingComponent
+        -- if UE.IsValid(Rope) then Rope:DetachForTrap() end
         Pawn:EndTrapHold()
         Pawn:EndShovelStagger()
         UGCPlayerControllerSystem.TeleportTo(PC, Target.X, Target.Y, Target.Z)

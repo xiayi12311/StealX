@@ -3,6 +3,7 @@ local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
 local Landing = {}
 local floorGap = 2.4
+-- 返程绳停用，绳索落点与起跳入口保留旧代码但不执行；共享落点判定保留给非绳索逻辑。
 
 -- 落点允许比原始地表低多少，超过即视为洞底。
 Landing.LandingSurfaceTolerance = 100
@@ -36,6 +37,7 @@ end
 
 -- 传送后立即恢复水平速度，检查脚下支撑和前方一个身位的地面。
 function Landing.MakeFlatFilter(terrain,pawn,ropeLocation,forward)
+    do return end
     if not UGCGameSystem.IsServer() then return end
     local capsule, movement = pawn.CapsuleComponent, pawn.STCharacterMovement
     local radius, half = capsule:GetScaledCapsuleRadius(), capsule:GetScaledCapsuleHalfHeight()
@@ -86,6 +88,7 @@ end
 
 -- 不传策略时保留守卫的大厅方向和原有距离，不附加玩家的落点限制。
 function Landing.FindLanding(actor, pawn, preferredPosition, options)
+    do return nil,"rope_disabled" end
     if not UGCGameSystem.IsServer() then return nil,"server_only" end
     local ropeLocation = actor:K2_GetActorLocation()
     local direction = options and options.direction or Landing.LobbyDirection(ropeLocation)
@@ -96,6 +99,7 @@ end
 
 -- 仅供本模块使用。方向只影响候选顺序，所有候选（含兜底）共用同一套安全判定。
 function Landing.Search(terrain,pawn,preferredPosition,ropeLocation,direction,minDistance,acceptLanding)
+    do return nil,"rope_disabled" end
     if not UGCGameSystem.IsServer() then return nil,"server_only" end
     local cellSize = Query.GetCellSize(terrain)
     if not cellSize then
@@ -211,6 +215,7 @@ end
 
 -- 仅玩家返程使用。水平朝向沿用安全落点，按上绳时的移速选滞空时间，重力取角色实际值。
 function Landing.PlanJump(terrain,pawn,start,landing,speed)
+    do return end
     if not UGCGameSystem.IsServer() then return end
     local movement,capsule = pawn.STCharacterMovement,pawn.CapsuleComponent
     if not UE.IsValid(movement) or not UE.IsValid(capsule) then return nil,"no_movement" end
@@ -246,6 +251,7 @@ end
 
 -- 用实际着地位置验收，不把角色硬拉回预计落点，也不在洞底结算。
 function Landing.IsSurfaceArrival(terrain,pawn,location)
+    do return false end
     if not UGCGameSystem.IsServer() then return false end
     local box = UE.IsValid(terrain) and terrain.LandingSearchBox
     local capsule = pawn.CapsuleComponent

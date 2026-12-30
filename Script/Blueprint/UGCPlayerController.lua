@@ -13,7 +13,6 @@ local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local MutationHolsterGraceTime = 1  -- 取出变异石后等待武器收起的宽限时间（秒），避免切换期间误收回变异石。
 
 UGCPlayerController.QuickBarSnapshot = ""
-UGCPlayerController.PassageHint = {zone=0}
 UGCPlayerController.HeldOriginalTreasureSlot = 0
 -- 成品背包按页读取，快捷收回只需同步本人手持的这一格。
 UGCPlayerController.HeldBagTreasure = { Slot = 0 }
@@ -150,9 +149,6 @@ function UGCPlayerController:ReceiveBeginPlay()
         self.GuardianArrowState = 0
         self.bGuardianChaseWarning = self.bGuardianChaseWarning == true
     else
-        if self.InputActionTriggerEvent and EInputActionType then
-            self.InputActionTriggerEvent:Add(self.OnRopeAction,self)
-        end
         self.OnPlayerHitFireBtnDelegate:Add(self.BeginDigHold, self)
         self.OnReleaseFireBtn:Add(self.EndDigHold, self)
         GuardianArrow.Apply(self, self.GuardianArrowState)
@@ -210,13 +206,11 @@ function UGCPlayerController:ReceiveEndPlay()
         UGCGenericMessageSystem.UnListenMessage(self, UGCGenericMessageSystem.Messages.UGC.PlayerPawn.PawnRespawn)
         UGCGenericMessageSystem.UnListenMessage(self, UGCGenericMessageSystem.Messages.UGC.GamePart.GamePartLoadedForPlayer)
     end
-    local pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
-    local climbing = UE.IsValid(pawn) and pawn.YXRopeClimbingComponent
-    if UE.IsValid(climbing) then climbing:ResetClimbing(self) end
+    -- 返程绳逻辑关闭，保留旧代码。
+    -- local pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
+    -- local climbing = UE.IsValid(pawn) and pawn.YXRopeClimbingComponent
+    -- if UE.IsValid(climbing) then climbing:ResetClimbing(self) end
     if not UGCGameSystem.IsServer() then
-        if self.InputActionTriggerEvent and EInputActionType then
-            self.InputActionTriggerEvent:Remove(self.OnRopeAction,self)
-        end
         self.OnPlayerHitFireBtnDelegate:Remove(self.BeginDigHold, self)
         self.OnReleaseFireBtn:Remove(self.EndDigHold, self)
         self:EndDigHold()
@@ -233,23 +227,12 @@ function UGCPlayerController:ReceiveEndPlay()
     end
     self.GuardianArrowPawn, self.GuardianArrowAreas = nil, nil
     self.GuardianChasers, self.GuardianChaseWarningChanged = nil, nil
-    self.PassageHintChanged = nil
     UGCPlayerController.SuperClass.ReceiveEndPlay(self)
 end
 
 function UGCPlayerController:GetReplicatedProperties()
     return "GuardianArrowState", "bGuardianChaseWarning", "NewPlayerGuideState", "WorldGuidePrivateCompleted",
-        "OriginalTreasureBag", "HeldOriginalTreasureSlot", "HeldBagTreasure", "TreasureAtlas", "QuickBarSnapshot", "PassageHint"
-end
-
-function UGCPlayerController:GetPassageHintChanged()
-    if not self.PassageHintChanged then self.PassageHintChanged = Delegate.New() end
-    return self.PassageHintChanged
-end
-
-function UGCPlayerController:OnRep_PassageHint()
-    if UGCGameSystem.IsServer() then return end
-    self:GetPassageHintChanged():Broadcast()
+        "OriginalTreasureBag", "HeldOriginalTreasureSlot", "HeldBagTreasure", "TreasureAtlas", "QuickBarSnapshot"
 end
 
 function UGCPlayerController:GetQuickBarChanged()
@@ -1004,6 +987,8 @@ function UGCPlayerController:NextRopeAttempt()
 end
 
 function UGCPlayerController:OnRopeAction(action,bIsRelease)
+    -- 返程绳逻辑关闭，保留旧代码。
+    do return end
     if UGCGameSystem.IsServer() then return end
     if action ~= EInputActionType.InputAction_Jump or bIsRelease then return end
     local climbing = self:GetRopeComponent()
@@ -1012,6 +997,8 @@ end
 
 -- C2S 由 YX_RPCComponent 校验发送者，组件复核序号和空间条件。
 function UGCPlayerController:HandleRopeInput(action,serial,attempt,input,turn)
+    -- 返程绳逻辑关闭，保留旧代码。
+    do return end
     if not UGCGameSystem.IsServer() then return end
     local climbing = self:GetRopeComponent()
     if climbing then climbing:HandleRopeInput(action,serial,attempt,input,turn) end
@@ -1019,6 +1006,8 @@ end
 
 -- S2C 仅在调试环境向当前爬绳者显示所选通路，不复制格点数据。
 function UGCPlayerController:RPC_ShowPassage(points,size,radius,result)
+    -- 返程绳逻辑关闭，保留旧代码。
+    do return end
     if UGCGameSystem.IsServer() or UGCGameSystem.IsDebug() ~= true then return end
     if self ~= UGCGameSystem.GetLocalPlayerController() or type(points) ~= "string" then return end
     local color = UGCObjectUtility.NewStruct("LinearColor")
@@ -1035,6 +1024,8 @@ end
 
 -- S2C 开始通知只对专服发起攀爬时的 Pawn 生效。
 function UGCPlayerController:RPC_BeginSdfRopeRise(serial,attempt,targetZ,terrain,ropeX,ropeY,input,riseSpeed,pawn)
+    -- 返程绳逻辑关闭，保留旧代码。
+    do return end
     if UGCGameSystem.IsServer() then return end
     if self ~= UGCGameSystem.GetLocalPlayerController() or attempt <= (self.LastRopeAttempt or 0) then return end
     if not UE.IsValid(pawn) or UGCGameSystem.GetPlayerPawnByPlayerController(self) ~= pawn then return end
@@ -1046,6 +1037,8 @@ end
 
 -- S2C 起跳速度由专服计算，组件只接受当前角色尚未结束的爬绳轮次。
 function UGCPlayerController:RPC_BeginSdfRopeJump(attempt,vx,vy,vz)
+    -- 返程绳逻辑关闭，保留旧代码。
+    do return end
     if UGCGameSystem.IsServer() then return end
     if self ~= UGCGameSystem.GetLocalPlayerController() or self.LastRopeAttempt ~= attempt then return end
     local climbing = self:GetRopeComponent()
@@ -1054,6 +1047,8 @@ end
 
 -- S2C 仅当前轮次可开始脱困下落。
 function UGCPlayerController:RPC_BeginSdfRopeFall(terrain,attempt)
+    -- 返程绳逻辑关闭，保留旧代码。
+    do return end
     if UGCGameSystem.IsServer() then return end
     if self ~= UGCGameSystem.GetLocalPlayerController() then return end
     local climbing = self:GetRopeComponent()
@@ -1062,6 +1057,8 @@ end
 
 -- S2C 应用专服确认的世界位置并恢复移动。
 function UGCPlayerController:RPC_EndSdfRopeRise(attempt,x,y,z,bLanded)
+    -- 返程绳逻辑关闭，保留旧代码。
+    do return end
     if UGCGameSystem.IsServer() then return end
     if self ~= UGCGameSystem.GetLocalPlayerController() then return end
     -- 结束消息可能先到，即使还没有 Pawn 也要拒绝迟到的同轮开始消息。
@@ -1072,6 +1069,8 @@ end
 
 -- S2C 仅在完成返程的客户端播放音效。
 function UGCPlayerController:RPC_PlaySdfRopeReturnSound(soundPath)
+    -- 返程绳逻辑关闭，保留旧代码。
+    do return end
     if UGCGameSystem.IsServer() then return end
     local sound = UE.LoadObject(soundPath)
     if UE.IsValid(sound) then UGCSoundManagerSystem.PlaySound2D(sound) end
@@ -1602,6 +1601,8 @@ end
 
 -- GM：销毁绳索；带 AreaID 只清该区域盒内的绳，不带参数清全部
 function UGCPlayerController:GM_ClearRopes(AreaID)
+    -- 返程绳逻辑关闭，保留旧代码。
+    do return end
     if not UGCGameSystem.IsServer() then return end
 
     local FilterAreaID = tonumber(AreaID)
@@ -1805,8 +1806,8 @@ function UGCPlayerController:RegisterDefaultGMCommands()
             end
             local Machine = PC.YXRunningMachineComponent
             if UE.IsValid(Machine) and Machine.ActiveMachine then Machine:StopRunning("gm_command") end
-            local Climbing = Pawn.YXRopeClimbingComponent
-            if UE.IsValid(Climbing) then Climbing:ResetClimbing(PC) end
+            -- local Climbing = Pawn.YXRopeClimbingComponent
+            -- if UE.IsValid(Climbing) then Climbing:ResetClimbing(PC) end
             UGCPlayerControllerSystem.TeleportTo(PC, Pos.X, Pos.Y, Pos.Z)
         end),
         ["AddCoins"] = ServerCommand("AddCoins", function(PC, InData)
@@ -1902,14 +1903,14 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                 UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "DumpTreasureTable", InData)
             end
         end,
-        -- 绳索清场测试：ClearRopes [AreaID]，不带参数清全部
-        ["ClearRopes"] = function(self, InData)
-            if self:HasAuthority() then
-                self:GM_ClearRopes(InData and InData[1])
-            else
-                UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "ClearRopes", InData)
-            end
-        end,
+        -- 绳索清场测试：ClearRopes [AreaID]，不带参数清全部（返程绳逻辑关闭，保留旧代码）
+        -- ["ClearRopes"] = function(self, InData)
+        --     if self:HasAuthority() then
+        --         self:GM_ClearRopes(InData and InData[1])
+        --     else
+        --         UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "ClearRopes", InData)
+        --     end
+        -- end,
         -- 纯客户端表现：服务端不处理
         ["ShowTips"] = function(self, InData)
             if self:HasAuthority() then

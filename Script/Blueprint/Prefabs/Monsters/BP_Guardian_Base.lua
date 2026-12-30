@@ -31,7 +31,9 @@ BP_Guardian_Base.ropeDescendRetryCooldown = 10
 BP_Guardian_Base.RopeClimbDepth = 100
 -- 仅用于爬升终点，安全落点已包含胶囊站立高度。
 local ropeRiseExtraZ = 50
-local ropeScanInterval = 0.2
+local guardianUpdateInterval = 0.2
+local specialVolumeSideMargin = 20
+local specialVolumeTopMargin = 2
 local ropeExitInputSeconds = 1
 local pathIdle = EPathFollowingStatus and EPathFollowingStatus.Idle or 0
 local ropeAttackSlot = "Skill.Slot.Slot0"
@@ -145,7 +147,7 @@ function BP_Guardian_Base:UpdateChaseSpeed(Pawn)
                 local target = math.max(normal, sample.speed)
                 local limit = target + normal * (ratio - 1)
                 local speed = math.min(limit, math.max(0, target + gap / chaseCorrectionSeconds))
-                -- 按厘米每秒取整，避免浮点尾差反复触发绳速同步。
+                -- 按厘米每秒取整，避免浮点尾差反复切速。
                 ratio = math.floor(speed + 0.5) / normal
             end
         end
@@ -170,7 +172,6 @@ function BP_Guardian_Base:SetRecoveryLocation(Location)
     self.RecoveryLocation = Location
     if not Location then self.RecoveryTask = nil end
     self.bHomeWritten = false
-    self.bReturnHomeGiveUp = false
     self:WriteBlackboardHome()
     local Controller = self:GetController()
     if UE.IsValid(Controller) then Controller:StopMovement() end
@@ -200,25 +201,26 @@ function BP_Guardian_Base:SetGuardianTask(Task)
         if UE.IsValid(self.ActiveTask.Item) then return end
         self.CarryingTreasure = nil
     end
-    if not self.ActiveTask and not self:IsInBattleState() and not self.bReturnHomeFlag and not self.bReturningHome then
+    if not self.ActiveTask and not self:IsInBattleState() and not self.bReturnHomeFlag then
         self.WakeAt = KismetSystemLibrary.GetGameTimeInSeconds(self) + self.GuardianConfig.GuardianWakeDelay
     end
     self.ActiveTask = Task
-    if self.WakeAt or self.SdfRopeFall then return end
+    if self.WakeAt then return end
     local Item = Task.Item
     if Task.Recover then
         if self.RecoveryLocation and self.RecoveryTask == Task then return end
         self.GuardianPawn = nil
         self.RecoveryTask = Task
         self:ApplyGuardianSpeed(self.GuardianConfig.GuardianPickupSpeedRatio)
-        self:SetRecoveryLocation(Item:K2_GetActorLocation())
+        local Point = Item:K2_GetActorLocation()
+        if Item.GuardianPickupFloorZ then Point.Z = Item.GuardianPickupFloorZ end
+        self:SetRecoveryLocation(Point)
         if self:GetChaseTargetKey() > 0 then self:ClearChaseTarget() end
         return
     end
     local Pawn = UGCGameSystem.GetPlayerPawnByPlayerKey(Item.HolderKey)
     if not UE.IsValid(Pawn) then return end
     if self:GetChaseTargetKey() == Item.HolderKey and self:IsChaseTargetValid() then return end
-    if self.bReturningHome then self:AbortSdfReturnRope("new_original_treasure") end
     self:SetRecoveryLocation(nil)
     self.ChaseSample, self.bExtremeChase = nil, nil
     self:UpdateChaseSpeed(Pawn)
@@ -254,14 +256,11 @@ function BP_Guardian_Base:UpdateGuardianTask()
         self.GuardianArea:OnOriginalTreasureHoldCheck()
         return
     end
-    if self.SdfRopeFall then return end
     if UE.IsValid(self.GuardianPawn) then
-        local distance = self:UpdateChaseSpeed(self.GuardianPawn)
-        if self.RopeExitInputUntil then UpdateRopeExitInput(self, self.GuardianPawn, distance) end
+        self:UpdateChaseSpeed(self.GuardianPawn)
         return
     end
-    self.RopeExitInputUntil = nil
-    if not self.RecoveryLocation or self.SdfRopeRise or self.SdfReturnRope then return end
+    if not self.RecoveryLocation then return end
     local Item = self.ActiveTask.Item
     if not UE.IsValid(Item) or not self:IsAtHome(self.RecoveryLocation) then return end
     if self.CarryingTreasure then
@@ -289,7 +288,6 @@ function BP_Guardian_Base:ReceiveBeginPlay()
     self:RefreshSpecialVolumeIgnore()
     self.GuardianSpeedDelegate = UGCAttributeSystem.AddGameAttributeChangedDelegate(self, SpeedAttribute, function()
         self:RefreshGuardianAcceleration()
-        self:RefreshRopeSpeed()
     end)
     self:RefreshGuardianAcceleration()
 
@@ -299,19 +297,15 @@ function BP_Guardian_Base:ReceiveBeginPlay()
             self:SetGuardianSpeedScale(self.PendingGuardianSpeedScale)
             self.PendingGuardianSpeedScale = nil
         end
-        self.SdfRopeTimer, self.SdfRopeTimerDelegate = UGCGameSystem.SetTimer(self, function()
-            self:UpdateSdfRopeScan()
-        end, ropeScanInterval, true)
+        self.GuardianUpdateTimer, self.GuardianUpdateTimerDelegate = UGCGameSystem.SetTimer(self, function()
+            self:UpdateGuardianShared()
+        end, guardianUpdateInterval, true)
 
         self.HomeRotation = UGCActorComponentUtility.GetActorRotation(self)
         self.bHomeRecorded = false
         self.HomeRecordElapsed = 0
         self:TryRecordHome()
 
-    else
-        self.RopeClimbChanged = UGCDelegateUtility.CreateLuaDelegate()
-        self.RopeClimbChanged:Add(self.ApplyRopeClimbData, self)
-        self:ApplyRopeClimbData(self.RopeClimbData)
     end
 end
 
@@ -382,7 +376,7 @@ function BP_Guardian_Base:TryRecordHome()
     local movement = self.CharacterMovement
     local bFalling = UE.IsValid(movement) and movement:IsFalling()
     if bFalling and self.HomeRecordElapsed < BP_Guardian_Base.HomeRecordTimeout then
-        self.HomeRecordElapsed = self.HomeRecordElapsed + ropeScanInterval
+        self.HomeRecordElapsed = self.HomeRecordElapsed + guardianUpdateInterval
         return
     end
     self.HomeLocation = UGCActorComponentUtility.GetActorLocation(self)
@@ -400,32 +394,26 @@ function BP_Guardian_Base:IsAtHome(Destination)
     local location = self:K2_GetActorLocation()
     local radius = tonumber(BP_Guardian_Base.ReturnHomeRadius) or 50
     local dx, dy = location.X - Destination.X, location.Y - Destination.Y
-    if dx * dx + dy * dy > radius * radius then return false end
     local Z = location.Z
     if self.RecoveryLocation and Destination == self.RecoveryLocation and UE.IsValid(self.CapsuleComponent) then
-        -- 宝物目标在地面，门卫坐标位于胶囊中心。
+        -- 斜坡上导航可能停在目标旁，拾取和交还按胶囊边缘到目标的距离判定。
+        radius = radius + self.CapsuleComponent:GetScaledCapsuleRadius()
         Z = Z - self.CapsuleComponent:GetScaledCapsuleHalfHeight()
     end
+    if dx * dx + dy * dy > radius * radius then return false end
     return math.abs(Z - Destination.Z) <= BP_Guardian_Base.ReturnHomeHeightTolerance
 end
 
 
--- 仅服务端：按"无目标且偏离初始点"开关回位标志；上升中与有目标时让给绳索/追击分支。
+-- 仅服务端：回收宝物或丢失目标后由行为树导航回位。
 function BP_Guardian_Base:UpdateReturnHomeFlag()
     local Blackboard = self:GetBlackboard()
     if Blackboard == nil or self.HomeLocation == nil then
         return
     end
 
-    local bNeed = false
-    if self.RecoveryLocation or self.SdfReturnRope or self.SdfRopeFall then
-        bNeed = true -- 回位绳阶段仍算回位中，不能让「待机脱战」提前脱战
-    elseif not self.SdfRopeRise and not self.bReturnHomeGiveUp then
-        local Target = Blackboard:GetValueAsObject(BP_Guardian_Base.BlackboardTargetKey)
-        if not UGCObjectUtility.IsObjectValid(Target) then
-            bNeed = not self:IsAtHome()
-        end
-    end
+    local target = Blackboard:GetValueAsObject(BP_Guardian_Base.BlackboardTargetKey)
+    local bNeed = self.RecoveryLocation ~= nil or (not UGCObjectUtility.IsObjectValid(target) and not self:IsAtHome())
 
     -- 只在变化时写黑板
     if bNeed ~= self.bReturnHomeFlag then
@@ -443,11 +431,6 @@ function BP_Guardian_Base:SetChaseTarget(Pawn)
         return false
     end
 
-    -- 回位期间不接目标，回到初始点后才恢复追击。
-    if self.bReturningHome then
-        return false
-    end
-
     if Pawn == nil or not UGCObjectUtility.IsObjectValid(Pawn) then
         return false
     end
@@ -462,9 +445,7 @@ function BP_Guardian_Base:SetChaseTarget(Pawn)
         return false
     end
 
-    self.RopeExitInputUntil = nil
     Blackboard:SetValueAsObject(BP_Guardian_Base.BlackboardTargetKey, Pawn)
-    self.bReturnHomeGiveUp = false -- 重新追击后允许再次回位
 
     -- 目标统一用 PlayerKey 比较（Actor userdata 跨回调不可靠）
     local previousKey = self.ChaseTargetKey or 0
@@ -498,8 +479,6 @@ function BP_Guardian_Base:ClearChaseTarget()
 
     self:NotifyGuardianChaseTarget(self.ChaseTargetKey, false)
     self.ChaseSample, self.bExtremeChase = nil, nil
-    self.ApproachRope = nil
-    self.RopeExitInputUntil = nil
     self.ChaseTargetKey = 0
     GuardianLog("目标清空")
     if not self:IsSdfRopeDead() then
@@ -549,37 +528,32 @@ function BP_Guardian_Base:ReturnToSleepAtNight()
     if not UGCGameSystem.IsServer() then return end
     if self:IsSdfRopeDead() or not self.HomeLocation then return end
     self:CancelGuardianWork()
-    self:ClearSdfRopeRise()
-    self:AbortSdfReturnRope("night")
     local Controller = self:GetController()
     if UE.IsValid(Controller) then Controller:StopMovement() end
     if UE.IsValid(self.CharacterMovement) then self.CharacterMovement:StopMovementImmediately() end
-    self.bReturnHomeGiveUp = false
     self:ResetToHome()
     if self.HomeRotation then UGCActorComponentUtility.SetActorRotation(self, self.HomeRotation) end
     self:RefreshSpecialVolumeIgnore()
 end
 
--- 胶囊整体在体积薄板下方才算陷入，留 20 容差避免贴着底面被误判。
+-- 胶囊底低于体积顶面即算陷入；忽略期间贴近顶面才恢复，避免在斜坡板内恢复碰撞。
 function BP_Guardian_Base:IsBelowSpecialVolume()
     local game = UGCGameSystem.GetGameState()
-    if not UE.IsValid(game) then return false end
-    local bottomZ = game:GetSpecialBlockingVolumeBottomZ()
+    if not UE.IsValid(game) or not game:GetSpecialBlockingVolume() then return false end
+    local topZ = game.SpecialBlockingVolumeTopZ
     local capsule = self.CapsuleComponent
-    if not bottomZ or not UE.IsValid(capsule) then return false end
+    if not topZ or not UE.IsValid(capsule) then return false end
     local bottom = self:K2_GetActorLocation().Z - capsule:GetScaledCapsuleHalfHeight()
-    return bottom < bottomZ - 20
+    local margin = self.bSpecialVolumeIgnored and specialVolumeTopMargin or specialVolumeSideMargin
+    return bottom < topZ - margin
 end
 
--- 服务端按绳索状态、客户端按位置推导，只在变化时设置。
+-- 回墓只在坡顶放行，避免途中掉进盗洞。
 function BP_Guardian_Base:RefreshSpecialVolumeIgnore()
-    local bIgnore = self:IsBelowSpecialVolume()
-    if UGCGameSystem.IsServer() then
-        bIgnore = bIgnore or self.SdfRopeRise ~= nil or self.SdfRopeFall ~= nil
-    end
+    local game = UGCGameSystem.GetGameState()
+    local bIgnore = (self.TombRampCount or 0) > 0 or self:IsBelowSpecialVolume()
     if self.bSpecialVolumeIgnored == bIgnore then return end
     self.bSpecialVolumeIgnored = bIgnore
-    local game = UGCGameSystem.GetGameState()
     local bApplied = UE.IsValid(game) and game:SetPawnIgnoreSpecialVolume(self, bIgnore) or false
     ugcprint('[SpecialVolume] 门卫忽略=' .. tostring(bIgnore) .. ' 已应用=' .. tostring(bApplied))
 end
@@ -618,7 +592,7 @@ end
 
 -- 入夜时拾取和送回中的门卫也需重置。
 function BP_Guardian_Base:IsReturningHome()
-    return self.bReturningHome == true or self.RecoveryLocation ~= nil
+    return self.bReturnHomeFlag == true or self.RecoveryLocation ~= nil
 end
 
 -- 仅服务端：没有携带原始宝物的目标需要回位、且身在地表时，锁定最近的绳准备下落。
@@ -786,16 +760,20 @@ function BP_Guardian_Base:AbortSdfReturnRope(reason)
     RopeLog("回位中止 result=" .. tostring(reason))
 end
 
+-- 仅服务端：刷新特殊阻挡、出生点与回位黑板；地面导航沿用原扫描周期。
+function BP_Guardian_Base:UpdateGuardianShared()
+    if not UGCGameSystem.IsServer() then return end
+    self:RefreshSpecialVolumeIgnore()
+    self:TryRecordHome()
+    self:WriteBlackboardHome()
+    self:UpdateReturnHomeFlag()
+end
+
 -- 仅服务端：上升中校验绳索，其余时间按条件决定是否去爬绳。
 function BP_Guardian_Base:UpdateSdfRopeScan()
     if not UGCGameSystem.IsServer() then return end
     self.ApproachRope = nil
-    -- 黑板可能晚于 BeginPlay 就绪，补写直到成功一次
-    self:RefreshSpecialVolumeIgnore()
-    self:TryRecordHome()
-    self:UpdateReturningHome()
-    self:WriteBlackboardHome()
-    self:UpdateReturnHomeFlag()
+    self:UpdateGuardianShared()
     local rise = self.SdfRopeRise
     if rise then
         self:CheckSdfRopeRise(rise)
@@ -1104,19 +1082,13 @@ function BP_Guardian_Base:IsSdfRopeDead()
 end
 
 function BP_Guardian_Base:ReceiveEndPlay()
-    if self.RopeClimbChanged then
-        self.RopeClimbChanged:Remove(self.ApplyRopeClimbData, self)
-        self.RopeClimbChanged = nil
-    end
     if self.GuardianSpeedDelegate then
         UGCAttributeSystem.RemoveGameAttributeChangedDelegate(self, SpeedAttribute, self.GuardianSpeedDelegate)
         self.GuardianSpeedDelegate = nil
     end
     self:NotifyGuardianChaseTarget(self.ChaseTargetKey, false)
-    if self.SdfRopeTimer then UGCGameSystem.ClearTimer(self, self.SdfRopeTimer) end
-    self.SdfRopeTimer, self.SdfRopeTimerDelegate = nil, nil
-    self:ClearSdfRopeRise()
-    self:ClearSdfRopeFall()
+    if self.GuardianUpdateTimer then UGCGameSystem.ClearTimer(self, self.GuardianUpdateTimer) end
+    self.GuardianUpdateTimer, self.GuardianUpdateTimerDelegate = nil, nil
     local parent = BP_Guardian_Base.SuperClass
     if parent and parent.ReceiveEndPlay then parent.ReceiveEndPlay(self) end
 end
@@ -1211,18 +1183,7 @@ function BP_Guardian_Base:ReceiveTick(DeltaTime)
     local parent = BP_Guardian_Base.SuperClass
     if parent and parent.ReceiveTick then parent.ReceiveTick(self, DeltaTime) end
     if UGCGameSystem.IsServer() and self.ActiveTask then self:UpdateGuardianTask() end
-    if self.ApproachRope then self:TryEnterChaseRope() end
-    if self:CanTickSdfRopeClimb() then
-        self:UpdateSdfRopeRise()
-    end
-    if self:CanTickSdfRopeFall() then
-        self:UpdateSdfRopeFall()
-    end
     if not UGCGameSystem.IsServer() then self:RefreshSpecialVolumeIgnore() end
-end
-
-function BP_Guardian_Base:GetReplicatedProperties()
-    return "RopeClimbData"
 end
 
 -- ---受击前置事件

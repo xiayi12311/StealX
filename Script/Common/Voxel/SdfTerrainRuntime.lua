@@ -140,6 +140,7 @@ function Runtime.Create(actor)
         digFaces=bRenderMeshes and Runtime.GetDigFaces(actor, grid),
         materials={}, bRenderMeshes=bRenderMeshes, textureTile=textureTile, schedule=Runtime.CreateSchedule(actor),
         brushRadiusMultiplier=brushRadiusMultiplier}
+    --[[
     if bIsServer and actor.bEnablePassageCheck == true then
         local passage = Passage.Create(grid,scale.X,actor,function() return Runtime.TimingNow(actor) end)
         state.passage = passage
@@ -152,6 +153,7 @@ function Runtime.Create(actor)
             end
         end
     end
+    ]]
     if actor.bEnableSdfTiming ~= true or UGCGameSystem.IsDebug() ~= true then return state end
     state.timingOptions = {
         bHit=actor.bMonitorSdfHit ~= false,
@@ -737,12 +739,12 @@ function Runtime.AdvanceCracks(state)
 end
 
 function Runtime.SubmitRenderedSections(state, target, geometry, crackOps, initialWound)
-    if state.cracks and target.bDisableCollision and not target.bNeedsGrid then
+    if not geometry.bFixed and state.cracks and target.bDisableCollision and not target.bNeedsGrid then
         geometry.crackAttributes = {positions={}, uv={}, tangents={{},{},{}}}
     end
     local sections = {}
     local faces, indices = geometry.faces, geometry.indices
-    local health = state.bDrawWounds and not state.cracks and target.bDisableCollision and state.grid.vertexHealth
+    local health = not geometry.bFixed and state.bDrawWounds and not state.cracks and target.bDisableCollision and state.grid.vertexHealth
     local wounded = health and next(health) and {}
     for i = 1, #indices, 3 do
         local face = faces[indices[i] + 1]
@@ -759,7 +761,7 @@ function Runtime.SubmitRenderedSections(state, target, geometry, crackOps, initi
                 end
             end
         end
-        local dig = state.digFaces and state.digFaces[sectionIndex]
+        local dig = not geometry.bFixed and state.digFaces and state.digFaces[sectionIndex]
         if dig then
             -- 初始平面已在区域边界分段，切削后每片三角形都在一格内，重心即可判定归属。
             local points = geometry.vertices
@@ -796,7 +798,7 @@ function Runtime.SubmitRenderedSections(state, target, geometry, crackOps, initi
             active[face] = nil
         end
     end
-    if target.bDisableCollision and (state.cracks or target.crackGroups) then
+    if not geometry.bFixed and target.bDisableCollision and (state.cracks or target.crackGroups) then
         Runtime.QueueCracks(state, target, geometry, crackOps, initialWound)
     end
 end
@@ -880,14 +882,14 @@ function Runtime.Submit(state, chunk, geometry, crackOps)
         end
         state.targets[chunk.key] = target
     end
-    local display = state.digFaces and Surface.DigRegionGeometry(state.grid, chunk, geometry, state.digFaces) or geometry
+    local display = not geometry.bFixed and state.digFaces and Surface.DigRegionGeometry(state.grid, chunk, geometry, state.digFaces) or geometry
     if target.render then
         if state.bUnifiedCollision then
             Runtime.SubmitCollision(target, geometry)
         else
             Mesh.Submit(target, geometry, nil)
         end
-        if state.bDrawWounds then
+        if state.bDrawWounds and not geometry.bFixed then
             target.render.chunkKey = chunk.key
             target.render.geometry = display
             target.render.bNeedsGrid = not state.grid.edited[chunk.key]
@@ -936,7 +938,26 @@ function Runtime.FlushGeometry(state, profile)
     end
 end
 
+local function BuildExitExtension(state)
+    local tags = state.actor.Tags
+    if not tags then return end
+    for i = 1, tags:Num() do
+        local length, center, width, depth = tags:Get(i):match("^TombExitExtension:([^:]+):([^:]+):([^:]+):([^:]+)$")
+        length, center, width, depth = tonumber(length), tonumber(center), tonumber(width), tonumber(depth)
+        if Grid.IsFinite(length) and Grid.IsFinite(center) and Grid.IsFinite(width) and Grid.IsFinite(depth) then
+            local geometry = Surface.BuildExitExtension(state.grid, length, center, width, depth)
+            if geometry then
+                Runtime.Submit(state, {key="TombExit"}, geometry)
+                -- Keep physical collision, but never accept shovel hits on this fixed component.
+                state.collisionComponents[state.targets.TombExit.component] = nil
+                return
+            end
+        end
+    end
+end
+
 function Runtime.BuildInitial(state)
+    if state.nextInitial == 1 and not state.targets.TombExit then BuildExitExtension(state) end
     local last = math.min(#state.initial, state.nextInitial + chunksPerTick - 1)
     for i = state.nextInitial, last do
         local chunk = state.initial[i]

@@ -38,8 +38,7 @@
 --Edit Below--
 local YX_VisitorManager = {}
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
-
-local World = ESplineCoordinateSpace.World
+local Nav = UGCGameSystem.UGCRequire("Script.Common.YX_VisitorNavigation")
 
 -- 所有展台共用距离检测和动画队列，游客和对象池由各实例维护。
 -- 距离单位为厘米。加载与卸载阈值之间维持上一状态。
@@ -52,6 +51,22 @@ local UnloadDistance = 5000
 local ReducedInterval = 1 / 30
 local CheckInterval = 0.2
 local AnimationBatchCount = 4
+
+local NavStep = 30
+local NavMaxRise = 35
+local NavCapsuleRadius = 30
+local NavCapsuleHalfHeight = 85
+local NavGroundTopPad = 200
+local NavGroundBottomPad = 500
+local NavSampleBatch = 96
+local NavConnectivityBatch = 48
+local NavMaxCells = 25000
+local StationMinGap = 40
+local StationMaxGap = 180
+local StationRowSpacing = 55
+local StationMaxRow = 3
+local VisitorSpacing = 60
+local StationHeightTolerance = 10
 
 local Registrations = {}
 local DistanceTimer
@@ -113,12 +128,15 @@ local function UpdateVisitorDistance(Actor, Origin)
     local Distance = VectorHelper.GetDistance3D(Origin, Center)
     if Distance >= UnloadDistance then
         if Actor.VisitorMembers then Actor:UnloadVisitorMembers() end
-    elseif Actor.VisitorMembers or Distance <= LoadDistance then
-        Actor.WalkHz = Distance > MidDistance and FarWalkHz or (Distance > NearDistance and MidWalkHz or nil)
-        local Interval = Distance > MidDistance and ReducedInterval or nil
-        if not Actor.VisitorMembers or Actor.VisitorInterval ~= Interval then
-            Actor:ShowVisitorMembers(Interval)
-        end
+        return
+    end
+    local Ready = Actor.VisitorMembers or (Distance <= LoadDistance and Actor.PlayReady
+        and Actor.AppearanceChoices and UGCObjectUtility.IsObjectValid(Actor.Territory))
+    if not Ready then return end
+    Actor.WalkHz = Distance > MidDistance and FarWalkHz or (Distance > NearDistance and MidWalkHz or nil)
+    local Interval = Distance > MidDistance and ReducedInterval or nil
+    if not Actor.VisitorMembers or Actor.VisitorInterval ~= Interval then
+        Actor:ShowVisitorMembers(Interval)
     end
 end
 
@@ -210,85 +228,320 @@ local function NextSpawnTime(Now, Missing)
     return Now + Selected.Min + math.random() * (Selected.Max - Selected.Min)
 end
 
--- 只缓存固定的直线段，曲线和退化段沿用引擎求值。
-local function CacheSegments(Route)
-    if not UGCObjectUtility.IsObjectValid(Route) or Route:IsClosedLoop() then return end
-    local Segments = {}
-    for I = 1, Route:GetNumberOfSplinePoints() - 1 do
-        if Route:GetSplinePointType(I - 1) ~= ESplinePointType.Linear then return end
-        local Start = Route:GetDistanceAlongSplineAtSplinePoint(I - 1)
-        local Finish = Route:GetDistanceAlongSplineAtSplinePoint(I)
-        if Finish <= Start then return end
-        local A = Route:GetLocationAtSplinePoint(I - 1, World)
-        local B = Route:GetLocationAtSplinePoint(I, World)
-        local Yaw = Route:GetRotationAtDistanceAlongSpline((Start + Finish) * 0.5, World).Yaw
-        Segments[I] = {
-            Start = Start, Finish = Finish, X = A.X, Y = A.Y, Z = A.Z,
-            DX = B.X - A.X, DY = B.Y - A.Y, DZ = B.Z - A.Z,
-            Yaw = Yaw, Sin = math.sin(math.rad(Yaw)), Cos = math.cos(math.rad(Yaw)),
-        }
-    end
-    return Segments
+local function IsFiniteNumber(Value)
+    return type(Value) == "number" and Value == Value and Value ~= math.huge and Value ~= -math.huge
 end
 
-local function InitWalk(self, Entry)
-    if UGCGameSystem.IsServer() then return end
-    if not self.WalkPaths then
-        self.WalkPaths = {
-            Main = self.MainSpline, Left = self.LeftSpline, Right = self.RightSpline,
-            MainSegments = CacheSegments(self.MainSpline),
-            LeftSegments = CacheSegments(self.LeftSpline),
-            RightSegments = CacheSegments(self.RightSpline),
-        }
+local function Atan2(Y, X)
+    if math.atan2 then return math.atan2(Y, X) end
+    if X > 0 then return math.atan(Y / X) end
+    if X < 0 then return math.atan(Y / X) + (Y >= 0 and math.pi or -math.pi) end
+    if Y > 0 then return math.pi / 2 end
+    if Y < 0 then return -math.pi / 2 end
+    return 0
+end
+
+local function DistanceSquared2D(A, B)
+    local DX, DY = A.X - B.X, A.Y - B.Y
+    return DX * DX + DY * DY
+end
+
+local function BuildRouteFromPoints(Points)
+    local Segments, Total = {}, 0
+    for Index = 1, #Points - 1 do
+        local A, B = Points[Index], Points[Index + 1]
+        local DX, DY, DZ = B.X - A.X, B.Y - A.Y, B.Z - A.Z
+        local Length = math.sqrt(DX * DX + DY * DY + DZ * DZ)
+        if Length > 1e-4 then
+            local Yaw = math.deg(Atan2(DY, DX))
+            local Rad = math.rad(Yaw)
+            Segments[#Segments + 1] = {
+                Start = Total, Finish = Total + Length,
+                AX = A.X, AY = A.Y, AZ = A.Z, DX = DX, DY = DY, DZ = DZ,
+                Yaw = Yaw, Sin = math.sin(Rad), Cos = math.cos(Rad),
+            }
+            Total = Total + Length
+        end
     end
-    Entry.Paths = self.WalkPaths
-    if self.EntranceSeconds then
-        Entry.FadeInLength = Entry.Speed * self.EntranceSeconds
-        Entry.FadeOutLength = Entry.Speed * self.ExitSeconds
+    return { Segments = Segments, Length = Total }
+end
+
+local function CenterlineSample(Route, Distance)
+    local Segments = Route.Segments
+    local Count = #Segments
+    local Index, Seg = 1, Segments[1]
+    for I = 1, Count do
+        Seg, Index = Segments[I], I
+        if Distance <= Seg.Finish + 1e-6 then break end
+    end
+    local Length = Seg.Finish - Seg.Start
+    local T = Length > 0 and (Distance - Seg.Start) / Length or 0
+    if T < 0 then T = 0 elseif T > 1 then T = 1 end
+    local Pos = { X = Seg.AX + Seg.DX * T, Y = Seg.AY + Seg.DY * T, Z = Seg.AZ + Seg.DZ * T }
+    local TX, TY = Seg.Cos, Seg.Sin
+    if Distance <= Seg.Start + 1e-4 and Index > 1 then
+        local Prev = Segments[Index - 1]
+        TX, TY = Prev.Cos + TX, Prev.Sin + TY
+    elseif Distance >= Seg.Finish - 1e-4 and Index < Count then
+        local Next = Segments[Index + 1]
+        TX, TY = TX + Next.Cos, TY + Next.Sin
+    end
+    local Len = math.sqrt(TX * TX + TY * TY)
+    if Len > 1e-9 then TX, TY = TX / Len, TY / Len else TX, TY = Seg.Cos, Seg.Sin end
+    return Pos, TX, TY
+end
+
+-- 偏移路径逐段复核胶囊净空，任何一段不合格都退回中心线。
+local function BuildVisitorRoute(Path, Offset, MergeLength, Grid)
+    local Base = BuildRouteFromPoints(Path)
+    if not Offset or Offset == 0 or Base.Length <= 0 or not Grid then return Base end
+    local Ramp = math.min(tonumber(MergeLength) or 0, Base.Length * 0.5)
+    if Ramp <= 0 then return Base end
+    local Distances = {}
+    local function AddDistance(D)
+        if D > 0 and D < Base.Length then Distances[#Distances + 1] = D end
+    end
+    AddDistance(Ramp * 0.5)
+    AddDistance(Ramp)
+    AddDistance(Base.Length - Ramp)
+    AddDistance(Base.Length - Ramp * 0.5)
+    for I = 1, #Base.Segments do
+        local Seg = Base.Segments[I]
+        AddDistance(Seg.Start)
+        AddDistance(Seg.Finish)
+    end
+    table.sort(Distances)
+    local Unique = {}
+    for I = 1, #Distances do
+        if not Unique[#Unique] or Distances[I] - Unique[#Unique] > 1e-4 then
+            Unique[#Unique + 1] = Distances[I]
+        end
+    end
+    local Shifted = {}
+    local function AddShifted(D)
+        local Pos, TX, TY = CenterlineSample(Base, D)
+        local T = math.min(D, Base.Length - D) / Ramp
+        if T < 0 then T = 0 elseif T > 1 then T = 1 end
+        local Shift = Offset * T * T * (3 - 2 * T)
+        Shifted[#Shifted + 1] = { X = Pos.X - TY * Shift, Y = Pos.Y + TX * Shift, Z = Pos.Z }
+    end
+    AddShifted(0)
+    for I = 1, #Unique do AddShifted(Unique[I]) end
+    AddShifted(Base.Length)
+    for I = 2, #Shifted do
+        if not Grid:SegmentValid(Shifted[I - 1], Shifted[I]) then return Base end
+    end
+    return BuildRouteFromPoints(Shifted)
+end
+
+local function RouteTransformAt(Route, Entry, Distance)
+    local Segments = Route.Segments
+    local Count = #Segments
+    local Index = Entry.Segment or 1
+    if Index < 1 then Index = 1 elseif Index > Count then Index = Count end
+    while Index < Count and Distance >= Segments[Index].Finish do Index = Index + 1 end
+    while Index > 1 and Distance < Segments[Index].Start do Index = Index - 1 end
+    Entry.Segment = Index
+    local Seg = Segments[Index]
+    local T = (Distance - Seg.Start) / (Seg.Finish - Seg.Start)
+    if T < 0 then T = 0 elseif T > 1 then T = 1 end
+    local P = Entry.WalkLocation
+    P.X, P.Y, P.Z = Seg.AX + Seg.DX * T, Seg.AY + Seg.DY * T, Seg.AZ + Seg.DZ * T
+    local R = Entry.WalkFacing
+    R.Pitch, R.Roll, R.Yaw = 0, 0, Seg.Yaw - 90
+    return P, R
+end
+
+local function SetEntryPosition(Entry, Location)
+    local P = Entry.Position
+    P.X, P.Y, P.Z = Location.X, Location.Y, Location.Z
+end
+
+local function GetDisplayGeometry(Display)
+    if not UGCObjectUtility.IsObjectValid(Display) then return end
+    local Mesh = Display.GetDisplayMesh and Display:GetDisplayMesh()
+    if Mesh and UGCObjectUtility.IsObjectValid(Mesh) then
+        local Center, Extent = Mesh:GetBoundsOirgin(), Mesh:GetBoundsBoxExtent()
+        if Center and Extent and Extent.X and Extent.Y and Extent.X > 0 and Extent.Y > 0 then
+            local ExtentZ = Extent.Z or 0
+            return {
+                MinX = Center.X - Extent.X, MaxX = Center.X + Extent.X,
+                MinY = Center.Y - Extent.Y, MaxY = Center.Y + Extent.Y,
+                MinZ = Center.Z - ExtentZ, MaxZ = Center.Z + ExtentZ,
+                TargetX = Center.X, TargetY = Center.Y,
+            }
+        end
+    end
+    local Box = Display.Box
+    if Box and UGCObjectUtility.IsObjectValid(Box) then
+        local Center = Box.K2_GetComponentLocation and Box:K2_GetComponentLocation()
+            or UGCActorComponentUtility.GetActorLocation(Display)
+        local Extent = Box.GetScaledBoxExtent and Box:GetScaledBoxExtent() or nil
+        if Center and Extent then
+            return {
+                MinX = Center.X - Extent.X, MaxX = Center.X + Extent.X,
+                MinY = Center.Y - Extent.Y, MaxY = Center.Y + Extent.Y,
+                MinZ = Center.Z - Extent.Z, MaxZ = Center.Z + Extent.Z,
+                TargetX = Center.X, TargetY = Center.Y,
+            }
+        end
     end
 end
 
-local function RouteTransform(Route, Distance, Entry)
-    local Paths = Entry.Paths
-    local Segments
-    if Route == Paths.Main then Segments = Paths.MainSegments
-    elseif Route == Paths.Left then Segments = Paths.LeftSegments
-    elseif Route == Paths.Right then Segments = Paths.RightSegments end
-    if Segments and Distance >= 0 then
-        for I = 1, #Segments do
-            local S = Segments[I]
-            if Distance < S.Finish then
-                local T = (Distance - S.Start) / (S.Finish - S.Start)
-                local P = Entry.WalkLocation
-                P.X, P.Y, P.Z = S.X + T * S.DX, S.Y + T * S.DY, S.Z + T * S.DZ
-                return P, S, S.Sin, S.Cos
+local function GetGroundRange(self, Entrance, Exit, Displays)
+    local MinZ, MaxZ
+    local function AddZ(Z)
+        if not IsFiniteNumber(Z) then return end
+        if not MinZ or Z < MinZ then MinZ = Z end
+        if not MaxZ or Z > MaxZ then MaxZ = Z end
+    end
+    AddZ(Entrance.Z)
+    AddZ(Exit.Z)
+    for Index = 1, #Displays do
+        local Geom = GetDisplayGeometry(Displays[Index])
+        if Geom then
+            AddZ(Geom.MinZ)
+            AddZ(Geom.MaxZ)
+        end
+    end
+    local Territory = self.Territory
+    local Box = Territory and Territory.Box
+    if Box and UGCObjectUtility.IsObjectValid(Box) then
+        local Center = Box.K2_GetComponentLocation and Box:K2_GetComponentLocation()
+        local Extent = Box.GetScaledBoxExtent and Box:GetScaledBoxExtent()
+        if Center and Extent then
+            AddZ(Center.Z - Extent.Z)
+            AddZ(Center.Z + Extent.Z)
+        end
+    end
+    if not MinZ then return nil end
+    return MaxZ + NavGroundTopPad, MinZ - NavGroundBottomPad
+end
+
+local function GetIgnoredActors(self)
+    local Ignored = {}
+    local PawnClass = UGCObjectUtility.FindClass("Pawn")
+    if UGCObjectUtility.IsObjectValid(PawnClass) then
+        for _, Pawn in ipairs(UGCActorComponentUtility.GetAllActorsOfClass(self, PawnClass) or {}) do
+            if UGCObjectUtility.IsObjectValid(Pawn) then Ignored[#Ignored + 1] = Pawn end
+        end
+    else
+        local Pawn = UGCGameSystem.GetLocalPlayerPawn()
+        if UGCObjectUtility.IsObjectValid(Pawn) then Ignored[#Ignored + 1] = Pawn end
+    end
+    return Ignored
+end
+
+local function CaptureLayout(self)
+    local Territory = self.Territory
+    if not UGCObjectUtility.IsObjectValid(Territory) then return nil end
+    local Configured = Territory.GetConfiguredDisplayTables and Territory:GetConfiguredDisplayTables() or {}
+    local List = {}
+    for Index = 1, #Configured do List[Index] = Configured[Index] end
+    local Bounds = Territory.TerritoryBounds
+    if type(Bounds) ~= "table" and Territory.RefreshTerritoryBounds then
+        Bounds = Territory:RefreshTerritoryBounds()
+    end
+    if type(Bounds) ~= "table" then Bounds = nil end
+    return {
+        Level = Territory.Level or Territory.LayoutLevel,
+        List = List,
+        Bounds = Bounds and {
+            MinX = Bounds.MinX, MaxX = Bounds.MaxX, MinY = Bounds.MinY, MaxY = Bounds.MaxY,
+        } or nil,
+    }
+end
+
+local function SameLayout(A, B)
+    if not A or not B or A.Level ~= B.Level then return false end
+    if #A.List ~= #B.List then return false end
+    for Index = 1, #A.List do
+        if A.List[Index] ~= B.List[Index] then return false end
+    end
+    local AB, BB = A.Bounds, B.Bounds
+    if not AB or not BB then return AB == BB end
+    return AB.MinX == BB.MinX and AB.MaxX == BB.MaxX and AB.MinY == BB.MinY and AB.MaxY == BB.MaxY
+end
+
+-- 站位需不低于展台基座且安全半径内连续支撑，周边更高处视为展台几何。
+local function HasStationSupport(Grid, Ix, Iy, Z, Geom)
+    if IsFiniteNumber(Geom.MinZ) and Z < Geom.MinZ - NavMaxRise then return false end
+    local Step = Grid.step
+    local Reach = math.floor(VisitorSpacing / Step + 1e-6)
+    local Radius2 = VisitorSpacing * VisitorSpacing + 1e-6
+    for DY = -Reach, Reach do
+        for DX = -Reach, Reach do
+            local OX, OY = DX * Step, DY * Step
+            if OX * OX + OY * OY <= Radius2 then
+                local H = Grid:CellHeight(Ix + DX, Iy + DY)
+                if not H or H < Z - StationHeightTolerance then return false end
             end
         end
     end
-    local Rotation = Route:GetRotationAtDistanceAlongSpline(Distance, World)
-    local Yaw = math.rad(Rotation.Yaw)
-    return Route:GetLocationAtDistanceAlongSpline(Distance, World), Rotation, math.sin(Yaw), math.cos(Yaw)
+    return true
 end
 
--- 偏移按原样条方向计算，折返时只反转朝向，避免瞬间换到通道另一侧。
-local function OffsetRouteTransform(self, Route, Distance, Start, Finish, Entry, Returning)
-    local Location, Rotation, Sin, Cos = RouteTransform(Route, Distance, Entry)
-    local Offset = Entry.Offset
-    local Facing = VisitorFacing(Rotation, Returning, Entry.WalkFacing)
-    local FromStart, ToEnd = Distance - Start, Finish - Distance
-    local Ramp = math.min(self.MergeLength, (Finish - Start) * 0.5)
-    if Ramp <= 0 or Offset == 0 then return Location, Facing end
-    local T = math.min(1, math.max(0, math.min(FromStart, ToEnd) / Ramp))
-    local Shift = Offset * T * T * (3 - 2 * T)
-    local Shifted = Entry.WalkLocation
-    Shifted.X = Location.X - Sin * Shift
-    Shifted.Y = Location.Y + Cos * Shift
-    Shifted.Z = Location.Z
-    if T < 1 then
-        local Slope = Offset * 6 * T * (1 - T) / Ramp
-        Facing.Yaw = Facing.Yaw + math.deg(math.atan(Slope)) * (FromStart < ToEnd and 1 or -1)
+local function BuildStations(Grid, Displays)
+    local Cache = {}
+    local Range = StationMaxGap + NavStep
+    local MinGap2 = StationMinGap * StationMinGap - 1e-6
+    local MaxGap2 = StationMaxGap * StationMaxGap
+    for Index = 1, #Displays do
+        local Display = Displays[Index]
+        local Key = GameData.GetDisplayName(Display)
+        local Geom = GetDisplayGeometry(Display)
+        if Key and Geom then
+            local Candidates = {}
+            local MinIx = math.max(0, math.floor((Geom.MinX - Range - Grid.minX) / Grid.step))
+            local MaxIx = math.min(Grid.cols - 1, math.ceil((Geom.MaxX + Range - Grid.minX) / Grid.step))
+            local MinIy = math.max(0, math.floor((Geom.MinY - Range - Grid.minY) / Grid.step))
+            local MaxIy = math.min(Grid.rows - 1, math.ceil((Geom.MaxY + Range - Grid.minY) / Grid.step))
+            for Iy = MinIy, MaxIy do
+                for Ix = MinIx, MaxIx do
+                    if Grid:IsReachable(Ix, Iy) then
+                        local Point = Grid:NodePoint(Ix, Iy)
+                        if Point then
+                            local DX = 0
+                            if Point.X < Geom.MinX then DX = Geom.MinX - Point.X
+                            elseif Point.X > Geom.MaxX then DX = Point.X - Geom.MaxX end
+                            local DY = 0
+                            if Point.Y < Geom.MinY then DY = Geom.MinY - Point.Y
+                            elseif Point.Y > Geom.MaxY then DY = Point.Y - Geom.MaxY end
+                            local Gap2 = DX * DX + DY * DY
+                            if Gap2 >= MinGap2 and Gap2 <= MaxGap2 and HasStationSupport(Grid, Ix, Iy, Point.Z, Geom) then
+                                local Gap = math.sqrt(Gap2)
+                                local Row = math.floor((Gap - StationMinGap) / StationRowSpacing) + 1
+                                if Row < 1 then Row = 1 elseif Row > StationMaxRow then Row = StationMaxRow end
+                                Candidates[#Candidates + 1] = {
+                                    Location = Point, Row = Row, Gap = Gap, Order = Iy * Grid.cols + Ix,
+                                    TargetX = Geom.TargetX, TargetY = Geom.TargetY,
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+            table.sort(Candidates, function(A, B)
+                if A.Row ~= B.Row then return A.Row < B.Row end
+                if A.Gap ~= B.Gap then return A.Gap < B.Gap end
+                return A.Order < B.Order
+            end)
+            local Kept = {}
+            local Spacing2 = VisitorSpacing * VisitorSpacing
+            for I = 1, #Candidates do
+                local P = Candidates[I]
+                local Clear = true
+                for J = 1, #Kept do
+                    local DX = P.Location.X - Kept[J].Location.X
+                    local DY = P.Location.Y - Kept[J].Location.Y
+                    if DX * DX + DY * DY < Spacing2 then Clear = false; break end
+                end
+                if Clear then Kept[#Kept + 1] = P end
+            end
+            if #Kept > 0 then Cache[Key] = Kept end
+        end
     end
-    return Shifted, Facing
+    return Cache
 end
 
 local function GetDisplays(self)
@@ -297,8 +550,6 @@ local function GetDisplays(self)
     local PC = UGCGameSystem.GetLocalPlayerController()
     if UGCObjectUtility.IsObjectValid(PC) then return PC.YX_DisplayTableComponent end
 end
-
-local LaneClearance, VisitorSpacing = 60, 60  -- 支路净距和游客最小间距（厘米）
 
 -- 格边长等于最小站距，仅需检查本格和相邻八格。
 local function Cell(Point)
@@ -312,19 +563,21 @@ end
 function YX_VisitorManager:ReserveVisitPoint(Entry, Point, Treasure)
     if UGCGameSystem.IsServer() then return end
     if Point.Reservation or Entry.Visit then return end
-    local Rotation
-    if Point.Row == 1 then
-        Rotation = Point.Arrow:K2_GetComponentRotation()
-    else
+    local TX, TY = Point.TargetX, Point.TargetY
+    if UGCObjectUtility.IsObjectValid(Treasure) then
         local Target = UGCActorComponentUtility.GetActorLocation(Treasure)
-        if not Target then return end
-        Rotation = UGCMathUtility.FindLookAtRotation(Point.Location, Target)
+        if Target then TX, TY = Target.X, Target.Y end
     end
+    if not TX or not TY then return end
+    local Rotation = VisitorFacing({
+        Pitch = 0, Roll = 0,
+        Yaw = math.deg(Atan2(TY - Point.Location.Y, TX - Point.Location.X)),
+    })
     local Visit = {
         Visitor = Entry.Visitor, Point = Point, Treasure = Treasure, DisplayName = Treasure.DisplayTableName,
         Changed = Treasure.VisitTargetChanged,
         Location = Point.Location,
-        Rotation = VisitorFacing(Rotation),
+        Rotation = Rotation,
     }
     -- 同一展物的每个预约单独订阅，回收后旧通知不能影响新行程。
     Visit.OnChanged = function(Manager, Placed, DisplayName)
@@ -354,93 +607,6 @@ function YX_VisitorManager:ReleaseVisitPoint(Reservation)
     Reservation.Changed:Remove(Reservation.OnChanged, self)
     Reservation.Point.Reservation = nil
     Reservation.OnChanged, Reservation.Changed, Reservation.Treasure = nil, nil, nil
-end
-
-local function Project(Spline, Location)
-    local Key = Spline:FindInputKeyClosestToWorldLocation(Location)
-    local Distance = Spline:GetDistanceAlongSplineAtSplineInputKey(Key)
-    return Distance, Spline:GetLocationAtDistanceAlongSpline(Distance, World)
-end
-
--- 固定站位按最近支路归属，中列两侧分别计算。缓存只在当前管理器内复用。
-local function PointRoute(self, Point)
-    if UGCGameSystem.IsServer() then return end
-    local Route = self.PointRoutes[Point]
-    if Route then return Route end
-    for _, Branch in ipairs({ self.LeftSpline, self.RightSpline }) do
-        if UGCObjectUtility.IsObjectValid(Branch) and Branch:GetSplineLength() > 0 then
-            local Along, Foot = Project(Branch, Point.Location)
-            local Gap = VectorHelper.GetDistance3D(Foot, Point.Location)
-            if not Route or Gap < Route.Gap then
-                Route = { Branch = Branch, Along = Along, Foot = Foot, Gap = Gap }
-            end
-        end
-    end
-    self.PointRoutes[Point] = Route
-    return Route
-end
-
-local function BeginLeg(self, Entry, Point, Treasure, From)
-    if UGCGameSystem.IsServer() then return end
-    local Route = PointRoute(self, Point)
-    if not Route then return end
-    local Visit = self:ReserveVisitPoint(Entry, Point, Treasure)
-    if not Visit then return end
-    Visit.Branch, Visit.Along, Visit.Foot, Visit.Gap = Route.Branch, Route.Along, Route.Foot, Route.Gap
-    Entry.Junction = Entry.Junction or Project(self.MainSpline, Route.Branch:GetLocationAtDistanceAlongSpline(0, World))
-    Visit.Junction, Visit.From = Entry.Junction, From
-    Visit.FootDistance = Visit.Junction + math.abs(Route.Along - From)
-    Visit.EndDistance = Visit.FootDistance + Route.Gap
-    Entry.Visit = Visit
-    return true
-end
-
-function YX_VisitorManager:PlanVisit(Entry, Options)
-    if UGCGameSystem.IsServer() then return end
-    if #Options == 0 or math.random() < self.PassChance then return end
-    local Choice = VectorHelper.GetRandomValueByTable(Options)
-    if not Choice then return end
-    local Point = VectorHelper.GetRandomValueByTable(Choice.Points)
-    if BeginLeg(self, Entry, Point, Choice.Treasure, 0) then
-        Entry.Seen = {}
-        Entry.Remaining = math.random(self.MinVisitCount, self.MaxVisitCount)
-    end
-end
-
-function YX_VisitorManager:LeaveVisit(Entry)
-    if UGCGameSystem.IsServer() then return end
-    local Visit = Entry.Visit
-    if not Visit or Visit.Returning or Visit.Cancelled then return end
-    self:ReleaseVisitPoint(Visit)
-    if Visit.LeaveAt then
-        if self.Waiting[#self.Waiting] == Entry then
-            table.remove(self.Waiting)
-        else
-            VectorHelper.ArrayRemoveValue(self.Waiting, Entry)
-        end
-        self.Walking[#self.Walking + 1] = Entry
-        if UGCObjectUtility.IsObjectValid(Entry.Visitor) then Entry.Visitor:StartWalking() end
-    end
-    Visit.LeaveAt = nil
-    -- 途中下架时继续走到支路投影点，不再进入站位。已离开支路则先退回投影点。
-    if Entry.Distance < Visit.FootDistance then
-        Visit.Cancelled = true
-    else
-        Visit.Returning = true
-    end
-end
-
-function YX_VisitorManager:RecycleVisitor(Entry)
-    if UGCGameSystem.IsServer() then return end
-    self:ReleaseVisitPoint(Entry.Visit)
-    Entry.Visit = nil
-    local Visitor = Entry.Visitor
-    if UGCObjectUtility.IsObjectValid(Visitor) then
-        Visitor:SetPooled(true)
-        local Pool = Entry.Appearance.Pool
-        Pool[#Pool + 1] = Visitor
-        self.PooledCount = self.PooledCount + 1
-    end
 end
 
 local function VisitorConfig(Treasure)
@@ -473,23 +639,6 @@ end
 
 local function HasVisitSpace(Manager, Point)
     if UGCGameSystem.IsServer() then return end
-    if Point.Row == 1 then
-        if not UGCObjectUtility.IsObjectValid(Point.Arrow) then return false end
-    elseif Point.ClearOfLane == nil then
-        -- 展台和支路位置固定，通道净距只在首次使用候选点时计算。
-        for _, Branch in ipairs({ Manager.LeftSpline, Manager.RightSpline }) do
-            if UGCObjectUtility.IsObjectValid(Branch) and Branch:GetSplineLength() > 0 then
-                local _, Foot = Project(Branch, Point.Location)
-                if VectorHelper.GetDistance2D(Foot, Point.Location) < LaneClearance then
-                    Point.ClearOfLane = false
-                    return false
-                end
-            end
-        end
-        Point.ClearOfLane = true
-    elseif not Point.ClearOfLane then
-        return false
-    end
     local X, Y = Cell(Point)
     for I = X - 1, X + 1 do
         local Column = Manager.VisitCells[I]
@@ -507,12 +656,14 @@ local function HasVisitSpace(Manager, Point)
     return true
 end
 
-function YX_VisitorManager:GetAvailableVisitPoints(Display, Displays, Branch, Available)
+function YX_VisitorManager:GetAvailableVisitPoints(Display, Displays, Available)
     if UGCGameSystem.IsServer() then return end
+    if type(Available) ~= "table" then return end
     VectorHelper.ArrayClear(Available)
-    if not UGCObjectUtility.IsObjectValid(Display) or not Display.GetVisitPoints then return Available end
-    local Points = Display:GetVisitPoints()
-    if #Points == 0 then return Available end
+    if not UGCObjectUtility.IsObjectValid(Display) then return Available end
+    local Key = GameData.GetDisplayName(Display)
+    local Points = Key and self.StationCache and self.StationCache[Key]
+    if not Points or #Points == 0 then return Available end
     if not UGCObjectUtility.IsObjectValid(Displays) then return Available end
     local Treasure = Displays:GetDisplayedTreasure(Display)
     if not Treasure or not Treasure.VisitTargetChanged then return Available end
@@ -529,50 +680,16 @@ function YX_VisitorManager:GetAvailableVisitPoints(Display, Displays, Branch, Av
     end
     if Reserved >= Limit then return Available, Treasure, Limit end
 
-    -- 两侧都先填前排。只给新游客分配空位，已预约的游客不换排。
-    for Row = 1, Display.VisitRows do
+    -- 前几排优先，仅给新游客分配空位。
+    for Row = 1, StationMaxRow do
         for _, Point in ipairs(Points) do
-            if Point.Row == Row and not Point.Reservation then
-                local Route = Branch and PointRoute(self, Point)
-                if (not Branch or (Route and Route.Branch == Branch)) and HasVisitSpace(self, Point) then
-                    Available[#Available + 1] = Point
-                end
+            if Point.Row == Row and not Point.Reservation and HasVisitSpace(self, Point) then
+                Available[#Available + 1] = Point
             end
         end
         if #Available > 0 then break end
     end
     return Available, Treasure, Limit
-end
-
--- 仅在回到支路时选下一站，按沿支路行走距离加最后一段连接距离比较。
-local function ContinueTour(self, Entry, Previous)
-    if UGCGameSystem.IsServer() then return end
-    local Displays = Entry.Remaining > 0 and GetDisplays(self)
-    local Best, Treasure, Shortest
-    if Displays and UGCObjectUtility.IsObjectValid(Displays) then
-        for _, Display in ipairs(self.Territory:GetConfiguredDisplayTables()) do
-            if UGCObjectUtility.IsObjectValid(Display) and not Entry.Seen[GameData.GetDisplayName(Display)] then
-                local Points, Target = self:GetAvailableVisitPoints(Display, Displays, Previous.Branch, self.NextPoints)
-                for _, Point in ipairs(Points) do
-                    local Route = PointRoute(self, Point)
-                    local Distance = math.abs(Route.Along - Previous.Along) + Route.Gap
-                    if not Shortest or Distance < Shortest then
-                        Best, Treasure, Shortest = Point, Target, Distance
-                    end
-                end
-            end
-        end
-    end
-    VectorHelper.ArrayClear(self.NextPoints)
-    Entry.Visit = nil
-    if Best and BeginLeg(self, Entry, Best, Treasure, Previous.Along) then
-        Entry.Distance = Entry.Junction
-    else
-        -- 最后一站按支路绝对里程原路退回主路。
-        Entry.Visit = { Branch = Previous.Branch, Junction = Entry.Junction, From = 0,
-            Along = Previous.Along, Returning = true, Exiting = true, Gap = 0 }
-        Entry.Distance = Entry.Junction + Previous.Along
-    end
 end
 
 local function ClearOptions(Options)
@@ -616,106 +733,6 @@ local function MakePoolSpace(Manager)
     if Visitor then Visitor:K2_DestroyActor() end
 end
 
-function YX_VisitorManager:TrySpawnVisitor()
-    if UGCGameSystem.IsServer() then return end
-    if #self.VisitorMembers >= self.MaxVisitors then return end
-    local Displays = GetDisplays(self)
-    local Count, Options = 0, self.SpawnOptions
-    local HasTreasure = false
-    if UGCObjectUtility.IsObjectValid(Displays) then
-        for _, Display in ipairs(self.Territory:GetConfiguredDisplayTables()) do
-            local Index = #Options + 1
-            local Choice = self.SpawnChoices[Index]
-            if not Choice then
-                Choice = { Points = {} }
-                self.SpawnChoices[Index] = Choice
-            end
-            local Points, Treasure, Limit = self:GetAvailableVisitPoints(Display, Displays, nil, Choice.Points)
-            -- 满员展位仍计入人数预算。
-            if Treasure then
-                HasTreasure = true
-                Count = Count + Limit
-            end
-            if #Points > 0 then
-                Choice.Treasure = Treasure
-                Options[Index] = Choice
-            end
-        end
-    end
-    local Target = math.min(self.MaxVisitors, self.BaseCount + Count)
-    if not HasTreasure or #self.VisitorMembers >= Target then
-        ClearOptions(Options)
-        return
-    end
-
-    local Route = self.MainSpline
-    local Location = Route:GetLocationAtDistanceAlongSpline(0, World)
-    local Rotation = VisitorFacing(Route:GetRotationAtDistanceAlongSpline(0, World))
-    local Appearance = PickAppearance(self)
-    local Visitor = TakeVisitor(self, Appearance.Pool)
-    if Visitor then
-        Visitor:K2_SetActorLocationAndRotation(Location, Rotation, false, nil, false)
-        Visitor:SetPooled(false)
-    else
-        MakePoolSpace(self)
-        Visitor = UGCActorComponentUtility.SpawnActor(self, Appearance.Class, Location, Rotation,
-            { X = 1, Y = 1, Z = 1 }, nil)
-        if not UGCObjectUtility.IsObjectValid(Visitor) then
-            ClearOptions(Options)
-            return
-        end
-        Visitor:SetActorEnableCollision(false)
-        Visitor:InitCrowdDissolve(self.BodyTemplate, self.HairTemplate, true)
-    end
-    local Entry = {
-        Visitor = Visitor, Appearance = Appearance, Distance = 0,
-        WalkFacing = Rotation, WalkLocation = {},
-        WalkPhase = self.NextWalkPhase / WalkBatchCount,
-        Speed = math.random(self.MinSpeed, self.MaxSpeed),
-        Offset = math.random(-self.MaxOffset, self.MaxOffset),
-    }
-    self.NextWalkPhase = (self.NextWalkPhase + 1) % WalkBatchCount
-    ApplyDissolve(Entry, 1)
-    self.VisitorMembers[#self.VisitorMembers + 1] = Entry
-    self.Walking[#self.Walking + 1] = Entry
-    self:PlanVisit(Entry, Options)
-    ClearOptions(Options)
-    Visitor:SetCrowdAnimationInterval(self.VisitorInterval)
-    Visitor:StartWalking()
-    return Target - #self.VisitorMembers
-end
-
-function YX_VisitorManager:ApplyVisitorAnimationInterval()
-    if UGCGameSystem.IsServer() then return end
-    for _, Entry in ipairs(self.VisitorMembers) do
-        if UGCObjectUtility.IsObjectValid(Entry.Visitor) then
-            Entry.Visitor:SetCrowdAnimationInterval(self.VisitorInterval)
-        end
-    end
-end
-
-function YX_VisitorManager:UnloadVisitorMembers()
-    if UGCGameSystem.IsServer() then return end
-    if self.WalkTimer then
-        UGCTimerUtility.RemoveLuaTimer(self.WalkTimer)
-        self.WalkTimer = nil
-    end
-    if self.VisitorMembers then
-        for Index = #self.VisitorMembers, 1, -1 do self:RecycleVisitor(self.VisitorMembers[Index]) end
-    end
-    self.Walking, self.Waiting, self.VisitCells = nil, nil, nil
-    self.SpawnOptions, self.SpawnChoices, self.NextPoints = nil, nil, nil
-    self.VisitorMembers, self.VisitorInterval = nil, nil
-end
-
-local function TryTreasureBubble(Entry, Now)
-    if UGCGameSystem.IsServer() then return end
-    local Treasure = Entry.Visit.Treasure
-    local Config = VisitorConfig(Treasure)
-    if Config then Entry.Visitor:TryVisitBubble(Now, Treasure, Config.LineGroup) end
-end
-
--- 下一件事最早的游客放在队尾，到期直接弹出，不逐帧扫描驻足人群。
 local function ScheduleVisit(Waiting, Entry)
     local Visit = Entry.Visit
     Entry.WakeAt = math.min(Visit.NextBubbleAt or Visit.LeaveAt, Visit.LeaveAt)
@@ -724,6 +741,13 @@ local function ScheduleVisit(Waiting, Entry)
         Index = Index - 1
     end
     table.insert(Waiting, Index, Entry)
+end
+
+local function TryTreasureBubble(Entry, Now)
+    if UGCGameSystem.IsServer() then return end
+    local Treasure = Entry.Visit.Treasure
+    local Config = VisitorConfig(Treasure)
+    if Config then Entry.Visitor:TryVisitBubble(Now, Treasure, Config.LineGroup) end
 end
 
 local function UpdateWaiting(self, Now)
@@ -750,6 +774,433 @@ local function UpdateWaiting(self, Now)
     end
 end
 
+local function ContinueTour(self, Entry, Origin)
+    if UGCGameSystem.IsServer() then return end
+    local Displays = Entry.Remaining > 0 and GetDisplays(self)
+    local Best, Treasure, Shortest
+    if Displays and UGCObjectUtility.IsObjectValid(Displays)
+        and UGCObjectUtility.IsObjectValid(self.Territory) then
+        for _, Display in ipairs(self.Territory:GetConfiguredDisplayTables()) do
+            if UGCObjectUtility.IsObjectValid(Display) and not Entry.Seen[GameData.GetDisplayName(Display)] then
+                local Points, Target = self:GetAvailableVisitPoints(Display, Displays, self.NextPoints)
+                for _, Point in ipairs(Points) do
+                    local Distance = DistanceSquared2D(Origin, Point.Location)
+                    if not Shortest or Distance < Shortest then
+                        Best, Treasure, Shortest = Point, Target, Distance
+                    end
+                end
+            end
+        end
+    end
+    if self.NextPoints then VectorHelper.ArrayClear(self.NextPoints) end
+    Entry.Visit = nil
+    if Best and self:BeginVisitLeg(Entry, Best, Treasure, Origin) then return end
+    if not self:BeginExitLeg(Entry, Origin) then self:FadeEntryInPlace(Entry) end
+end
+
+function YX_VisitorManager:OnLayoutChanged(Level)
+    if UGCGameSystem.IsServer() then return end
+    if not UGCObjectUtility.IsObjectValid(self.Territory) then return end
+    local Key = CaptureLayout(self)
+    if not self.PlayReady then
+        self.ActiveLayoutKey = Key
+        return
+    end
+    if SameLayout(Key, self.ActiveLayoutKey) then return end
+    self.ActiveLayoutKey = Key
+    self:ResetNavigation()
+    if self.VisitorMembers then self:BeginRebuild() end
+end
+
+function YX_VisitorManager:BindLayoutDelegate()
+    local Territory = self.Territory
+    local Delegate = UGCObjectUtility.IsObjectValid(Territory) and Territory.LayoutChangedDelegate or nil
+    if Delegate == self.LayoutDelegate then return end
+    self:UnbindLayoutDelegate()
+    if Delegate then
+        Delegate:Add(self.OnLayoutChanged, self)
+        self.LayoutDelegate = Delegate
+    end
+end
+
+function YX_VisitorManager:UnbindLayoutDelegate()
+    if self.LayoutDelegate then
+        self.LayoutDelegate:Remove(self.OnLayoutChanged, self)
+        self.LayoutDelegate = nil
+    end
+end
+
+function YX_VisitorManager:ResetNavigation()
+    self.NavBuild = nil
+    self.NavGrid = nil
+    self.NavReady = false
+    self.StationCache = nil
+    self.NavEntrance = nil
+    self.NavEntranceFacing = nil
+    self.NavExit = nil
+end
+
+function YX_VisitorManager:FailNavigation(Reason)
+    self:ResetNavigation()
+    ugcprint("[YX_VisitorManager] 游客导航不可用: " .. tostring(Reason))
+    return false
+end
+
+function YX_VisitorManager:BeginNavigationBuild()
+    self.NavBuild = nil
+    local Territory = self.Territory
+    if not UGCObjectUtility.IsObjectValid(Territory) then return false end
+    local Entrance, Exit = self.Entrance, self.Exit
+    if not UGCObjectUtility.IsObjectValid(Entrance) or not UGCObjectUtility.IsObjectValid(Exit) then
+        return self:FailNavigation("缺少 Entrance/Exit 箭头")
+    end
+    local EntranceLoc = Entrance:K2_GetComponentLocation()
+    local ExitLoc = Exit:K2_GetComponentLocation()
+    local EntranceRot = Entrance:K2_GetComponentRotation()
+    if not EntranceLoc or not ExitLoc or not EntranceRot then
+        return self:FailNavigation("Entrance/Exit 位置无效")
+    end
+    local Bounds = Territory.TerritoryBounds
+    if type(Bounds) ~= "table" and Territory.RefreshTerritoryBounds then
+        Bounds = Territory:RefreshTerritoryBounds()
+    end
+    if type(Bounds) ~= "table" or not IsFiniteNumber(Bounds.MinX) or not IsFiniteNumber(Bounds.MaxX)
+        or not IsFiniteNumber(Bounds.MinY) or not IsFiniteNumber(Bounds.MaxY) then
+        return self:FailNavigation("领地范围无效")
+    end
+    local EntrancePoint = { X = EntranceLoc.X, Y = EntranceLoc.Y, Z = EntranceLoc.Z }
+    local ExitPoint = { X = ExitLoc.X, Y = ExitLoc.Y, Z = ExitLoc.Z }
+    local MinX = math.min(Bounds.MinX, EntrancePoint.X, ExitPoint.X) - NavStep
+    local MaxX = math.max(Bounds.MaxX, EntrancePoint.X, ExitPoint.X) + NavStep
+    local MinY = math.min(Bounds.MinY, EntrancePoint.Y, ExitPoint.Y) - NavStep
+    local MaxY = math.max(Bounds.MaxY, EntrancePoint.Y, ExitPoint.Y) + NavStep
+    local Displays = {}
+    local Configured = Territory.GetConfiguredDisplayTables and Territory:GetConfiguredDisplayTables() or {}
+    for Index = 1, #Configured do
+        if UGCObjectUtility.IsObjectValid(Configured[Index]) then Displays[#Displays + 1] = Configured[Index] end
+    end
+    local Top, Bottom = GetGroundRange(self, EntrancePoint, ExitPoint, Displays)
+    if not Top or not Bottom or Bottom >= Top then return self:FailNavigation("地面高度范围无效") end
+    local Sample, Clear = Nav.NewClientQueries({
+        WorldContext = self,
+        GroundTopZ = Top, GroundBottomZ = Bottom,
+        CapsuleRadius = NavCapsuleRadius, CapsuleHalfHeight = NavCapsuleHalfHeight,
+        IgnoreActors = GetIgnoredActors(self),
+    })
+    if not Sample or not Clear then return self:FailNavigation("导航查询初始化失败") end
+    local Grid = Nav.New(MinX, MinY, MaxX, MaxY, NavStep, NavMaxRise, Sample, Clear, VisitorSpacing, StationHeightTolerance)
+    if not Grid then return self:FailNavigation("导航网格参数无效") end
+    if Grid.total <= 0 or Grid.total > NavMaxCells then return self:FailNavigation("导航网格范围过大") end
+    self.NavBuild = {
+        Grid = Grid, Stage = "Sample", Displays = Displays,
+        Entrance = EntrancePoint, Exit = ExitPoint,
+        EntranceFacing = VisitorFacing(EntranceRot),
+    }
+    return true
+end
+
+function YX_VisitorManager:AdvanceNavigation()
+    local Build = self.NavBuild
+    if not Build then return end
+    if Build.Stage == "Sample" then
+        if Build.Grid:Build(NavSampleBatch) then
+            if not Build.Grid:PrepareReachable(Build.Entrance) then
+                self:FailNavigation("入口无法连接网格")
+                return
+            end
+            Build.Stage = "Connect"
+        end
+        return
+    end
+    if Build.Stage == "Connect" then
+        if Build.Grid:ExpandReachable(NavConnectivityBatch) then
+            local Ix, Iy = Build.Grid:Connect(Build.Exit)
+            if not Ix or not Build.Grid:IsReachable(Ix, Iy) then
+                self:FailNavigation("出口不可达")
+                return
+            end
+            Build.Stage = "Stations"
+        end
+        return
+    end
+    self.NavGrid = Build.Grid
+    self.StationCache = BuildStations(Build.Grid, Build.Displays)
+    self.NavEntrance = Build.Entrance
+    self.NavEntranceFacing = Build.EntranceFacing
+    self.NavExit = Build.Exit
+    self.NavBuild = nil
+    self.NavReady = true
+end
+
+function YX_VisitorManager:BindTerritory(Territory)
+    if UGCGameSystem.IsServer() then return end
+    if Territory == self.Territory then return end
+    self:UnbindLayoutDelegate()
+    if self.VisitorMembers then self:UnloadVisitorMembers() end
+    self:ResetNavigation()
+    self.Territory = Territory
+    self.ActiveLayoutKey = nil
+    if not UGCObjectUtility.IsObjectValid(Territory) then return end
+    self:BindLayoutDelegate()
+    self.ActiveLayoutKey = CaptureLayout(self)
+    if self.PlayReady and self.AppearanceChoices then
+        UpdateVisitorDistance(self, PlayerLocation())
+    end
+end
+
+function YX_VisitorManager:BeginRebuild()
+    self.Rebuilding = true
+    self.NextSpawn = nil
+    self.Walking, self.Waiting, self.VisitCells = {}, {}, {}
+    for _, Entry in ipairs(self.VisitorMembers) do
+        self:FadeEntryInPlace(Entry)
+    end
+    self:BeginNavigationBuild()
+end
+
+function YX_VisitorManager:FadeEntryInPlace(Entry)
+    if UGCGameSystem.IsServer() then return end
+    if Entry.Dying then return end
+    self:ReleaseVisitPoint(Entry.Visit)
+    Entry.Visit = nil
+    Entry.Route = nil
+    if UGCObjectUtility.IsObjectValid(Entry.Visitor) then Entry.Visitor:StopVisitBubble() end
+    local Progress = Entry.Progress or 0
+    if Progress < 0 then Progress = 0 elseif Progress > 1 then Progress = 1 end
+    local Now = UGCGameSystem.GetTimeSeconds(self)
+    local Duration = 0
+    if Progress < 1 then Duration = math.max(0.05, (self.ExitSeconds or 0.05) * (1 - Progress)) end
+    Entry.Dying = { StartProgress = Progress, Duration = Duration, StartTime = Now }
+    if self.Walking then VectorHelper.ArrayRemoveValue(self.Walking, Entry) end
+    if self.Waiting then
+        if self.Waiting[#self.Waiting] == Entry then
+            table.remove(self.Waiting)
+        else
+            VectorHelper.ArrayRemoveValue(self.Waiting, Entry)
+        end
+    end
+    self.Dying = self.Dying or {}
+    self.Dying[#self.Dying + 1] = Entry
+end
+
+function YX_VisitorManager:UpdateDying(Now)
+    local Dying = self.Dying
+    if not Dying or #Dying == 0 then return end
+    for Index = #Dying, 1, -1 do
+        local Entry = Dying[Index]
+        local Done = false
+        if not UGCObjectUtility.IsObjectValid(Entry.Visitor) then
+            Done = true
+        else
+            local State = Entry.Dying
+            if State.Duration <= 0 or State.StartProgress >= 1 then
+                Done = true
+            else
+                local Alpha = math.min(1, (Now - State.StartTime) / State.Duration)
+                local Progress = State.StartProgress + (1 - State.StartProgress) * Alpha
+                if Progress > 1 then Progress = 1 end
+                ApplyDissolve(Entry, Progress)
+                if Alpha >= 1 then Done = true end
+            end
+        end
+        if Done then
+            table.remove(Dying, Index)
+            VectorHelper.ArrayRemoveValue(self.VisitorMembers, Entry)
+            self:RecycleVisitor(Entry)
+        end
+    end
+end
+
+function YX_VisitorManager:BeginVisitLeg(Entry, Point, Treasure, Origin)
+    if UGCGameSystem.IsServer() then return end
+    if not self.NavReady or not self.NavGrid or Entry.Visit then return false end
+    local Path = self.NavGrid:FindPath(Origin, Point.Location)
+    if not Path then return false end
+    local Visit = self:ReserveVisitPoint(Entry, Point, Treasure)
+    if not Visit then return false end
+    Entry.Visit = Visit
+    Entry.Route = BuildVisitorRoute(Path, Entry.Offset, self.MergeLength, self.NavGrid)
+    Entry.RouteType = "Visit"
+    Entry.Distance, Entry.Segment = 0, 1
+    return true
+end
+
+function YX_VisitorManager:BeginExitLeg(Entry, Origin)
+    if UGCGameSystem.IsServer() then return end
+    if not self.NavReady or not self.NavGrid or not self.NavExit then return false end
+    local Path = self.NavGrid:FindPath(Origin, self.NavExit)
+    if not Path then return false end
+    Entry.Visit = nil
+    Entry.Route = BuildVisitorRoute(Path, Entry.Offset, self.MergeLength, self.NavGrid)
+    Entry.RouteType = "Exit"
+    Entry.Distance, Entry.Segment = 0, 1
+    return true
+end
+
+function YX_VisitorManager:PlanVisit(Entry, Options)
+    if UGCGameSystem.IsServer() then return end
+    if #Options == 0 or math.random() < self.PassChance then return false end
+    local Choice = VectorHelper.GetRandomValueByTable(Options)
+    if not Choice then return false end
+    local Point = VectorHelper.GetRandomValueByTable(Choice.Points)
+    if not Point then return false end
+    local Origin = Entry.Position or self.NavEntrance
+    if not Origin then return false end
+    if self:BeginVisitLeg(Entry, Point, Choice.Treasure, Origin) then
+        Entry.Seen = {}
+        Entry.Remaining = math.random(self.MinVisitCount, self.MaxVisitCount)
+        return true
+    end
+    return false
+end
+
+function YX_VisitorManager:LeaveVisit(Entry)
+    if UGCGameSystem.IsServer() then return end
+    local Visit = Entry.Visit
+    if not Visit or Visit.Leaving then return end
+    Visit.Leaving = true
+    local WaitingAtStation = Visit.LeaveAt ~= nil
+    self:ReleaseVisitPoint(Visit)
+    if WaitingAtStation then
+        if self.Waiting[#self.Waiting] == Entry then
+            table.remove(self.Waiting)
+        else
+            VectorHelper.ArrayRemoveValue(self.Waiting, Entry)
+        end
+        self.Walking[#self.Walking + 1] = Entry
+        if UGCObjectUtility.IsObjectValid(Entry.Visitor) then Entry.Visitor:StartWalking() end
+    end
+    Visit.LeaveAt, Visit.NextBubbleAt = nil, nil
+    Entry.Visit = nil
+    local Origin = Entry.Position or Visit.Location
+    ContinueTour(self, Entry, Origin)
+end
+
+function YX_VisitorManager:RecycleVisitor(Entry)
+    if UGCGameSystem.IsServer() then return end
+    self:ReleaseVisitPoint(Entry.Visit)
+    Entry.Visit = nil
+    Entry.Route, Entry.RouteType = nil, nil
+    local Visitor = Entry.Visitor
+    if UGCObjectUtility.IsObjectValid(Visitor) then
+        Visitor:SetPooled(true)
+        local Pool = Entry.Appearance and Entry.Appearance.Pool
+        if Pool then
+            Pool[#Pool + 1] = Visitor
+            self.PooledCount = self.PooledCount + 1
+        end
+    end
+end
+
+function YX_VisitorManager:TrySpawnVisitor()
+    if UGCGameSystem.IsServer() then return end
+    if not self.VisitorMembers or not self.NavReady or not self.NavGrid
+        or not self.NavEntrance or not self.NavEntranceFacing or self.Rebuilding then
+        return
+    end
+    if #self.VisitorMembers >= self.MaxVisitors then return end
+    local Territory = self.Territory
+    if not UGCObjectUtility.IsObjectValid(Territory) then return end
+    local Displays = GetDisplays(self)
+    local Count, Options = 0, self.SpawnOptions
+    local HasTreasure = false
+    if UGCObjectUtility.IsObjectValid(Displays) then
+        for _, Display in ipairs(Territory:GetConfiguredDisplayTables()) do
+            local Index = #Options + 1
+            local Choice = self.SpawnChoices[Index]
+            if not Choice then
+                Choice = { Points = {} }
+                self.SpawnChoices[Index] = Choice
+            end
+            local Points, Treasure, Limit = self:GetAvailableVisitPoints(Display, Displays, Choice.Points)
+            -- 满员展位仍计入人数预算。
+            if Treasure then
+                HasTreasure = true
+                Count = Count + Limit
+            end
+            if #Points > 0 then
+                Choice.Treasure = Treasure
+                Options[Index] = Choice
+            end
+        end
+    end
+    local Target = math.min(self.MaxVisitors, self.BaseCount + Count)
+    if not HasTreasure or #self.VisitorMembers >= Target then
+        ClearOptions(Options)
+        return
+    end
+
+    local Start = self.NavEntrance
+    local Facing = self.NavEntranceFacing
+    local Appearance = PickAppearance(self)
+    local Visitor = TakeVisitor(self, Appearance.Pool)
+    if Visitor then
+        Visitor:K2_SetActorLocationAndRotation(Start, Facing, false, nil, false)
+        Visitor:SetPooled(false)
+    else
+        MakePoolSpace(self)
+        Visitor = UGCActorComponentUtility.SpawnActor(self, Appearance.Class, Start, Facing,
+            { X = 1, Y = 1, Z = 1 }, nil)
+        if not UGCObjectUtility.IsObjectValid(Visitor) then
+            ClearOptions(Options)
+            return
+        end
+        Visitor:SetActorEnableCollision(false)
+        Visitor:InitCrowdDissolve(self.BodyTemplate, self.HairTemplate, true)
+    end
+    local Entry = {
+        Visitor = Visitor, Appearance = Appearance, Distance = 0,
+        WalkFacing = { Pitch = 0, Roll = 0, Yaw = Facing.Yaw },
+        WalkLocation = {},
+        Position = { X = Start.X, Y = Start.Y, Z = Start.Z },
+        WalkPhase = self.NextWalkPhase / WalkBatchCount,
+        Speed = math.random(self.MinSpeed, self.MaxSpeed),
+        Offset = math.random(-self.MaxOffset, self.MaxOffset),
+        Entering = true, SpawnDistance = 0,
+    }
+    Entry.FadeInLength = Entry.Speed * (self.EntranceSeconds or 0.05)
+    Entry.FadeOutLength = Entry.Speed * (self.ExitSeconds or 0.05)
+    self.NextWalkPhase = (self.NextWalkPhase + 1) % WalkBatchCount
+    ApplyDissolve(Entry, 1)
+    local Planned = self:PlanVisit(Entry, Options)
+    if not Planned then Planned = self:BeginExitLeg(Entry, Entry.Position) end
+    ClearOptions(Options)
+    if not Planned then
+        self:RecycleVisitor(Entry)
+        return Target - #self.VisitorMembers
+    end
+    self.VisitorMembers[#self.VisitorMembers + 1] = Entry
+    self.Walking[#self.Walking + 1] = Entry
+    Visitor:SetCrowdAnimationInterval(self.VisitorInterval)
+    Visitor:StartWalking()
+    return Target - #self.VisitorMembers
+end
+
+function YX_VisitorManager:ApplyVisitorAnimationInterval()
+    if UGCGameSystem.IsServer() then return end
+    for _, Entry in ipairs(self.VisitorMembers) do
+        if UGCObjectUtility.IsObjectValid(Entry.Visitor) then
+            Entry.Visitor:SetCrowdAnimationInterval(self.VisitorInterval)
+        end
+    end
+end
+
+function YX_VisitorManager:UnloadVisitorMembers()
+    if UGCGameSystem.IsServer() then return end
+    if self.WalkTimer then
+        UGCTimerUtility.RemoveLuaTimer(self.WalkTimer)
+        self.WalkTimer = nil
+    end
+    self:ResetNavigation()
+    if self.VisitorMembers then
+        for Index = #self.VisitorMembers, 1, -1 do self:RecycleVisitor(self.VisitorMembers[Index]) end
+    end
+    self.Walking, self.Waiting, self.VisitCells = nil, nil, nil
+    self.SpawnOptions, self.SpawnChoices, self.NextPoints = nil, nil, nil
+    self.VisitorMembers, self.VisitorInterval = nil, nil
+    self.Dying, self.Rebuilding, self.NextSpawn = nil, nil, nil
+end
+
 function YX_VisitorManager:ShowVisitorMembers(Interval)
     if UGCGameSystem.IsServer() then return end
     self.VisitorInterval = Interval
@@ -764,20 +1215,25 @@ function YX_VisitorManager:ShowVisitorMembers(Interval)
     self.Walking, self.Waiting, self.VisitCells = {}, {}, {}
     self.SpawnOptions, self.SpawnChoices, self.NextPoints = {}, {}, {}
     self.VisitorMembers = {}
+    self.Dying = {}
     self.NextWalkPhase = 0
+    self.Rebuilding = false
+    self.NextSpawn = nil
+    self:ResetNavigation()
+    self:BeginNavigationBuild()
     local Previous = UGCGameSystem.GetTimeSeconds(self)
-    local NextSpawn = NextSpawnTime(Previous, self:TrySpawnVisitor())
     self.WalkTimer = UGCTimerUtility.CreateLuaTimer(0, function()
         if not UGCObjectUtility.IsObjectValid(self) or not self.WalkTimer then return end
         local Now = UGCGameSystem.GetTimeSeconds(self)
         local WalkClock = self.WalkHz and Now * self.WalkHz
         local Delta = Now - Previous
         Previous = Now
-        local Length = self.MainSpline:GetSplineLength()
+        if self.NavBuild then self:AdvanceNavigation() end
+        self:UpdateDying(Now)
         local Walking = self.Walking
         for Index = #Walking, 1, -1 do
             local Entry = Walking[Index]
-            if not UGCObjectUtility.IsObjectValid(Entry.Visitor) or self:MoveVisitor(Entry, Now, Delta * Entry.Speed, Length, WalkClock) then
+            if not UGCObjectUtility.IsObjectValid(Entry.Visitor) or self:MoveVisitor(Entry, Now, Delta * Entry.Speed, WalkClock) then
                 table.remove(Walking, Index)
                 VectorHelper.ArrayRemoveValue(self.VisitorMembers, Entry)
                 self:RecycleVisitor(Entry)
@@ -787,8 +1243,15 @@ function YX_VisitorManager:ShowVisitorMembers(Interval)
             end
         end
         UpdateWaiting(self, Now)
-        if Now >= NextSpawn then
-            NextSpawn = NextSpawnTime(Now, self:TrySpawnVisitor())
+        if self.Rebuilding and self.NavReady and #self.VisitorMembers == 0 then
+            self.Rebuilding = false
+            self.NextSpawn = Now
+        end
+        if self.NavReady and not self.Rebuilding then
+            if not self.NextSpawn then self.NextSpawn = Now end
+            if Now >= self.NextSpawn then
+                self.NextSpawn = NextSpawnTime(Now, self:TrySpawnVisitor())
+            end
         end
     end, true)
 end
@@ -796,8 +1259,7 @@ end
 function YX_VisitorManager:ReceiveBeginPlay()
     YX_VisitorManager.SuperClass.ReceiveBeginPlay(self)
     if UGCGameSystem.IsServer() then return end
-    if not UGCObjectUtility.IsObjectValid(self.MainSpline) or self.MainSpline:GetSplineLength() <= 0 then return end
-    self.PointRoutes = setmetatable({}, { __mode = 'k' })
+    self.PlayReady = true
     local Choices, Total = {}, 0
     for Class, Weight in pairs(self.VisitorAppearances or {}) do
         if Weight > 0 and UGCObjectUtility.IsObjectValid(Class) then
@@ -816,86 +1278,78 @@ function YX_VisitorManager:ReceiveBeginPlay()
     else
         ugcprint("[YX_VisitorManager] 未取得游客溶解配置，保留游客原材质")
     end
+    if UGCObjectUtility.IsObjectValid(self.Territory) then
+        self:BindLayoutDelegate()
+        if not self.ActiveLayoutKey then self.ActiveLayoutKey = CaptureLayout(self) end
+    end
     RegisterVisitors(self)
 end
 
-local function VisitRouteTransform(self, Visit, Distance, Entry)
-    local Progress = Distance - Visit.Junction
-    if Visit.Gap > 0 and Distance > Visit.FootDistance then
-        local Alpha = math.min(1, (Distance - Visit.FootDistance) / Visit.Gap)
-        local Location = UGCMathUtility.VLerp(Visit.Foot, Visit.Location, Alpha)
-        local Rotation = UGCMathUtility.FindLookAtRotation(Visit.Foot, Visit.Location)
-        return Location, VisitorFacing(Rotation, Visit.Returning, Entry.WalkFacing)
-    end
-    if Visit.From > Visit.Along then
-        return OffsetRouteTransform(self, Visit.Branch, Visit.From - Progress, Visit.Along, Visit.From, Entry, true)
-    end
-    return OffsetRouteTransform(self, Visit.Branch, Visit.From + Progress, Visit.From, Visit.Along, Entry, Visit.Returning)
-end
-
-function YX_VisitorManager:MoveVisitor(Entry, Now, Step, Length, WalkClock)
+function YX_VisitorManager:MoveVisitor(Entry, Now, Step, WalkClock)
     if UGCGameSystem.IsServer() then return end
-    if not Entry.Paths then InitWalk(self, Entry) end
-    local Visit = Entry.Visit
-
-    -- 每段以主路岔口为里程起点，换站时只重置里程，不改变所在支路位置。
+    local Route = Entry.Route
+    if not Route then return true end
+    local Length = Route.Length
     local Distance = Entry.Distance + Step
-    if Visit and not Visit.Exiting and (Visit.Returning or Visit.Cancelled) then
-        if Visit.Returning then Distance = Entry.Distance - Step end
-        if (Visit.Returning and Distance <= Visit.FootDistance) or (Visit.Cancelled and Distance >= Visit.FootDistance) then
-            ContinueTour(self, Entry, Visit)
-            Visit, Distance = Entry.Visit, Entry.Distance
-        end
-    elseif Visit and Visit.Exiting then
-        Distance = Entry.Distance - Step
-        if Distance <= Visit.Junction then
-            Distance = Visit.Junction + (Visit.Junction - Distance)
-            Entry.Visit, Visit = nil, nil
+    local Evaluated = Distance > Length and Length or Distance
+    if not Entry.FadeInLength then
+        Entry.FadeInLength = Entry.Speed * (self.EntranceSeconds or 0.05)
+        Entry.FadeOutLength = Entry.Speed * (self.ExitSeconds or 0.05)
+    end
+    local Desired = Entry.Progress or 0
+    if Entry.Entering then
+        local Travel = Evaluated - Entry.Distance
+        if Travel > 0 then Entry.SpawnDistance = (Entry.SpawnDistance or 0) + Travel end
+        local Alpha = 1 - Entry.SpawnDistance / Entry.FadeInLength
+        if Alpha <= 0 then Alpha = 0; Entry.Entering = false end
+        Desired = Alpha
+    end
+    if Entry.RouteType == "Exit" then
+        local Remaining = Length - Evaluated
+        if Remaining < Entry.FadeOutLength then
+            local Alpha = 1 - Remaining / Entry.FadeOutLength
+            if Alpha > Desired then Desired = Alpha end
         end
     end
-    Entry.Distance = Distance
-    -- 支线里程可能超过主路全长，只有回到主路后才计算离场溶解。
-    if Entry.FadeInLength and (Entry.Progress ~= 0 or Distance < Entry.FadeInLength
-        or (not Visit and Length - Distance < Entry.FadeOutLength)) then
-        local Exit = not Visit and 1 - (Length - Distance) / Entry.FadeOutLength or 0
-        ApplyDissolve(Entry, math.min(1, math.max(0, 1 - Distance / Entry.FadeInLength, Exit)))
-    end
-    if Visit and not Visit.Returning and not Visit.Cancelled and Distance >= Visit.EndDistance then
-        Entry.Distance = Visit.EndDistance
-        Entry.Visitor:K2_SetActorLocationAndRotation(Visit.Location, Visit.Rotation, false, nil, false)
+    if Desired < 0 then Desired = 0 elseif Desired > 1 then Desired = 1 end
+    ApplyDissolve(Entry, Desired)
+    local Visit = Entry.Visit
+    if Entry.RouteType == "Visit" and Visit and Distance >= Length then
+        Entry.Distance = Length
+        local Location, Rotation = Visit.Location, Visit.Rotation
+        Entry.Visitor:K2_SetActorLocationAndRotation(Location, Rotation, false, nil, false)
+        SetEntryPosition(Entry, Location)
         Entry.Visitor:StartVisiting()
         TryTreasureBubble(Entry, Now)
         Visit.NextBubbleAt = Now + self.BubbleInterval
-        Entry.Seen[Visit.DisplayName] = true
-        Entry.Remaining = Entry.Remaining - 1
+        if Entry.Seen then Entry.Seen[Visit.DisplayName] = true end
+        Entry.Remaining = (Entry.Remaining or 0) - 1
         local Duration = self.MinVisitSeconds + math.random() * (self.MaxVisitSeconds - self.MinVisitSeconds)
         Visit.LeaveAt = Now + Duration
         return
     end
-    if not Visit and Distance >= Length then return true end
-    -- 只错开样条查询和位置写入，里程、溶解、到站与回收仍逐帧处理。
+    if Entry.RouteType == "Exit" and Distance >= Length then
+        Entry.Distance = Length
+        return true
+    end
+    Entry.Distance = Distance
     if WalkClock then
         local Slot = math.floor(WalkClock + Entry.WalkPhase)
         if Slot == Entry.WalkSlot then return end
         Entry.WalkSlot = Slot
     end
-    if Visit and (Distance > Visit.Junction or Visit.From > 0) then
-        local Location, Rotation = VisitRouteTransform(self, Visit, Distance, Entry)
-        Entry.Visitor:K2_SetActorLocationAndRotation(Location, Rotation, false, nil, false)
-        return
-    end
-    local Start, Finish = 0, Length
-    if Entry.Junction then
-        if Distance <= Entry.Junction then Finish = Entry.Junction else Start = Entry.Junction end
-    end
-    local Location, Rotation = OffsetRouteTransform(self, Entry.Paths.Main, Distance, Start, Finish, Entry, false)
+    local Location, Rotation = RouteTransformAt(Route, Entry, Distance)
     Entry.Visitor:K2_SetActorLocationAndRotation(Location, Rotation, false, nil, false)
+    SetEntryPosition(Entry, Location)
 end
 
 function YX_VisitorManager:ReceiveEndPlay(Reason)
+    UnregisterVisitors(self)
+    self:UnbindLayoutDelegate()
+    self:UnloadVisitorMembers()
+    self:ResetNavigation()
+    self.Territory, self.ActiveLayoutKey, self.PlayReady = nil, nil, false
     if self.AppearanceChoices then
-        UnregisterVisitors(self)
-        self:UnloadVisitorMembers()
         for _, Choice in ipairs(self.AppearanceChoices) do
             for _, Visitor in ipairs(Choice.Pool) do
                 if UGCObjectUtility.IsObjectValid(Visitor) then Visitor:K2_DestroyActor() end

@@ -5,7 +5,8 @@
 local Base = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
 local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
-local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
+-- 返程绳逻辑关闭，保留旧代码。
+-- local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 ---@type BP_Area_Field_C
 local BP_Area_Field = setmetatable({}, { __index = Base })
 BP_Area_Field.__index = BP_Area_Field
@@ -256,7 +257,8 @@ function BP_Area_Field:OnDayReset()
     end
 
     local Spawned = self:SpawnOriginalTreasuresFromSpawnAreas()
-    local Ropes = Rope.DestroyInArea(self)
+    -- local Ropes = Rope.DestroyInArea(self)
+    local Ropes = 0
     self:LogArea(string.format("OnDayReset AreaID=%s 生成原始宝物数=%d 销毁绳数=%d",
         tostring(self:GetAreaID()), Spawned, Ropes))
 end

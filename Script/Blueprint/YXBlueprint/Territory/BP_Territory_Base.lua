@@ -36,16 +36,21 @@ function BP_Territory_Base:ReceiveBeginPlay()
         self:ApplyLayout(self.LayoutLevel)
     else
         self:OnRep_LayoutLevel()
-    end
-    if UGCObjectUtility.IsObjectValid(self.VisitorManager) then
-        self.VisitorManager.Territory = self
+        if UGCObjectUtility.IsObjectValid(self.VisitorManager) then
+            self.VisitorManager:BindTerritory(self)
+        end
     end
 end
 
 --- 清理展台索引和范围缓存。
 --- 执行端：双端可用
 function BP_Territory_Base:ReceiveEndPlay()
-    if not UGCGameSystem.IsServer() then self:ClearUpgradeSign() end
+    if not UGCGameSystem.IsServer() then
+        if UGCObjectUtility.IsObjectValid(self.VisitorManager) and self.VisitorManager.Territory == self then
+            self.VisitorManager:BindTerritory(nil)
+        end
+        self:ClearUpgradeSign()
+    end
     if self.LayoutRetry then
         UGCTimerUtility.RemoveLuaTimer(self.LayoutRetry)
         self.LayoutRetry = nil

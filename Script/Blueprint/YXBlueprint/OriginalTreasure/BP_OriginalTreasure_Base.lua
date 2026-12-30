@@ -10,7 +10,8 @@
 ---@field TypeID int32
 --Edit Below--
 local BP_OriginalTreasure_Base = {}
-local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
+-- 返程绳逻辑关闭，保留旧代码。
+-- local Rope = UGCGameSystem.UGCRequire("Script.Common.Rope.SdfRope")
 local Landing = UGCGameSystem.UGCRequire("Script.Common.Rope.RopeLanding")
 local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 
@@ -905,23 +906,24 @@ end
 ---@param Origin FVector|nil 掉落搜索起点（厘米）
 ---@param RopeBottom FVector|nil 绳索下探终点（厘米）
 ---@return FVector|nil 落点世界坐标，找不到时尝试生成点或上次拾取位置
+---@return number|nil 抬高模型前的地面高度，供守卫导航使用
 function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
     if not UGCGameSystem.IsServer() then return end
     local Ignored = {Pawn, self}
     local NearbyRope
-    if RopeBottom and UE.IsValid(Pawn.YXRopeClimbingComponent) then
-        NearbyRope = Pawn.YXRopeClimbingComponent:GetCurrentRope()
-    end
-    if not UE.IsValid(NearbyRope) then
-        local Best = Landing.LandingMinRopeDistance^2
-        for _, Actor in Rope.ActiveRopes() do
-            local Pos = Actor:K2_GetActorLocation()
-            local Distance = (Origin.X - Pos.X)^2 + (Origin.Y - Pos.Y)^2
-            if Distance <= Best and Actor.SdfRopeInfo then
-                NearbyRope, Best = Actor, Distance
-            end
-        end
-    end
+    -- if RopeBottom and UE.IsValid(Pawn.YXRopeClimbingComponent) then
+    --     NearbyRope = Pawn.YXRopeClimbingComponent:GetCurrentRope()
+    -- end
+    -- if not UE.IsValid(NearbyRope) then
+    --     local Best = Landing.LandingMinRopeDistance^2
+    --     for _, Actor in Rope.ActiveRopes() do
+    --         local Pos = Actor:K2_GetActorLocation()
+    --         local Distance = (Origin.X - Pos.X)^2 + (Origin.Y - Pos.Y)^2
+    --         if Distance <= Best and Actor.SdfRopeInfo then
+    --             NearbyRope, Best = Actor, Distance
+    --         end
+    --     end
+    -- end
     local Info = UE.IsValid(NearbyRope) and NearbyRope.SdfRopeInfo
     local Spawn = self.OriginalTreasureSpawnArea
     local Area = UE.IsValid(Spawn) and Spawn.AreaActor
@@ -1009,7 +1011,7 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
         local bBlocked = UGCSceneQueryUtility.QueryByBoxSingle(self, Vector.New(X, Y, CheckZ + 1),
             Vector.New(X, Y, CheckZ), ESceneQueryType.PlayerPawn, Half, Orientation, Ignored, true)
         if bBlocked or not CanRecover(X, Y, FloorZ, NormalZ, Z) then return end
-        return Vector.New(X, Y, Z)
+        return Vector.New(X, Y, Z), FloorZ
     end
 
     --- 优先检查中心，再比较周边候选点的高差。
@@ -1017,21 +1019,21 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
     ---@param LowestZ number 可接受的最低世界高度（厘米）
     ---@return FVector|nil 当前搜索起点附近最合适的落点
     local function Search(From, LowestZ)
-        local Center = Candidate(From, From.X, From.Y, LowestZ, false)
-        if Center then return Center end
-        local Best, BestDelta
+        local Center, CenterFloor = Candidate(From, From.X, From.Y, LowestZ, false)
+        if Center then return Center, CenterFloor end
+        local Best, BestDelta, BestFloor
         for _, Direction in ipairs(DropDirections) do
-            local Point = Candidate(From, From.X + Direction[1] * self.DropSearchRadius,
+            local Point, FloorZ = Candidate(From, From.X + Direction[1] * self.DropSearchRadius,
                 From.Y + Direction[2] * self.DropSearchRadius, LowestZ, true)
             if Point then
                 local Delta = math.abs(Point.Z - (From.Z - HalfHeight))
-                if not BestDelta or Delta < BestDelta then Best, BestDelta = Point, Delta end
+                if not BestDelta or Delta < BestDelta then Best, BestDelta, BestFloor = Point, Delta, FloorZ end
             end
         end
-        return Best
+        return Best, BestFloor
     end
 
-    local Ground
+    local Ground, GroundZ
     if RopeBottom then
         -- 生成绳时可能探到斜洞侧壁，优先使用门卫下降时的洞底判定。
         local BottomZ = RopeBottom.Z
@@ -1042,7 +1044,7 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
         end
         if not Guardian or BottomZ < Info.top - Guardian.RopeClimbDepth then
             local Base = Vector.New(RopeBottom.X, RopeBottom.Y, BottomZ + HalfHeight)
-            Ground = Search(Base, BottomZ - self.DropMaxHeightDelta)
+            Ground, GroundZ = Search(Base, BottomZ - self.DropMaxHeightDelta)
         end
     end
     -- 绳底无安全位置时，避免把半空中的洞壁平台当成落点。
@@ -1051,9 +1053,9 @@ function BP_OriginalTreasure_Base:FindDropLocation(Pawn, Origin, RopeBottom)
     if not Ground and (not RopeBottom or not Guardian or NearSurface) then
         local LowestZ = Origin.Z - HalfHeight - self.DropMaxHeightDelta
         if NearSurface then LowestZ = math.max(LowestZ, SurfaceLimit) end
-        Ground = Search(Origin, LowestZ)
+        Ground, GroundZ = Search(Origin, LowestZ)
     end
-    return Ground or self.OriginalTreasureSpawnLocation or self.LastPickupLocation
+    return Ground or self.OriginalTreasureSpawnLocation or self.LastPickupLocation, GroundZ
 end
 
 --- 普通放下和强制掉落传入位置快照。死亡、离线和鉴定保留原落点规则。
@@ -1075,9 +1077,9 @@ function BP_OriginalTreasure_Base:DropByPawn(Pawn, bForAppraisal, DropOrigin, Ro
     elseif not self:CanDropInWorld() then
         return false
     end
-    local Ground
+    local Ground, GroundZ
     if DropOrigin and not bForAppraisal then
-        Ground = self:FindDropLocation(Pawn, DropOrigin, RopeBottom)
+        Ground, GroundZ = self:FindDropLocation(Pawn, DropOrigin, RopeBottom)
         if not Ground then return false end
     elseif UE.IsValid(Pawn) then
         local PawnLoc = UGCActorComponentUtility.GetActorLocation(Pawn)
@@ -1105,6 +1107,7 @@ function BP_OriginalTreasure_Base:DropByPawn(Pawn, bForAppraisal, DropOrigin, Ro
     end
 
     if Ground then UGCActorComponentUtility.SetActorLocation(self, Ground) end
+    self.GuardianPickupFloorZ = bSettleByArea and GroundZ or nil
 
     self:SetHolderKey(0)
     self:SetState(self.STATE_FREE)

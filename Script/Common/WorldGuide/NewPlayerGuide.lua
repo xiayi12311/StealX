@@ -48,16 +48,6 @@ function Guide.Retry(ctrl, attempt)
     ctrl.TutorialRetry,ctrl.TutorialRetryDelegate = timer,delegate
 end
 
--- 仅本模块使用。交互和攀爬只暂停显示，完成仍由服务端返程事件确认。
-function Guide.CheckReturnPause(pawn,feet,goal,height,options)
-    if UGCGameSystem.IsServer() then return end
-    local climbing = pawn.YXRopeClimbingComponent
-    if UE.IsValid(climbing) and climbing:IsUsingRope() then return "rope_rise" end
-    if math.abs(feet.Z-goal.Z)<=height and (feet.X-goal.X)^2+(feet.Y-goal.Y)^2<=options.ropeRadiusSq then
-        return "rope_interaction"
-    end
-end
-
 -- 从本地控制器读取最新阶段。换 Pawn 时先释放旧会话，包括不带刷新定时器的等待状态。
 function Guide.Apply(ctrl, attempt)
     if UGCGameSystem.IsServer() then return end
@@ -114,10 +104,6 @@ function Guide.Apply(ctrl, attempt)
         return
     end
     local options = {GoalLocation={X=state.x,Y=state.y,Z=state.z}}
-    local radius = step == 2 and tonumber(state.ropeRadius)
-    if radius and radius>0 then
-        options.ShouldPause,options.ropeRadiusSq = Guide.CheckReturnPause,radius*radius
-    end
     target:StartWorldGuide(pawn,options)
 end
 

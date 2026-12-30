@@ -154,13 +154,11 @@ function BP_SdfTerrain:OnSdfPawnEntered(box, pawn, otherComponent, bodyIndex, bF
     self:HandleSdfEntry(pawn,box,bFromSweep,hit)
 end
 
--- 仅供服务端的实际重叠和中心轨迹补判共用。同一轮进盒只广播一次，脚底判定没通过仍可补查。
+-- 仅供服务端的实际重叠和中心轨迹补判共用，同一轮进盒只广播一次。
 function BP_SdfTerrain:HandleSdfEntry(pawn,box,bFromSweep,hit,fallback)
     if not UGCGameSystem.IsServer() or not UE.IsValid(box) or not UE.IsValid(pawn) then return end
     local controller = UGCGameSystem.GetPlayerControllerByPlayerPawn(pawn)
     if not UE.IsValid(controller) or controller:IsGameplayPawnDead(pawn) then return end
-    local climbing = pawn.YXRopeClimbingComponent
-    if UE.IsValid(climbing) and climbing:IsUsingRope() then return end
     local owner = tonumber(UGCGameSystem.GetPlayerKeyByPlayerPawn(pawn))
     if not owner or owner <= 0 then return end
     local gameState = UGCGameSystem.GetGameState()
@@ -173,9 +171,7 @@ function BP_SdfTerrain:HandleSdfEntry(pawn,box,bFromSweep,hit,fallback)
         self.SdfRopeEntries[owner] = entry
         gameState:GetVoxelPawnEnteredTrigger():Broadcast(owner,pawn,self)
     end
-    if self.bEnableReturnRope then
-        Rope.OnTerrainEntry(self,entry,box,bFromSweep,hit,fallback)
-    end
+    -- 返程改走场景斜坡，不再由地形生成返程绳；入洞广播与中心轨迹补判保留。
 end
 
 -- 快照、预测和补页独立到达，重置后只接受同一代的挖掘记录。

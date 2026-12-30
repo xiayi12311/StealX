@@ -105,6 +105,80 @@ local VoucherNames = { Coin = "金币", Speed = "速度", Strength = "力量" }
 local Attached = 0
 Manager.OnPending = Delegate.New()
 
+-- 官方无隐藏道具使用成功提示的选项，只能折叠该面板成功页；购买、失败和其他入口需恢复
+local BuyTipsClass = "UGC_BuyTips_UIBP_C"
+local UseSuccessText = "使用道具成功"
+-- shortcut: 首次异步加载超过 0.1 秒可能漏掉，官方开放创建事件后改用事件。
+local ObserveDelay = 0.1
+local ObserveTimer, HiddenPanels = nil, {}
+
+local function RestoreSuccessPanel()
+    if UGCGameSystem.IsServer() then return end
+    for _, Entry in ipairs(HiddenPanels) do
+        if UE.IsValid(Entry.Panel) and Entry.Panel:GetVisibility() == ESlateVisibility.Collapsed then
+            Entry.Panel:SetVisibility(Entry.Visibility)
+        end
+    end
+    HiddenPanels = {}
+end
+
+local function HideUseSuccess()
+    if UGCGameSystem.IsServer() then return end
+    local Class = UGCObjectUtility.FindClass(BuyTipsClass)
+    if not Class then return end
+    for _, Widget in pairs(UGCObjectUtility.GetObjectsOfClass(Class, false) or {}) do
+        if UE.IsValid(Widget) and Widget:IsInViewport() then
+            local Text = Widget.TextBlock_succeed
+            if UE.IsValid(Text) and Text:GetText() == UseSuccessText then
+                local Panel = Text:GetParent()
+                if UE.IsValid(Panel) then
+                    local Visibility = Panel:GetVisibility()
+                    if Visibility ~= ESlateVisibility.Collapsed then
+                        HiddenPanels[#HiddenPanels + 1] = { Panel = Panel, Visibility = Visibility }
+                        Panel:SetVisibility(ESlateVisibility.Collapsed)
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function StopObserve()
+    if ObserveTimer then
+        UGCTimerUtility.RemoveLuaTimer(ObserveTimer)
+        ObserveTimer = nil
+    end
+end
+
+local function ScheduleObserve()
+    StopObserve()
+    ObserveTimer = UGCTimerUtility.CreateLuaTimer(ObserveDelay, function()
+        ObserveTimer = nil
+        HideUseSuccess()
+    end, false)
+end
+
+local function OnLocalUseResult(_, Success, Key, ID)
+    if UGCGameSystem.IsServer() then return end
+    local LocalKey = UGCGameSystem.GetLocalPlayerKey()
+    if not IsPositiveInt(LocalKey) or tonumber(Key) ~= LocalKey then return end
+    if Success == true and ID ~= nil and GameData.GetShopVoucher(ID) then
+        HideUseSuccess()
+        ScheduleObserve()
+    else
+        StopObserve()
+        RestoreSuccessPanel()
+    end
+end
+
+local function OnLocalBuyResult(_, Success, Key)
+    if UGCGameSystem.IsServer() then return end
+    local LocalKey = UGCGameSystem.GetLocalPlayerKey()
+    if not IsPositiveInt(LocalKey) or tonumber(Key) ~= LocalKey then return end
+    StopObserve()
+    RestoreSuccessPanel()
+end
+
 function Manager.GetProducts()
     return GameData.GetCommerceProducts()
 end
@@ -378,6 +452,9 @@ function Manager.Attach(PC)
         if UGCGameSystem.IsServer() then
             Manager.OnBuyResult:Add(OnVoucherPurchase, Manager)
             Manager.OnObjectsChanged:Add(OnInventoryChanged, Manager)
+        else
+            Manager.OnUseResult:Add(OnLocalUseResult, Manager)
+            Manager.OnBuyResult:Add(OnLocalBuyResult, Manager)
         end
     end
 end
@@ -395,6 +472,10 @@ function Manager.Detach(PC)
         Manager.OnObjectsChanged:Remove(ClientReady, Manager)
         Manager.OnBuyResult:Remove(OnVoucherPurchase, Manager)
         Manager.OnObjectsChanged:Remove(OnInventoryChanged, Manager)
+        Manager.OnUseResult:Remove(OnLocalUseResult, Manager)
+        Manager.OnBuyResult:Remove(OnLocalBuyResult, Manager)
+        StopObserve()
+        RestoreSuccessPanel()
         Manager.ClientReady = nil
     end
 end

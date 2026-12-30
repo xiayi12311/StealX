@@ -673,11 +673,12 @@ function YXOriginalTreasureComponent:ForceDropOriginalTreasure(Pawn, DropOrigin,
     local OriginalTreasure = self:FindMyHeldOriginalTreasure()
     if not UE.IsValid(OriginalTreasure) or OriginalTreasure:GetAttachParentActor() ~= Pawn then return false end
     -- 主动放下没有受击快照，仍按普通脚边落点处理。
+    -- 返程绳逻辑关闭，保留旧代码。
     local RopeBottom
-    if DropOrigin and UE.IsValid(Pawn.YXRopeClimbingComponent) then
-        local Rope = Pawn.YXRopeClimbingComponent:GetCurrentRope()
-        if UE.IsValid(Rope) then RopeBottom = Rope.SdfRopeBottom end
-    end
+    -- if DropOrigin and UE.IsValid(Pawn.YXRopeClimbingComponent) then
+    --     local Rope = Pawn.YXRopeClimbingComponent:GetCurrentRope()
+    --     if UE.IsValid(Rope) then RopeBottom = Rope.SdfRopeBottom end
+    -- end
     return OriginalTreasure:DropByPawn(Pawn, false, Origin, RopeBottom, bSettleByArea)
 end
 

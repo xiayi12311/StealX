@@ -126,6 +126,47 @@ function Surface.PlaneBounds(field, face, base, last)
     return u0, v0, u1, v1, u, v
 end
 
+-- Fixed exit faces use the original terrain's local coordinates, outside its editable samples.
+function Surface.BuildExitExtension(field, length, center, width, depth)
+    local half = field.solid[1] * field.spacing / 2
+    local left, right = center - width / 2, center + width / 2
+    if width <= 0 or left <= -half or right >= half or depth <= 0 or depth >= length then return end
+    local edge = field.solid[2] * field.spacing / 2
+    local lip, far = edge + depth, edge + length
+    local bottom = -field.solid[3] * field.spacing
+    local geometry = Surface.NewGeometry()
+    geometry.bFixed = true
+    local function quad(face, plane, u0, v0, u1, v1, interior)
+        local axis = math.ceil(face / 2)
+        local point = {}
+        point[axis] = plane
+        local function vertex(u, v)
+            point[axis % 3 + 1], point[(axis + 1) % 3 + 1] = u, v
+            return Surface.AppendVertex(field, geometry, point[1], point[2], point[3],
+                faceNormals[face], interior and 0 or face)
+        end
+        local a, b, c, d = vertex(u0,v0), vertex(u1,v0), vertex(u1,v1), vertex(u0,v1)
+        if face % 2 ~= 0 then b, d = d, b end
+        Surface.AppendTriangle(geometry, a, b, c)
+        Surface.AppendTriangle(geometry, a, c, d)
+    end
+    -- The original +Y cap stays in place. Only emit the exposed perimeter of the extension.
+    local function strip(x0, x1, start)
+        if field.exposed[6] then quad(6, 0, x0, start, x1, far) end
+        if field.exposed[5] then quad(5, bottom, x0, start, x1, far) end
+        if field.exposed[4] then quad(4, far, bottom, x0, 0, x1) end
+    end
+    strip(-half, left, edge)
+    strip(left, right, lip)
+    strip(right, half, edge)
+    if field.exposed[1] then quad(1, -half, edge, bottom, far, 0) end
+    if field.exposed[2] then quad(2, half, edge, bottom, far, 0) end
+    quad(2, left, edge, bottom, lip, 0, true)
+    quad(1, right, edge, bottom, lip, 0, true)
+    quad(3, lip, bottom, left, 0, right, true)
+    return geometry
+end
+
 function Surface.AppendPlaneQuad(field, geometry, face, i, j, nextU, nextV)
     local a = Surface.PlaneVertex(field, geometry, face, i, j)
     local b = Surface.PlaneVertex(field, geometry, face, nextU, j)
