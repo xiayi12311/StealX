@@ -124,7 +124,7 @@ function BP_OriginalTreasure_Base:ReceiveBeginPlay()
     if UGCGameSystem.IsServer() then
         self.Config = nil
         -- TypeID 为 0 说明是运行时生成（点位生成后才写入类型），等 InitOriginalTreasureType 再读配置
-        if (tonumber(self.TypeID) or 0) > 0 then
+        if (tonumber(self.TypeID) or 0) > 0 or (tonumber(self.CoffinID) or 0) > 0 then
             self:LoadConfig()
         end
         self:SetState(self.STATE_FREE)
@@ -167,6 +167,7 @@ end
 function BP_OriginalTreasure_Base:RefreshStatePresentation()
     if not UGCGameSystem.IsServer() then
         if self:IsFree() then self:QueueDropLocation() else self:ApplyAppraisalLocation() end
+        if self.RefreshCoffinMotion then self:RefreshCoffinMotion() end
     end
     -- 展演相机和收包交互依赖此 Actor，只隐藏模型，不传播给子组件。
     if UE.IsValid(self.StaticMesh) then
@@ -183,6 +184,7 @@ end
 --- 销毁前停止鉴定和展演，清理持有状态及围观教授。
 --- 执行端：双端可用
 function BP_OriginalTreasure_Base:ReceiveEndPlay()
+    if not UGCGameSystem.IsServer() and self.StopCoffinMotion then self:StopCoffinMotion() end
     if self.DropLocationTimer then
         UGCTimerUtility.RemoveLuaTimer(self.DropLocationTimer)
         self.DropLocationTimer = nil
@@ -737,7 +739,8 @@ function BP_OriginalTreasure_Base:UpdateCarrySpeed(Controller, bHeld)
     if not UE.IsValid(Runner) then return end
     local bFieldTreasure = bHeld and not self.BagSlot and not self.bStoredInBag
     local AreaID = self.Config and self.Config.AreaID
-    local Multiplier = bFieldTreasure and GameData.GetTreasureSpeedMultiplier(AreaID, self.OriginalTreasureScale) or 1
+    local LoadSize = GameData.IsCoffin(self.TypeID) and StealXConfig.OriginalTreasure.MaxSize or self.OriginalTreasureScale
+    local Multiplier = bFieldTreasure and GameData.GetTreasureSpeedMultiplier(AreaID, LoadSize) or 1
     Runner:SetTreasureSpeedMultiplier(Multiplier)
 end
 

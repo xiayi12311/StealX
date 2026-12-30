@@ -11,6 +11,7 @@ local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 -- 持有关系以原始宝物同步的 HolderKey 为准，客户端只复用同一时刻的交互查询。
 
 -- 区域基类（类级查询：IsInLobby 按区域注册表判点，供「大厅内不放原始宝物」使用）
+local GameData = UGCGameSystem.UGCRequire("Script.Common.UGCGameData")
 local AreaBase = require("Script.Blueprint.YXBlueprint.Area.BP_Area_Base")
 
 -- 可调参数
@@ -100,6 +101,7 @@ end
 --- 停止描边刷新定时器
 --- 执行端：双端可用（定时器只在客户端创建，服务端调用为空操作）
 function YXOriginalTreasureComponent:CleanupOutline()
+    if not UGCGameSystem.IsServer() then self:SetFocusedCoffinDrop(nil) end
     if self.OutlineTimerHandle ~= nil then
         UGCTimerUtility.RemoveLuaTimer(self.OutlineTimerHandle)
         self.OutlineTimerHandle = nil
@@ -228,7 +230,8 @@ end
 --- 原始宝物蓝图类（缓存一次，避免每次查询都 LoadClass）
 --- 执行端：双端可用
 ---@return UClass|nil 原始宝物类
-function YXOriginalTreasureComponent:GetOriginalTreasureClass()
+function YXOriginalTreasureComponent:GetOriginalTreasureClass(TypeID)
+    if GameData.IsCoffin(TypeID) then return GameData.GetCoffinClass() end
     if self.OriginalTreasureClass ~= nil then
         return self.OriginalTreasureClass
     end
@@ -253,7 +256,7 @@ end
 --- 执行端：双端可用
 ---@param Kind string|nil 需要查询的交互目标类别
 ---@return table 按用途分类的候选宝物
-function YXOriginalTreasureComponent:GetOriginalTreasureTargets(Kind)
+function YXOriginalTreasureComponent:GetOriginalTreasureTargets(Kind, RequestedDrop)
     local bServer = UGCGameSystem.IsServer()
     local State = UGCGameSystem.GetGameState()
     if not UE.IsValid(State) then return {} end
@@ -269,6 +272,7 @@ function YXOriginalTreasureComponent:GetOriginalTreasureTargets(Kind)
             and (not Cached.Active or UE.IsValid(Cached.Active))
             and (not Cached.Held or UE.IsValid(Cached.Held))
             and (not Cached.Free or UE.IsValid(Cached.Free))
+            and (not Cached.Drop or UE.IsValid(Cached.Drop))
             and (not Cached.Mutate or UE.IsValid(Cached.Mutate))
             and (not Cached.Hatched or UE.IsValid(Cached.Hatched))
             and (not Cached.Showcase or UE.IsValid(Cached.Showcase)) then
@@ -286,6 +290,20 @@ function YXOriginalTreasureComponent:GetOriginalTreasureTargets(Kind)
     local Range = tonumber(self.PickRange) or StealXConfig.OriginalTreasure.PickRange
     local RangeSquared = Range * Range
     local Distances = {}
+    if Origin and (not Kind or Kind == "Drop") then
+        for Actor in pairs(State.CoffinDrops or {}) do
+            local Pos = (not bServer or Actor == RequestedDrop) and UE.IsValid(Actor)
+                and Actor:IsCoffinDrop() and UGCActorComponentUtility.GetActorLocation(Actor)
+            if Pos then
+                local X, Y, Z = Pos.X - Origin.X, Pos.Y - Origin.Y, Pos.Z - Origin.Z
+                local Distance = X * X + Y * Y + Z * Z
+                if Distance <= (Distances.Drop or RangeSquared) then
+                    Targets.Drop, Distances.Drop = Actor, Distance
+                end
+            end
+        end
+    end
+    if bServer and Kind == "Drop" then return Targets end
     local bCheckHeld = not Kind or Kind == "Free"
     for _, OriginalTreasure in ipairs(State.OriginalTreasures or {}) do
         if UGCObjectUtility.IsObjectValid(OriginalTreasure) then
@@ -349,6 +367,17 @@ function YXOriginalTreasureComponent:FindNearestShowcaseOriginalTreasure()
     return self:GetOriginalTreasureTargets("Showcase").Showcase
 end
 
+--- 客户端。复用拾取范围内的最近目标，切换时先隐藏上一件的详情。
+function YXOriginalTreasureComponent:SetFocusedCoffinDrop(Drop)
+    if UGCGameSystem.IsServer() then return end
+    if Drop and (not UE.IsValid(Drop) or Drop.DropFlight) then Drop = nil end
+    local Previous = self.FocusedCoffinDrop
+    if Previous == Drop then return end
+    if UE.IsValid(Previous) then Previous:SetCoffinResultFocused(false) end
+    self.FocusedCoffinDrop = Drop
+    if Drop then Drop:SetCoffinResultFocused(true) end
+end
+
 -- ⭐ 描边（仅客户端）：给最近可拾取的原始宝物加白色描边，让玩家知道会拾哪一个 ⭐
 --- 刷新「最近可拾取原始宝物」的白色描边：只对本地玩家生效，已持有原始宝物时清掉描边
 --- 描边只对本地玩家生效（客户端上存在所有玩家的 PC 副本，非本地的不处理）
@@ -360,17 +389,19 @@ function YXOriginalTreasureComponent:UpdateNearestOriginalTreasureOutline()
     end
 
     if not self:IsLocalPlayerComponent() then
+        self:SetFocusedCoffinDrop(nil)
         return
     end
 
-    -- 已持有原始宝物时，不再给其他原始宝物加描边
     local Targets = self:GetOriginalTreasureTargets()
+    self:SetFocusedCoffinDrop(Targets.Drop)
+    -- 已持有原始宝物时，不再给其他原始宝物加描边
     if Targets.Held then
         self:ClearOutline()
         return
     end
 
-    local Nearest = Targets.Free
+    local Nearest = Targets.Drop or Targets.Free
     local Pawn = self:GetOwnerPawn()
     if UE.IsValid(Pawn) and (Pawn.HeldMutationSerial or 0) > 0 then
         Nearest = Targets.Mutate
@@ -432,11 +463,13 @@ function YXOriginalTreasureComponent:GetInteractionState()
         if Targets.Mutate and UE.IsValid(PC) and not PC:IsTrapped() then return "Mutate", Targets.Mutate, Pawn.HeldMutationSerial end
         return "None"
     end
+    if Targets.Drop then return "CollectDrop", Targets.Drop end
     local Treasures = PC and PC.YX_TreasureComponent
     local Interaction = Treasures and Treasures:GetDisplayInteraction()
     if Interaction then return Interaction end
 
     if Targets.Hatched then
+        if Targets.Hatched.bIsCoffin then return "OpenCoffin", Targets.Hatched end
         return "FinishHatch"
     end
 
@@ -529,6 +562,10 @@ function YXOriginalTreasureComponent:CarryBagTreasure(PC, Position, Entry, bRetu
             return "手持状态已变化，请重试"
         end
         if Held.BagSlot == Position then return end
+        if GameData.IsCoffin(Held.TypeID) ~= GameData.IsCoffin(Entry.TypeID) then
+            Held:ReturnToBag()
+            return self:CarryBagTreasure(PC, Position, Entry, false)
+        end
         if not Held:InitOriginalTreasureType(Entry.TypeID, Entry.Scale, Entry.Hidden, Entry.TraitMask) then return "换抱失败，仍保留原物品" end
         Held.BagSlot = Position
         PC.HeldOriginalTreasureSlot = Position
@@ -537,7 +574,7 @@ function YXOriginalTreasureComponent:CarryBagTreasure(PC, Position, Entry, bRetu
     if Held or PC.HeldOriginalTreasureSlot > 0 or Pawn:NeedsCarryPose() then
         return "请先收回手中的宝物"
     end
-    local Class = self:GetOriginalTreasureClass()
+    local Class = self:GetOriginalTreasureClass(Entry.TypeID)
     local Location = UGCActorComponentUtility.GetActorLocation(Pawn)
     if not Class or not Location then return "无法生成原始宝物" end
     local OriginalTreasure = UGCActorComponentUtility.SpawnActor(UGCGameSystem.GetGameState(), Class, Location,
@@ -765,7 +802,7 @@ function YXOriginalTreasureComponent:RestoreAppraisalArchive(State, bLayoutReady
         if not UE.IsValid(Item.Actor) and Now and Now > 0 then
             local Pos = Vector.New(Center.X + Item.X, Center.Y + Item.Y, Center.Z + Item.Z)
             if not Territory:IsPointInside(Pos) then Pos = Vector.New(Center.X, Center.Y, Pos.Z) end
-            local Class = self:GetOriginalTreasureClass()
+            local Class = self:GetOriginalTreasureClass(Item.TypeID)
             local Actor = Class and UGCActorComponentUtility.SpawnActor(UGCGameSystem.GetGameState(), Class, Pos,
                 { Roll = 0, Pitch = 0, Yaw = 0 }, Vector.New(Item.Scale, Item.Scale, Item.Scale), nil)
             if UE.IsValid(Actor) and Actor:InitOriginalTreasureType(Item.TypeID, Item.Scale, Item.Hidden, Item.TraitMask) then
@@ -873,6 +910,10 @@ function YXOriginalTreasureComponent:TryFinishHatchOriginalTreasure()
         return
     end
 
+    if OriginalTreasure.bIsCoffin then
+        ugcprint("[YXOriginalTreasureComponent] 拒绝通过普通鉴定接口开棺")
+        return
+    end
     if OriginalTreasure:CompleteAuthentication() then
         ugcprint("[YXOriginalTreasureComponent] 已启动宝物鉴定演出")
     end
@@ -898,6 +939,7 @@ function YXOriginalTreasureComponent:StartHatchShowcase()
         return
     end
 
+    if OriginalTreasure.bIsCoffin then return end
     self.PendingShowcaseOriginalTreasure = OriginalTreasure
     local Now = tonumber(UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())) or 0
     self.PendingShowcaseUntil = Now + (tonumber(self.ShowcaseSuppressTime) or DefaultShowcaseSuppressTime)

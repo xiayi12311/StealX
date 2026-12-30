@@ -309,6 +309,12 @@ end
 ---@param bRemoving boolean 是否移除手持记录
 function UGCGameState:UpdateHeldTreasure(Actor, bRemoving)
     if not self.FinishedTreasures or not self.FinishedTreasures[Actor] then return end
+    local bPublic = not bRemoving and Actor:IsCoffinDrop()
+    if bPublic or (self.CoffinDrops and self.CoffinDrops[Actor]) then
+        self.CoffinDrops = self.CoffinDrops or {}
+        self.CoffinDrops[Actor] = bPublic or nil
+        self.TreasureRevision = (self.TreasureRevision or 0) + 1
+    end
     local Old = Actor.IndexedHolderKey
     local Key = not bRemoving and Actor:IsHeld() and tonumber(Actor.HolderKey) or 0
     if Key <= 0 then Key = nil end
@@ -393,6 +399,7 @@ function UGCGameState:ReceiveEndPlay()
     self.bTreasureClosing = true
     if not UGCGameSystem.IsServer() then self:StopRainbowTimer() end
     self.RainbowMaterials = nil
+    self.CoffinDrops = nil
     self.FinishedTreasures = nil
     self.HeldTreasures = nil
     self.DisplayStands = nil

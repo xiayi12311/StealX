@@ -261,6 +261,9 @@ function BPWidget_TreasureBag:RefreshSelection()
             Amount = GameData.FormatTreasureIncome(Rate)
         end
         Info = Amount and ("+" .. Amount .. " 金币/秒") or "收益暂不可用"
+        if GameData.IsCoffin(Data.TypeID) then
+            Info = "鉴定 " .. self.Selection.Config.AppraisalTime .. " 秒，开启获得 2～5 件宝物"
+        end
     end
     self.TextBlock_DetailScale:SetText(Info)
 end
@@ -474,10 +477,9 @@ function BPWidget_TreasureBag:FillSlots(bOriginal)
     local Index = #Rows > 0 and GameData.GetTreasureIndex(TreasureTablePath)
     for Position, Item in ipairs(Slots) do
         local Row = Rows[Position]
-        local Config = Row and Index and Index.ByType[Row.TypeID]
+        local Config = Row and (GameData.GetCoffinConfig(Row.TypeID) or (Index and Index.ByType[Row.TypeID]))
         if Config and not BPWidget_TreasureBag.SameRow(Item.ItemData, Row) then
-            local Appearance = GameData.TreasureAppearanceIndex(Config, bOriginal, Row.Hidden)
-            local Icon = GameData.TreasureArrayItem(Config.Image, Appearance)
+            local Icon = GameData.GetBagIcon(Row.TypeID, Config, bOriginal, Row.Hidden)
             Item:SetItem(Row, Config, self, Row.BagSlot, Icon)
         elseif not Config and Item.ItemData then
             Item:ClearItem()

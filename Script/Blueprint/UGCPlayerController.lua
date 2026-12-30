@@ -13,6 +13,7 @@ local StealXConfig = UGCGameSystem.UGCRequire("Script.YX_StealXConfig")
 local MutationHolsterGraceTime = 1  -- 取出变异石后等待武器收起的宽限时间（秒），避免切换期间误收回变异石。
 
 UGCPlayerController.QuickBarSnapshot = ""
+UGCPlayerController.CoffinCollectBatch = 0
 UGCPlayerController.HeldOriginalTreasureSlot = 0
 -- 成品背包按页读取，快捷收回只需同步本人手持的这一格。
 UGCPlayerController.HeldBagTreasure = { Slot = 0 }
@@ -191,6 +192,20 @@ end
 
 function UGCPlayerController:ReceiveTick(DeltaTime)
     UGCPlayerController.SuperClass.ReceiveTick(self, DeltaTime)
+    if not self.CoffinVisuals or UGCGameSystem.IsServer() then return end
+    for Actor, Update in pairs(self.CoffinVisuals) do
+        if not UE.IsValid(Actor) or not Update(Actor, DeltaTime) then
+            self.CoffinVisuals[Actor] = nil
+        end
+    end
+    if not next(self.CoffinVisuals) then self.CoffinVisuals = nil end
+end
+
+---客户端。只在开棺抛物线及独立棺盖动画期间订阅本地控制器的帧更新。
+function UGCPlayerController:SetCoffinVisual(Actor, Update)
+    if UGCGameSystem.IsServer() then return end
+    if Update then self.CoffinVisuals = self.CoffinVisuals or {} end
+    if self.CoffinVisuals then self.CoffinVisuals[Actor] = Update end
 end
 
 function UGCPlayerController:Server_OnUGCCommodityPlayerDataReady()
@@ -199,6 +214,7 @@ function UGCPlayerController:Server_OnUGCCommodityPlayerDataReady()
 end
 
 function UGCPlayerController:ReceiveEndPlay()
+    self.CoffinVisuals = nil
     Commerce.Detach(self)
     if UGCGameSystem.IsServer() then
         GuideCompletion.ReleasePrivate(self)
@@ -227,12 +243,24 @@ function UGCPlayerController:ReceiveEndPlay()
     end
     self.GuardianArrowPawn, self.GuardianArrowAreas = nil, nil
     self.GuardianChasers, self.GuardianChaseWarningChanged = nil, nil
+    self.CoffinBatchChanged = nil
     UGCPlayerController.SuperClass.ReceiveEndPlay(self)
 end
 
 function UGCPlayerController:GetReplicatedProperties()
     return "GuardianArrowState", "bGuardianChaseWarning", "NewPlayerGuideState", "WorldGuidePrivateCompleted",
-        "OriginalTreasureBag", "HeldOriginalTreasureSlot", "HeldBagTreasure", "TreasureAtlas", "QuickBarSnapshot"
+        "OriginalTreasureBag", "HeldOriginalTreasureSlot", "HeldBagTreasure", "TreasureAtlas", "QuickBarSnapshot", "CoffinCollectBatch"
+end
+
+function UGCPlayerController:GetCoffinBatchChanged()
+    if UGCGameSystem.IsServer() then return end
+    if not self.CoffinBatchChanged then self.CoffinBatchChanged = Delegate.New() end
+    return self.CoffinBatchChanged
+end
+
+function UGCPlayerController:OnRep_CoffinCollectBatch()
+    if UGCGameSystem.IsServer() then return end
+    self:GetCoffinBatchChanged():Broadcast(self.CoffinCollectBatch)
 end
 
 function UGCPlayerController:GetQuickBarChanged()
@@ -487,7 +515,7 @@ end
 function UGCPlayerController:GetAvailableServerRPCs()
     return "RPC_QuickBar", "RPC_RecoverTrap", "RPC_TrapHand", "GM_Function", "RPC_RequestSdfHistory", "RPC_SetStrengthTraining", "C2S_CarryOriginalTreasure",
         "C2S_RequestTreasurePage", "C2S_DisplayBestTreasures", "C2S_CarryTreasure", "C2S_SellTreasure", "C2S_ConfirmMutation", "C2S_StowMutationStone",
-        "C2S_UpgradeRunningMachine", "C2S_UpgradeTerritory"
+        "C2S_UpgradeRunningMachine", "C2S_UpgradeTerritory", "C2S_InteractCoffin", "C2S_CollectCoffin"
 end
 
 -- 确认按钮传入打开界面时看到的等级和报价，避免重复点击连续扣费。
@@ -709,6 +737,56 @@ function UGCPlayerController:C2S_StowMutationStone(Serial)
     Pawn:StowMutationStone()
 end
 
+---服务端。一键收集单独限频，允许开棺后立即领取。
+function UGCPlayerController:C2S_CollectCoffin(Batch)
+    if not UGCGameSystem.IsServer() then return end
+    local State, Key = self:GetTreasureBagState()
+    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
+    local Component = self.YXOriginalTreasureComponent
+    local Now = UGCGameSystem.GetTimeSeconds(UGCGameSystem.GetGameState())
+    if not State or type(Batch) ~= "number" or Batch <= 0 or Batch % 1 ~= 0 or Batch ~= self.CoffinCollectBatch
+        or not UE.IsValid(Pawn) or UGCGameSystem.GetPlayerKeyByPlayerPawn(Pawn) ~= Key
+        or self:IsGameplayPawnDead(Pawn) or Pawn:IsActionRestricted() or self:IsTrapped()
+        or not UE.IsValid(Component) or UE.IsValid(Component.ActiveShowcaseOriginalTreasure)
+        or (Now and self.NextCoffinCollectTime and Now < self.NextCoffinCollectTime) then
+        ugcprint("[UGCPlayerController] 拒绝一键收集 Key=" .. tostring(Key) .. " Batch=" .. tostring(Batch))
+        return
+    end
+    if Now then self.NextCoffinCollectTime = Now + 0.2 end
+    if not State:CollectLatestCoffin(Batch) then
+        ugcprint("[UGCPlayerController] 一键收集未完成 Key=" .. tostring(Key) .. " Batch=" .. Batch)
+        return
+    end
+end
+
+---服务端。仅接受控制器所属角色的请求，开棺还需验证鉴定者。
+function UGCPlayerController:C2S_InteractCoffin(Target, bOpen)
+    if not UGCGameSystem.IsServer() then return end
+    local State, Key = self:GetTreasureBagState()
+    local Pawn = UGCGameSystem.GetPlayerPawnByPlayerController(self)
+    local Component = self.YXOriginalTreasureComponent
+    if not State or not UE.IsValid(Pawn) or self:IsGameplayPawnDead(Pawn) or Pawn:IsActionRestricted()
+        or UGCGameSystem.GetPlayerKeyByPlayerPawn(Pawn) ~= Key or self:IsTrapped()
+        or type(bOpen) ~= "boolean" or not UE.IsValid(Component)
+        or UE.IsValid(Component.ActiveShowcaseOriginalTreasure) or not Component:PassActionInterval() then
+        ugcprint("[UGCPlayerController] 拒绝棺材交互，角色状态或频率异常 Key=" .. tostring(Key))
+        return
+    end
+    if bOpen then
+        local Coffin = Component:FindNearestHatchedOriginalTreasure()
+        if not Coffin or Coffin ~= Target or not Coffin.bIsCoffin or Coffin.IncubateOwnerKey ~= Key
+            or not Coffin:CompleteAuthentication() then
+            ugcprint("[UGCPlayerController] 拒绝开棺，目标变化或条件不符 Key=" .. tostring(Key))
+        end
+        return
+    end
+    local Drop = Component:GetOriginalTreasureTargets("Drop", Target).Drop
+    if not Drop or Drop ~= Target or not UE.IsValid(Drop.DropSource)
+        or not Drop.DropSource:ClaimCoffinDrop(Drop, State) then
+        ugcprint("[UGCPlayerController] 拒绝拾取掉落物，目标已变或不可领取 Key=" .. tostring(Key))
+    end
+end
+
 --- 校验手持状态和目标后执行变异。
 --- 执行端：仅服务端
 ---@param Serial number 手持变异石操作序号
@@ -822,8 +900,7 @@ function UGCPlayerController:C2S_SellTreasure(Request, bOriginal, Slot, TypeID, 
             return
         end
     end
-    local Index = GameData.GetTreasureIndex(GameData.TreasureTablePath)
-    local Price = GameData.GetTreasureSalePrice(Index and Index.ByType[Item.TypeID], bOriginal)
+    local Price = GameData.GetBagSalePrice(Item.TypeID, bOriginal)
     if not Price or not State:SellBagItem(bOriginal, Slot, Price) then
         Reject("出售失败，物品已保留")
         return
@@ -831,12 +908,12 @@ function UGCPlayerController:C2S_SellTreasure(Request, bOriginal, Slot, TypeID, 
     if UE.IsValid(self.YXWidgetMangerComponent) then
         self.YXWidgetMangerComponent:ShowTipsUI_Server("出售成功，获得 " .. GameData.FormatCoins(Price) .. " 金币")
     end
-    if not bOriginal then UnrealNetwork.CallUnrealRPC(self, self, "S2C_TreasureSold") end
+    if not bOriginal then UnrealNetwork.CallUnrealRPC(self, self, "S2C_RefreshTreasureBag") end
 end
 
---- 通知客户端出售完成。
+--- 出售或收到开棺奖励后刷新已打开的成品页。
 --- 执行端：仅客户端
-function UGCPlayerController:S2C_TreasureSold()
+function UGCPlayerController:S2C_RefreshTreasureBag()
     if UGCGameSystem.IsServer() then return end
     local View = self.TreasureBagView
     if UE.IsValid(View) and not View.bOriginalTreasureTab then View:ShowTreasure(true) end
@@ -1486,6 +1563,53 @@ local function GetAllActorsByClassPath(ClassPath)
     return UGCActorComponentUtility.GetAllActorsOfClass(UGCGameSystem.GetGameState(), Class)
 end
 
+--- 服务端 GM。每区只替换一个点位，优先复用已有空闲棺材的点位。
+function UGCPlayerController:GM_SpawnCoffin(Args)
+    if not UGCGameSystem.IsServer() then return end
+    local function Report(Message)
+        ugcprint("[UGCPlayerController] SpawnCoffin " .. Message)
+        if UE.IsValid(self.YXWidgetMangerComponent) then
+            self.YXWidgetMangerComponent:ShowTipsUI_Server(Message)
+        end
+    end
+    local Index = GameData.GetCoffinIndex()
+    if not Index then return Report("棺材表加载失败") end
+    if type(Args) ~= "table" or Args[2] ~= nil then return Report("用法：SpawnCoffin [区域ID]") end
+    local Filter = tonumber(Args[1])
+    if Args[1] ~= nil and (not Filter or Filter <= 0 or Filter % 1 ~= 0 or not Index.ByArea[Filter]) then
+        return Report("区域无效或未配置可刷新的棺材，用法：SpawnCoffin [区域ID]")
+    end
+    local Groups = {}
+    for _, Point in ipairs(GetAllActorsByClassPath(self.OriginalTreasureAreaClassPath) or {}) do
+        local ID = UE.IsValid(Point) and tonumber(Point.AreaID)
+        if ID and Index.ByArea[ID] and (not Filter or Filter == ID) then
+            local Points = Groups[ID] or {}
+            Groups[ID] = Points
+            Points[#Points + 1] = Point
+            for _, Actor in ipairs(Point.SpawnedOriginalTreasures or {}) do
+                if UE.IsValid(Actor) and Actor.bIsCoffin and Actor:IsFree() then
+                    Points.Existing = Point
+                    break
+                end
+            end
+        end
+    end
+    local Count, Total = 0, 0
+    for ID, Points in pairs(Groups) do
+        Total = Total + 1
+        local Point = Points.Existing or Points[math.min(#Points, 1 + math.floor(UGCMathUtility.RandomFloat() * #Points))]
+        local Entry = GameData.PickTreasureEntry(Index.ByArea[ID])
+        local Actor = Entry and Point:SpawnOriginalTreasureByAreaID(Entry, true)
+        if UE.IsValid(Actor) and Actor.bIsCoffin then
+            Count = Count + 1
+        else
+            ugcprint("[UGCPlayerController] SpawnCoffin 生成失败 AreaID=" .. ID)
+        end
+    end
+    if Total == 0 then return Report("没有找到匹配的棺材刷新点") end
+    Report(string.format("%s棺材刷新成功 %d/%d", Filter and ("区域 " .. Filter .. " ") or "全部区域", Count, Total))
+end
+
 -- GM：先清除未存档的原始宝物，再刷新点位。指定区域时按出生点归属筛选。
 --- 按区域触发原始宝物生成。
 --- 执行端：仅服务端
@@ -1525,20 +1649,23 @@ function UGCPlayerController:GM_SpawnOriginalTreasureAreas(AreaID)
         end
     end
 
-    local Count, Total = 0, 0
+    local Count, Total, Groups = 0, 0, {}
     for _, Area in ipairs(Areas) do
         if UGCObjectUtility.IsObjectValid(Area) then
             if FilterAreaID == nil or (tonumber(Area.AreaID) or 0) == FilterAreaID then
                 Total = Total + 1
                 -- 本轮已统一清场，避免点位再次销毁旧 Actor。
                 Area.SpawnedOriginalTreasures = {}
-                if Area:SpawnOriginalTreasureByAreaID() ~= nil then
-                    Count = Count + 1
-                end
+                local ID = tonumber(Area.AreaID) or 0
+                Groups[ID] = Groups[ID] or {}
+                table.insert(Groups[ID], Area)
             end
         end
     end
 
+    for ID, Points in pairs(Groups) do
+        Count = Count + GameData.RefreshTreasurePoints(ID, Points)
+    end
     local Scope = FilterAreaID and ("区域 " .. FilterAreaID) or "全部区域"
     local Message = Total == 0 and (Scope .. "没有原始宝物生成点")
         or string.format("%s原始宝物刷新成功 %d/%d 个点位", Scope, Count, Total)
@@ -1875,6 +2002,7 @@ function UGCPlayerController:RegisterDefaultGMCommands()
                 UnrealNetwork.CallUnrealRPC(self, self, "GM_Function", "IncubateOriginalTreasure", InData)
             end
         end,
+        ["SpawnCoffin"] = ServerCommand("SpawnCoffin", UGCPlayerController.GM_SpawnCoffin, true),
         -- RefreshSpawnArea [AreaID]，不带参数刷新全部原始宝物生成点。
         ["RefreshSpawnArea"] = function(self, InData)
             if self:HasAuthority() then

@@ -72,7 +72,8 @@ end
 function YXMutationComponent:AttachEmitter(Row, Template, bPrimary, Lift)
     if UGCGameSystem.IsServer() then return end
     if not UE.IsValid(Template) then return end
-    local Size = (Row.EffectScale or 0) > 0 and Row.EffectScale or 1
+    local Scale = Row.EffectScale or Vector.New(1, 1, 1)
+    local Rotation = Row.EffectRotation or Rotator.New(0, 0, 0)
     local Height = (Row.EffectOffset or 0) + (Lift or 0)
     local Emitters = self.Emitters
     local Slot = #Emitters + 1
@@ -82,7 +83,7 @@ function YXMutationComponent:AttachEmitter(Row, Template, bPrimary, Lift)
         if not UE.IsValid(self) or self.Emitters ~= Emitters or not UE.IsValid(self.Mesh)
             or not UE.IsValid(Template) or UE.IsValid(Emitters[Slot]) then return end
         local FX = UGCGameSystem.SpawnEmitterAttached(Template, self.Mesh, "", Vector.New(0, 0, Height),
-            Rotator.New(0, 0, 0), Vector.New(Size, Size, Size), (EAttachLocation and EAttachLocation.KeepRelativeOffset) or 0, true)
+            Rotation, Scale, (EAttachLocation and EAttachLocation.KeepRelativeOffset) or 0, true)
         if not UE.IsValid(FX) then return end
         Emitters[Slot] = FX
         if Row.AnimationType == "Orbit" then

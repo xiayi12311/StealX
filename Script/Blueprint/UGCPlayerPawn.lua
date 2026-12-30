@@ -347,6 +347,10 @@ function UGCPlayerPawn:ReceiveTick(DeltaTime)
     if UGCGameSystem.IsServer() then Entry.TrackTerrainEntry(self,controller) end
     self:UpdateNativeVault(controller)
     self:UpdateCarryAnim()
+    if self.HandOriginalTreasure and not UGCGameSystem.IsServer() then
+        local Item = self.HandOriginalTreasure.OriginalTreasure
+        if UE.IsValid(Item) and Item.bHasCoffinLid then Item:SyncCoffinLid() end
+    end
 end
 
 function UGCPlayerPawn:ReceiveEndPlay()
@@ -758,6 +762,7 @@ function UGCPlayerPawn:RestoreHandOriginalTreasure()
         Hand.Model:K2_SetRelativeTransform(Hand.Transform, false, nil, true)
         if UE.IsValid(Hand.OriginalTreasure) and Hand.OriginalTreasure.GroundMeshOffset then
             Hand.Model:K2_SetRelativeLocation(Hand.OriginalTreasure.GroundMeshOffset, false, nil, true)
+            if Hand.OriginalTreasure.bHasCoffinLid then Hand.OriginalTreasure:SyncCoffinLid() end
         end
     end
 end

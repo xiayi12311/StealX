@@ -5,6 +5,87 @@ UGCGameData.TreasurePageTimeout = 3  -- 连续多久没有收到新分页后允�
 
 UGCGameData.TreasureRegistryRetry = 0.2  -- 原始宝物、成品和展台等待对局管理对象就绪的重试间隔（秒）。
 
+-- 棺材表使用正编号。仅在原始背包、鉴定记录和外观同步中用负号区分两类编号。
+function UGCGameData.IsCoffin(TypeID)
+    return type(TypeID) == "number" and TypeID < 0 and TypeID % 1 == 0
+end
+
+local CoffinIndex
+function UGCGameData.GetCoffinIndex()
+    if CoffinIndex then return CoffinIndex end
+    local Path = "Asset/Data/Table/YX_CoffinTable.YX_CoffinTable"
+    local Rows = UGCGameSystem.GetTableData(UGCGameSystem.GetUGCResourcesFullPath(Path))
+    if not Rows then return end
+    local Index = { ByType = {}, ByArea = {} }
+    for _, Row in pairs(Rows) do
+        local ID = tonumber(Row.CoffinID) or 0
+        local Area = tonumber(Row.AreaID) or 0
+        if ID > 0 and Area > 0 and not Index.ByType[-ID] then
+            Index.ByType[-ID] = Row
+            local Weight = tonumber(Row.DropWeight) or 0
+            if Weight > 0 and (tonumber(Row.AppraisalTime) or -1) >= 0 then
+                local Pool = Index.ByArea[Area] or {}
+                Index.ByArea[Area] = Pool
+                local Total = #Pool > 0 and Pool[#Pool].Limit or 0
+                Pool[#Pool + 1] = { Limit = Total + Weight, TypeID = -ID, Row = Row }
+            end
+        else
+            ugcprint("[UGCGameData] 棺材编号重复或区域无效 CoffinID=" .. ID .. " AreaID=" .. Area)
+        end
+    end
+    if next(Index.ByType) then CoffinIndex = Index end
+    return Index
+end
+
+function UGCGameData.GetCoffinConfig(TypeID)
+    local Index = UGCGameData.IsCoffin(TypeID) and UGCGameData.GetCoffinIndex()
+    return Index and Index.ByType[TypeID]
+end
+
+---服务端。区域正常刷新与 GM 共用，整组点位只判定一次。
+function UGCGameData.RefreshTreasurePoints(AreaID, Points)
+    if not UGCGameSystem.IsServer() or #Points == 0 then return 0 end
+    local Coffin, Selected
+    if UGCMathUtility.RandomFloat() < StealXConfig.Coffin.SpawnChance then
+        local Index = UGCGameData.GetCoffinIndex()
+        Coffin = UGCGameData.PickTreasureEntry(Index and Index.ByArea[AreaID])
+        if Coffin then
+            Selected = math.min(#Points, 1 + math.floor(UGCMathUtility.RandomFloat() * #Points))
+        end
+    end
+    local Spawned = 0
+    for I, Point in ipairs(Points) do
+        if Point:SpawnOriginalTreasureByAreaID(I == Selected and Coffin or nil) then
+            Spawned = Spawned + 1
+        end
+    end
+    return Spawned
+end
+
+---服务端。只采用本区域的保底编号，允许保底专属宝物的普通刷新权重为零。
+function UGCGameData.GetCoffinRarePool(Config, Index)
+    if not UGCGameSystem.IsServer() then return end
+    local Area = Config.AreaID
+    local Rare, Seen = {}, {}
+    for I = 1, 4 do
+        local ID = UGCGameData.TreasureArrayItem(Config.RareTreasureIDs, I)
+        local Row = Index.ByType[ID]
+        if Row and Row.AreaID == Area and not Seen[ID] then
+            Seen[ID] = true
+            Rare[#Rare + 1] = { Limit = #Rare + 1, TypeID = ID, Row = Row }
+        end
+    end
+    return Rare
+end
+
+local CoffinClass
+function UGCGameData.GetCoffinClass()
+    if not UGCGameSystem.IsServer() then return end
+    local Path = "Asset/Blueprint/YXBlueprint/OriginalTreasure/BP_Coffin_Base.BP_Coffin_Base_C"
+    CoffinClass = CoffinClass or UE.LoadClass(UGCGameSystem.GetUGCResourcesFullPath(Path))
+    return CoffinClass
+end
+
 local TerritoryRows
 
 --- 按 Level 索引，行名和 ID 不参与等级判断。加载失败时保留下次重试机会。
@@ -759,6 +840,38 @@ function UGCGameData.GetTreasureSalePrice(Config, bOriginal)
     local Rates = StealXConfig.Treasure
     local Price = BigNumber.MultiplyCeil(Income, bOriginal and Rates.OriginalSaleFactor or Rates.SaleFactor)
     if Price and Price ~= "0" then return Price end
+end
+
+---未鉴定棺材按区域原始宝物售价的中位数两倍结算，奇数时两个中位下标相同。
+local CoffinPrices = {}
+function UGCGameData.GetBagSalePrice(TypeID, bOriginal)
+    local Index = UGCGameData.GetTreasureIndex(UGCGameData.TreasureTablePath)
+    if not Index then return end
+    if not UGCGameData.IsCoffin(TypeID) then
+        return UGCGameData.GetTreasureSalePrice(Index.ByType[TypeID], bOriginal)
+    end
+    local Config = bOriginal and UGCGameData.GetCoffinConfig(TypeID)
+    if not Config then return end
+    local Area = Config.AreaID
+    if CoffinPrices[Area] then return CoffinPrices[Area] end
+    local Prices = {}
+    for _, Row in pairs(Index.ByType) do
+        if Row.AreaID == Area then
+            local Price = UGCGameData.GetTreasureSalePrice(Row, true)
+            if Price then Prices[#Prices + 1] = Price end
+        end
+    end
+    if #Prices == 0 then return end
+    table.sort(Prices, function(A, B) return BigNumber.Compare(A, B) < 0 end)
+    CoffinPrices[Area] = BigNumber.Add(Prices[math.floor((#Prices + 1) / 2)], Prices[math.floor((#Prices + 2) / 2)])
+    return CoffinPrices[Area]
+end
+
+function UGCGameData.GetBagIcon(TypeID, Config, bOriginal, Hidden)
+    if UGCGameSystem.IsServer() or not Config then return end
+    if UGCGameData.IsCoffin(TypeID) then return Config.Texture end
+    local Appearance = UGCGameData.TreasureAppearanceIndex(Config, bOriginal, Hidden)
+    return UGCGameData.TreasureArrayItem(Config.Image, Appearance)
 end
 
 local CommerceProducts

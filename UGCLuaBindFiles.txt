@@ -60,6 +60,7 @@ Script/Blueprint/YXBlueprint/Audience/BP_SingleProfessor_Base.lua
 Script/Blueprint/YXBlueprint/DisplayTable/BP_DisplayTable_Base.lua
 Script/Blueprint/YXBlueprint/DisplayTable/DisplayTest.lua
 Script/Blueprint/YXBlueprint/DumbbellTraining/BP_Dumbbell.lua
+Script/Blueprint/YXBlueprint/OriginalTreasure/BP_Coffin_Base.lua
 Script/Blueprint/YXBlueprint/OriginalTreasure/BP_OriginalTreasure_Base.lua
 Script/Blueprint/YXBlueprint/OriginalTreasure/BP_SpawnOriginalTreasureArea_Base.lua
 Script/Blueprint/YXBlueprint/RunningMachine/BP_RunningMachine_Base.lua

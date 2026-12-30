@@ -232,16 +232,12 @@ function BP_Area_Field:SpawnOriginalTreasuresFromSpawnAreas()
     end
 
     local Count = Spawns:Num()
-    local Spawned = 0
+    local Candidates = {}
     for i = 1, Count do
-        local SpawnArea = Spawns:Get(i)
-        if SpawnArea ~= nil and UGCObjectUtility.IsObjectValid(SpawnArea) then
-            -- 点位内部失败会自己打日志
-            if SpawnArea:SpawnOriginalTreasureByAreaID() ~= nil then
-                Spawned = Spawned + 1
-            end
-        end
+        local Point = Spawns:Get(i)
+        if UE.IsValid(Point) then Candidates[#Candidates + 1] = Point end
     end
+    local Spawned = GameData.RefreshTreasurePoints(self:GetAreaID(), Candidates)
 
     self:LogArea(string.format("点位生成完成 AreaID=%s 点位数=%d 生成原始宝物数=%d",
         tostring(self:GetAreaID()), Count, Spawned))
